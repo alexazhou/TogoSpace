@@ -17,6 +17,7 @@ import type {
 import ToggleSwitch from '../ui/ToggleSwitch.vue';
 import ConfirmDialog from '../ui/ConfirmDialog.vue';
 import UiTag from '../ui/UiTag.vue';
+import ModalDialog from '../ui/ModalDialog.vue';
 import FormField from '../ui/FormField.vue';
 import SettingsBreadcrumb from './SettingsBreadcrumb.vue';
 import type { SettingsBreadcrumbItem } from './types';
@@ -358,59 +359,65 @@ onMounted(() => {
       </div>
     </section>
 
-    <Teleport to="body">
-      <div v-if="showTestDialog" class="test-dialog-overlay" @click.self="closeTestDialog">
-        <section class="test-dialog">
-          <header class="test-dialog-head">
-            <h3>{{ t('settings.thirdParty.testDialogTitle') }}</h3>
-            <button type="button" class="test-dialog-close secondary-button" @click="closeTestDialog">
-              <span class="icon-close">x</span>
+    <!-- 遮罩由 ui/ModalDialog 提供；padding 沿用其默认 20px（与迁移前一致，含 ≤640px 的 12px） -->
+    <ModalDialog
+      :open="showTestDialog"
+      bare
+      :z-index="80"
+      overlay-background="rgba(6, 10, 16, 0.56)"
+      overlay-blur="blur(10px)"
+      @close="closeTestDialog"
+    >
+      <section class="test-dialog">
+        <header class="test-dialog-head">
+          <h3>{{ t('settings.thirdParty.testDialogTitle') }}</h3>
+          <button type="button" class="test-dialog-close secondary-button" @click="closeTestDialog">
+            <span class="icon-close">x</span>
+          </button>
+        </header>
+        
+        <div class="test-tabs">
+          <button type="button" class="test-tab active">{{ t('settings.thirdParty.searchCapability') }}</button>
+        </div>
+        
+        <div class="test-tab-panel" style="padding-top: 16px;">
+          <FormField label="Query">
+            <input
+              v-model="testQuery"
+              class="test-query-input"
+              :placeholder="t('settings.thirdParty.testQueryPlaceholder')"
+            />
+          </FormField>
+          
+          <div class="test-dialog-actions" style="justify-content: flex-end;">
+            <button type="button" class="primary-button" :disabled="isTesting" @click="runTest">
+              {{ isTesting ? t('settings.thirdParty.testing') : t('settings.thirdParty.testButton') }}
             </button>
-          </header>
-          
-          <div class="test-tabs">
-            <button type="button" class="test-tab active">{{ t('settings.thirdParty.searchCapability') }}</button>
           </div>
           
-          <div class="test-tab-panel" style="padding-top: 16px;">
-            <FormField label="Query">
-              <input
-                v-model="testQuery"
-                class="test-query-input"
-                :placeholder="t('settings.thirdParty.testQueryPlaceholder')"
-              />
-            </FormField>
-            
-            <div class="test-dialog-actions" style="justify-content: flex-end;">
-              <button type="button" class="primary-button" :disabled="isTesting" @click="runTest">
-                {{ isTesting ? t('settings.thirdParty.testing') : t('settings.thirdParty.testButton') }}
-              </button>
+          <div v-if="testResult" class="test-result" :class="{ 'test-result--error': !testResult.success }">
+            <div class="test-result-head">
+              <span class="status-dot" :class="testResult.success ? 'status-dot--success' : 'status-dot--error'"></span>
+              <span>{{ testResult.success ? t('settings.thirdParty.testSuccess') : t('settings.thirdParty.testFailed') }}</span>
+              <span v-if="testResult.duration_ms">{{ testResult.duration_ms }} ms</span>
             </div>
-            
-            <div v-if="testResult" class="test-result" :class="{ 'test-result--error': !testResult.success }">
-              <div class="test-result-head">
-                <span class="status-dot" :class="testResult.success ? 'status-dot--success' : 'status-dot--error'"></span>
-                <span>{{ testResult.success ? t('settings.thirdParty.testSuccess') : t('settings.thirdParty.testFailed') }}</span>
-                <span v-if="testResult.duration_ms">{{ testResult.duration_ms }} ms</span>
-              </div>
-              <pre v-if="testResult.content" class="result-content">{{ testResult.content }}</pre>
-              <ul v-if="testResult.success && testResult.sources?.length" class="search-sources">
-                <li v-for="(source, index) in testResult.sources" :key="`${source.url}-${index}`">
-                  <a class="source-card" :href="source.url" target="_blank" rel="noreferrer" @click.prevent="openExternal(source.url)">
-                    <span class="source-card-index">{{ index + 1 }}</span>
-                    <span class="source-card-body">
-                      <span class="source-card-title">{{ source.title || source.url }}</span>
-                      <span class="source-card-site">{{ source.site_name || source.url }}</span>
-                    </span>
-                  </a>
-                </li>
-              </ul>
-              <p v-if="!testResult.success && testResult.error_message" style="margin: 0; color: var(--danger); font-size: 0.85rem;">{{ testResult.error_message }}</p>
-            </div>
+            <pre v-if="testResult.content" class="result-content">{{ testResult.content }}</pre>
+            <ul v-if="testResult.success && testResult.sources?.length" class="search-sources">
+              <li v-for="(source, index) in testResult.sources" :key="`${source.url}-${index}`">
+                <a class="source-card" :href="source.url" target="_blank" rel="noreferrer" @click.prevent="openExternal(source.url)">
+                  <span class="source-card-index">{{ index + 1 }}</span>
+                  <span class="source-card-body">
+                    <span class="source-card-title">{{ source.title || source.url }}</span>
+                    <span class="source-card-site">{{ source.site_name || source.url }}</span>
+                  </span>
+                </a>
+              </li>
+            </ul>
+            <p v-if="!testResult.success && testResult.error_message" style="margin: 0; color: var(--danger); font-size: 0.85rem;">{{ testResult.error_message }}</p>
           </div>
-        </section>
-      </div>
-    </Teleport>
+        </div>
+      </section>
+    </ModalDialog>
 
     <ConfirmDialog
       :open="showSaveConfirm"
@@ -673,16 +680,8 @@ onMounted(() => {
   font-size: 0.78rem;
 }
 
-.test-dialog-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 80;
-  display: grid;
-  place-items: center;
-  padding: 20px;
-  background: rgba(6, 10, 16, 0.56);
-  backdrop-filter: blur(10px);
-}
+/* 遮罩（position/inset/padding/background/blur/z-index）由 ui/ModalDialog 提供：
+   其默认值 20px / rgba(6, 10, 16, 0.56) / blur(10px) 与迁移前逐项相同，故这里不再声明。 */
 
 .test-dialog {
   width: min(620px, calc(100vw - 40px));

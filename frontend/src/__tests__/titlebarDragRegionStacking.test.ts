@@ -156,17 +156,39 @@ describe('#319 顶部拖动带层级', () => {
 
   it('已知的全屏遮罩都被扫到（解析器失效要报错，而不是默默通过）', () => {
     const selectors = readFullScreenOverlays().map((rule) => `${rule.file} ${rule.selector}`);
+    // 备注：AgentTaskDetailModal / QuickInitModal / ThirdPartyServicesSection 的遮罩已迁到
+    // ui/ModalDialog（阶段二-4），源码里不再有各自的 `.xxx-overlay` 规则，故从本清单移除；
+    // 它们现在的 z-index 走 `<ModalDialog :z-index="…">` 的 inline style，由下面的
+    // 「ModalDialog 的 inline z-index 仍低于拖动带」用例单独守护（原有条目不删会变成永假断言）。
     for (const expected of [
       'components/agent/AgentActivityDialogShell.vue .agent-detail-overlay',
-      'components/agent/AgentTaskDetailModal.vue .task-detail-overlay',
       'components/chat/ChatMembersDrawer.vue .chat-members-modal',
-      'components/layout/QuickInitModal.vue .quick-init-overlay',
-      'components/settings/ThirdPartyServicesSection.vue .test-dialog-overlay',
       'components/team/TeamMembersCard.vue .member-panel--fullscreen',
       'components/ui/ModalDialog.vue .ui-modal__overlay',
     ]) {
       expect(selectors).toContain(expected);
     }
+  });
+
+  it('迁移到 ModalDialog 的遮罩：inline z-index 也低于拖动带', () => {
+    // 源级扫描只能看到 CSS 里的 z-index；迁移后这些遮罩的层级写在组件 props 上（inline style），
+    // 所以单独扫一遍 `<ModalDialog :z-index="N">`，避免「扫不到就等于安全」的盲区。
+    const dragZIndex = readDragRegionRule().zIndex as number;
+    const violations: string[] = [];
+    let checked = 0;
+    for (const source of sourceFiles().filter((item) => item.file.endsWith('.vue'))) {
+      for (const tag of source.raw.match(/<ModalDialog[\s\S]*?>/g) ?? []) {
+        const matched = tag.match(/:z-index="(\d+)"/);
+        if (!matched) continue;
+        checked += 1;
+        if (Number(matched[1]) >= dragZIndex) {
+          violations.push(`${relativeToSrc(source.file)} z-index: ${matched[1]}`);
+        }
+      }
+    }
+    // 防空转：现阶段确有多个弹窗显式传了 z-index（>= 4 个）
+    expect(checked).toBeGreaterThanOrEqual(4);
+    expect(violations).toEqual([]);
   });
 
   it('任何全屏遮罩的 z-index 都低于拖动带（否则顶部拖不动）', () => {

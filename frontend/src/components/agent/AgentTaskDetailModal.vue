@@ -16,6 +16,7 @@ import { formatBackendDateTime } from '../../utils';
 import AgentTaskEventTimeline from './AgentTaskEventTimeline.vue';
 import AgentTaskWorkflowGraph from './AgentTaskWorkflowGraph.vue';
 import MarkdownContent from '../ui/MarkdownContent.vue';
+import ModalDialog from '../ui/ModalDialog.vue';
 
 const props = defineProps<{
   /** 选中任务 id；null 表示关闭。 */
@@ -225,136 +226,131 @@ function requestClose(): void {
 </script>
 
 <template>
-  <Teleport to="body">
-    <div
-      v-if="taskId !== null && view"
-      class="task-detail-overlay"
-      @click.self="requestClose"
-    >
-      <section class="task-detail-modal">
-        <div class="task-detail-modal__head">
-          <div class="task-detail-modal__title-wrap">
-            <p class="task-detail-modal__eyebrow">{{ t('agent.taskDetail') }}</p>
-            <h4>{{ view.title || t('common.unknown') }}</h4>
-          </div>
-          <button
-            type="button"
-            class="task-detail-modal__close"
-            :aria-label="t('common.close')"
-            @click="requestClose"
-          >
-            ×
-          </button>
+  <ModalDialog
+    :open="taskId !== null && view !== null"
+    bare
+    overlay-class="task-detail-overlay"
+    :z-index="60"
+    overlay-padding="28px"
+    overlay-background="rgba(112, 133, 160, 0.16)"
+    overlay-blur="blur(4px)"
+    @close="requestClose"
+  >
+    <section v-if="view" class="task-detail-modal">
+      <div class="task-detail-modal__head">
+        <div class="task-detail-modal__title-wrap">
+          <p class="task-detail-modal__eyebrow">{{ t('agent.taskDetail') }}</p>
+          <h4>{{ view.title || t('common.unknown') }}</h4>
         </div>
+        <button
+          type="button"
+          class="task-detail-modal__close"
+          :aria-label="t('common.close')"
+          @click="requestClose"
+        >
+          ×
+        </button>
+      </div>
 
-        <div class="task-detail-modal__badges">
-          <span class="task-detail-modal__badge" :data-priority="view.priority">
-            {{ priorityLabel }}
-          </span>
-          <span class="task-detail-modal__badge" :data-status="view.status">
-            {{ statusLabel }}
-          </span>
+      <div class="task-detail-modal__badges">
+        <span class="task-detail-modal__badge" :data-priority="view.priority">
+          {{ priorityLabel }}
+        </span>
+        <span class="task-detail-modal__badge" :data-status="view.status">
+          {{ statusLabel }}
+        </span>
+      </div>
+
+      <dl class="task-detail-modal__grid">
+        <div>
+          <dt>{{ t('agent.taskId') }}</dt>
+          <dd>#{{ view.id }}</dd>
         </div>
-
-        <dl class="task-detail-modal__grid">
-          <div>
-            <dt>{{ t('agent.taskId') }}</dt>
-            <dd>#{{ view.id }}</dd>
-          </div>
-          <div>
-            <dt>{{ t('agent.taskCreatedAtLabel') }}</dt>
-            <dd>{{ createdAtLabel }}</dd>
-          </div>
-          <div>
-            <dt>{{ t('agent.taskRoomLabel') }}</dt>
-            <dd>{{ roomDetailLabel }}</dd>
-          </div>
-        </dl>
-
-        <div class="task-detail-modal__section">
-          <p class="task-detail-modal__section-title">{{ t('agent.taskWorkflowLabel') }}</p>
-          <AgentTaskWorkflowGraph
-            :task="view"
-            :events="events"
-            :creator-label="creatorLabel"
-            :assignee-label="assigneeLabel"
-            :reviewer-label="reviewerLabel"
-            :actor-label="actorLabel"
-          />
+        <div>
+          <dt>{{ t('agent.taskCreatedAtLabel') }}</dt>
+          <dd>{{ createdAtLabel }}</dd>
         </div>
-
-        <div v-if="view.current_block_reason" class="task-detail-modal__section task-detail-modal__section--warn">
-          <p class="task-detail-modal__section-title">{{ t('agent.taskBlockReasonLabel') }}</p>
-          <p class="task-detail-modal__section-body">{{ view.current_block_reason }}</p>
+        <div>
+          <dt>{{ t('agent.taskRoomLabel') }}</dt>
+          <dd>{{ roomDetailLabel }}</dd>
         </div>
+      </dl>
 
-        <div class="task-detail-modal__section">
-          <p class="task-detail-modal__section-title">{{ t('agent.taskDescriptionLabel') }}</p>
-          <div class="task-detail-modal__section-body task-detail-modal__section-body--scroll">
-            <MarkdownContent
-              v-if="view.description"
-              class="task-detail-modal__markdown"
-              :content="view.description"
-            />
-            <template v-else>{{ t('agent.noTaskDescription') }}</template>
-          </div>
-        </div>
-
-        <div class="task-detail-modal__section">
-          <p class="task-detail-modal__section-title">{{ t('agent.taskDependsOnLabel') }}</p>
-          <ul
-            v-if="dependencyRows.length"
-            class="task-detail-modal__section-body task-detail-modal__dep-list"
-          >
-            <li
-              v-for="row in dependencyRows"
-              :key="row.id"
-              class="task-detail-modal__dep"
-              :title="dependencyRowTitle(row)"
-            >
-              <span class="task-detail-modal__dep-id">#{{ row.id }}</span>
-              <span class="task-detail-modal__dep-text">{{ row.label }}</span>
-            </li>
-          </ul>
-          <p v-else class="task-detail-modal__section-body">
-            <template v-if="view.depends_on.length">
-              {{ view.depends_on.map((id) => `#${id}`).join(', ') }}
-            </template>
-            <template v-else>
-              {{ t('common.none') }}
-            </template>
-          </p>
-        </div>
-
-        <div v-if="detailError" class="task-detail-modal__hint">{{ detailError }}</div>
-
-        <AgentTaskEventTimeline
+      <div class="task-detail-modal__section">
+        <p class="task-detail-modal__section-title">{{ t('agent.taskWorkflowLabel') }}</p>
+        <AgentTaskWorkflowGraph
+          :task="view"
           :events="events"
-          :total="eventsTotal"
-          :loading="eventsLoading || detailLoading"
-          :loading-more="eventsLoadingMore"
-          :has-more="hasMoreEvents"
-          :error="eventsError"
+          :creator-label="creatorLabel"
+          :assignee-label="assigneeLabel"
+          :reviewer-label="reviewerLabel"
           :actor-label="actorLabel"
-          @load-more="loadEarlierEvents().catch(console.error)"
-          @retry="taskId !== null && loadAll(taskId).catch(console.error)"
         />
-      </section>
-    </div>
-  </Teleport>
+      </div>
+
+      <div v-if="view.current_block_reason" class="task-detail-modal__section task-detail-modal__section--warn">
+        <p class="task-detail-modal__section-title">{{ t('agent.taskBlockReasonLabel') }}</p>
+        <p class="task-detail-modal__section-body">{{ view.current_block_reason }}</p>
+      </div>
+
+      <div class="task-detail-modal__section">
+        <p class="task-detail-modal__section-title">{{ t('agent.taskDescriptionLabel') }}</p>
+        <div class="task-detail-modal__section-body task-detail-modal__section-body--scroll">
+          <MarkdownContent
+            v-if="view.description"
+            class="task-detail-modal__markdown"
+            :content="view.description"
+          />
+          <template v-else>{{ t('agent.noTaskDescription') }}</template>
+        </div>
+      </div>
+
+      <div class="task-detail-modal__section">
+        <p class="task-detail-modal__section-title">{{ t('agent.taskDependsOnLabel') }}</p>
+        <ul
+          v-if="dependencyRows.length"
+          class="task-detail-modal__section-body task-detail-modal__dep-list"
+        >
+          <li
+            v-for="row in dependencyRows"
+            :key="row.id"
+            class="task-detail-modal__dep"
+            :title="dependencyRowTitle(row)"
+          >
+            <span class="task-detail-modal__dep-id">#{{ row.id }}</span>
+            <span class="task-detail-modal__dep-text">{{ row.label }}</span>
+          </li>
+        </ul>
+        <p v-else class="task-detail-modal__section-body">
+          <template v-if="view.depends_on.length">
+            {{ view.depends_on.map((id) => `#${id}`).join(', ') }}
+          </template>
+          <template v-else>
+            {{ t('common.none') }}
+          </template>
+        </p>
+      </div>
+
+      <div v-if="detailError" class="task-detail-modal__hint">{{ detailError }}</div>
+
+      <AgentTaskEventTimeline
+        :events="events"
+        :total="eventsTotal"
+        :loading="eventsLoading || detailLoading"
+        :loading-more="eventsLoadingMore"
+        :has-more="hasMoreEvents"
+        :error="eventsError"
+        :actor-label="actorLabel"
+        @load-more="loadEarlierEvents().catch(console.error)"
+        @retry="taskId !== null && loadAll(taskId).catch(console.error)"
+      />
+    </section>
+  </ModalDialog>
 </template>
 
 <style scoped>
-.task-detail-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  display: grid;
-  place-items: center;
-  padding: 28px;
-  background: rgba(112, 133, 160, 0.16);
-  backdrop-filter: blur(4px);
-}
+/* 遮罩参数由 ui/ModalDialog 的 overlay-* 逐项传入（28px / rgba(112,133,160,0.16) / blur(4px) /
+   z-index 60）。inline style 优先级高于媒体查询，故窄屏以下是唯一需要 !important 的覆盖。 */
 
 .task-detail-modal {
   width: min(640px, 100%);
@@ -637,8 +633,8 @@ function requestClose(): void {
 }
 
 @media (max-width: 720px) {
-  .task-detail-overlay {
-    padding: 12px;
+  :global(.task-detail-overlay) {
+    padding: 12px !important;
   }
 
   .task-detail-modal {

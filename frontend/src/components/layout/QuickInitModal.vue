@@ -3,6 +3,7 @@ import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { getProviderPresets, testLlmProvider, quickInit } from '../../api';
 import CustomSelect from '../ui/CustomSelect.vue';
+import ModalDialog from '../ui/ModalDialog.vue';
 import ExtraParamsConfigSection from '../settings/ExtraParamsConfigSection.vue';
 import type { LlmTestResult, LlmProviderConfig, LlmServiceType } from '../../types';
 
@@ -210,162 +211,162 @@ async function handleSave(): Promise<void> {
 </script>
 
 <template>
-  <Teleport to="body">
-    <div class="quick-init-overlay">
-      <section class="quick-init-dialog panel">
-        <div class="quick-init-head">
-          <p class="quick-init-eyebrow">{{ t('quickInit.eyebrow') }}</p>
-          <h3>{{ t('quickInit.title') }}</h3>
-          <p class="quick-init-desc">
-            {{ t('quickInit.description') }}
-          </p>
-        </div>
+  <!-- 遮罩由 ui/ModalDialog 提供。迁移前遮罩无点击关闭语义 ⇒ 不绑定 @close。
+       窄屏内边距见样式区 `.quick-init-overlay`（inline padding 需要 !important 才能被媒体查询覆盖）。 -->
+  <ModalDialog
+    :open="true"
+    bare
+    overlay-class="quick-init-overlay"
+    :z-index="70"
+    overlay-padding="28px"
+    overlay-background="rgba(6, 10, 16, 0.62)"
+    overlay-blur="blur(10px)"
+  >
+    <section class="quick-init-dialog panel">
+      <div class="quick-init-head">
+        <p class="quick-init-eyebrow">{{ t('quickInit.eyebrow') }}</p>
+        <h3>{{ t('quickInit.title') }}</h3>
+        <p class="quick-init-desc">
+          {{ t('quickInit.description') }}
+        </p>
+      </div>
 
-        <div class="quick-init-form">
-          <label class="form-label">
-            <span class="label-text">{{ t('quickInit.provider', '厂商') }}</span>
-            <CustomSelect
-              v-model="selectedProviderId"
-              :options="providerOptions"
-              :disabled="isSaving"
-              compact
-              @update:model-value="onProviderChange"
-            />
-          </label>
+      <div class="quick-init-form">
+        <label class="form-label">
+          <span class="label-text">{{ t('quickInit.provider', '厂商') }}</span>
+          <CustomSelect
+            v-model="selectedProviderId"
+            :options="providerOptions"
+            :disabled="isSaving"
+            compact
+            @update:model-value="onProviderChange"
+          />
+        </label>
 
-          <label class="form-label">
-            <span class="label-text">{{ t('quickInit.apiKey') }}</span>
-            <div class="input-with-toggle">
-              <input
-                v-model="apiKey"
-                :type="apiKeyVisible ? 'text' : 'password'"
-                class="form-input"
-                placeholder="sk-..."
-                :disabled="isSaving"
-              />
-              <button
-                type="button"
-                class="toggle-visibility"
-                :title="apiKeyVisible ? t('quickInit.apiKeyHide') : t('quickInit.apiKeyShow')"
-                @click="apiKeyVisible = !apiKeyVisible"
-              >
-                {{ apiKeyVisible ? '🙈' : '👁' }}
-              </button>
-            </div>
-          </label>
-
-          <label class="form-label">
-            <span class="label-text">{{ t('quickInit.serviceType') }}</span>
-            <CustomSelect
-              v-model="serviceType"
-              :options="serviceTypeOptions"
-              :disabled="isSaving"
-              compact
-            />
-          </label>
-
-          <label class="form-label">
-            <span class="label-text">{{ t('quickInit.apiUrl') }}</span>
+        <label class="form-label">
+          <span class="label-text">{{ t('quickInit.apiKey') }}</span>
+          <div class="input-with-toggle">
             <input
-              :value="resolvedUrl"
-              type="text"
+              v-model="apiKey"
+              :type="apiKeyVisible ? 'text' : 'password'"
               class="form-input"
-              :class="{ 'form-input--readonly': isBuiltin }"
-              :placeholder="isBuiltin ? '' : 'https://api.openai.com/v1'"
-              :readonly="isBuiltin"
-              :disabled="isSaving"
-              @input="baseUrl = ($event.target as HTMLInputElement).value"
-            />
-            <span class="form-hint">{{ t('quickInit.apiUrlHint') }}</span>
-          </label>
-
-          <label class="form-label">
-            <span class="label-text">{{ t('quickInit.modelName') }}</span>
-            <input
-              v-model="model"
-              type="text"
-              class="form-input"
-              :placeholder="t('quickInit.modelPlaceholder')"
+              placeholder="sk-..."
               :disabled="isSaving"
             />
-          </label>
-        </div>
-
-        <section class="advanced-card">
-          <button
-            type="button"
-            class="advanced-toggle"
-            :aria-expanded="advancedOpen"
-            @click="advancedOpen = !advancedOpen"
-          >
-            <strong>{{ t('settings.models.advanced') }}</strong>
-            <span class="advanced-toggle__state">{{ advancedOpen ? t('common.collapse') : t('common.expand') }}</span>
-          </button>
-
-          <div v-if="advancedOpen" class="advanced-body">
-            <ExtraParamsConfigSection
-              :model-name="model"
-              :protocol="resolvedType"
-              :params-text="extraParamsText"
-              @save="extraParamsText = $event"
-            />
+            <button
+              type="button"
+              class="toggle-visibility"
+              :title="apiKeyVisible ? t('quickInit.apiKeyHide') : t('quickInit.apiKeyShow')"
+              @click="apiKeyVisible = !apiKeyVisible"
+            >
+              {{ apiKeyVisible ? '🙈' : '👁' }}
+            </button>
           </div>
-        </section>
+        </label>
 
-        <!-- test connection -->
-        <div class="quick-init-test">
-          <button
-            type="button"
-            class="secondary-button test-button"
-            :disabled="!canTest"
-            @click="handleTest"
-          >
-            {{ isTesting ? t('quickInit.testing') : t('quickInit.testButton') }}
-          </button>
+        <label class="form-label">
+          <span class="label-text">{{ t('quickInit.serviceType') }}</span>
+          <CustomSelect
+            v-model="serviceType"
+            :options="serviceTypeOptions"
+            :disabled="isSaving"
+            compact
+          />
+        </label>
 
-          <div
-            v-if="testResult"
-            class="test-result"
-            :class="testResult.status === 'ok' ? 'test-result--ok' : 'test-result--error'"
-          >
-            <strong>{{ testResult.message }}</strong>
-            <p v-if="testResult.detail">{{ testResult.detail }}</p>
-          </div>
-        </div>
+        <label class="form-label">
+          <span class="label-text">{{ t('quickInit.apiUrl') }}</span>
+          <input
+            :value="resolvedUrl"
+            type="text"
+            class="form-input"
+            :class="{ 'form-input--readonly': isBuiltin }"
+            :placeholder="isBuiltin ? '' : 'https://api.openai.com/v1'"
+            :readonly="isBuiltin"
+            :disabled="isSaving"
+            @input="baseUrl = ($event.target as HTMLInputElement).value"
+          />
+          <span class="form-hint">{{ t('quickInit.apiUrlHint') }}</span>
+        </label>
 
-        <!-- save error -->
-        <div v-if="saveError" class="save-error">{{ saveError }}</div>
+        <label class="form-label">
+          <span class="label-text">{{ t('quickInit.modelName') }}</span>
+          <input
+            v-model="model"
+            type="text"
+            class="form-input"
+            :placeholder="t('quickInit.modelPlaceholder')"
+            :disabled="isSaving"
+          />
+        </label>
+      </div>
 
-        <!-- actions -->
-        <div class="quick-init-actions">
-          <button type="button" class="ghost-button" :disabled="isSaving" @click="emit('skip')">
-            {{ t('quickInit.skip') }}
-          </button>
-          <button
-            type="button"
-            class="secondary-button save-button"
-            :disabled="!canSave"
-            @click="handleSave"
-          >
-            {{ isSaving ? t('quickInit.completing') : t('quickInit.complete') }}
-          </button>
+      <section class="advanced-card">
+        <button
+          type="button"
+          class="advanced-toggle"
+          :aria-expanded="advancedOpen"
+          @click="advancedOpen = !advancedOpen"
+        >
+          <strong>{{ t('settings.models.advanced') }}</strong>
+          <span class="advanced-toggle__state">{{ advancedOpen ? t('common.collapse') : t('common.expand') }}</span>
+        </button>
+
+        <div v-if="advancedOpen" class="advanced-body">
+          <ExtraParamsConfigSection
+            :model-name="model"
+            :protocol="resolvedType"
+            :params-text="extraParamsText"
+            @save="extraParamsText = $event"
+          />
         </div>
       </section>
-    </div>
-  </Teleport>
+
+      <!-- test connection -->
+      <div class="quick-init-test">
+        <button
+          type="button"
+          class="secondary-button test-button"
+          :disabled="!canTest"
+          @click="handleTest"
+        >
+          {{ isTesting ? t('quickInit.testing') : t('quickInit.testButton') }}
+        </button>
+
+        <div
+          v-if="testResult"
+          class="test-result"
+          :class="testResult.status === 'ok' ? 'test-result--ok' : 'test-result--error'"
+        >
+          <strong>{{ testResult.message }}</strong>
+          <p v-if="testResult.detail">{{ testResult.detail }}</p>
+        </div>
+      </div>
+
+      <!-- save error -->
+      <div v-if="saveError" class="save-error">{{ saveError }}</div>
+
+      <!-- actions -->
+      <div class="quick-init-actions">
+        <button type="button" class="ghost-button" :disabled="isSaving" @click="emit('skip')">
+          {{ t('quickInit.skip') }}
+        </button>
+        <button
+          type="button"
+          class="secondary-button save-button"
+          :disabled="!canSave"
+          @click="handleSave"
+        >
+          {{ isSaving ? t('quickInit.completing') : t('quickInit.complete') }}
+        </button>
+      </div>
+    </section>
+  </ModalDialog>
 </template>
 
 <style scoped>
-.quick-init-overlay {
-  position: fixed;
-  inset: 0;
-  z-index: 70;
-  display: grid;
-  place-items: center;
-  padding: 28px;
-  background: rgba(6, 10, 16, 0.62);
-  backdrop-filter: blur(10px);
-}
+/* 遮罩参数由 ui/ModalDialog 的 overlay-* 逐项传入（28px / rgba(6,10,16,0.62) / blur(10px) /
+   z-index 70）。inline style 优先级高于媒体查询，故窄屏以下是唯一需要 !important 的覆盖。 */
 
 .quick-init-dialog {
   width: min(560px, 100%);
@@ -614,8 +615,8 @@ async function handleSave(): Promise<void> {
 }
 
 @media (max-width: 640px) {
-  .quick-init-overlay {
-    padding: 12px;
+  :global(.quick-init-overlay) {
+    padding: 12px !important;
   }
 
   .quick-init-dialog {

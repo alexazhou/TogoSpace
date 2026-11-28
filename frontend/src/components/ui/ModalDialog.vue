@@ -23,6 +23,12 @@ const props = withDefaults(defineProps<{
   overlayPadding?: string;
   overlayBackground?: string;
   overlayBlur?: string;
+  /**
+   * 追加到遮罩根节点的 class（对应 CSS 类，默认不追加）。
+   * 用于「遮罩参数由 overlay-* 以 inline style 传入、但窄屏还要覆盖」的场景：
+   * 调用方在自己的 scoped 样式里用 `:global(.xxx) { … !important }` 命中它。
+   */
+  overlayClass?: string;
 }>(), {
   title: '',
   eyebrow: '',
@@ -34,6 +40,7 @@ const props = withDefaults(defineProps<{
   overlayPadding: '',
   overlayBackground: '',
   overlayBlur: '',
+  overlayClass: '',
 });
 
 const emit = defineEmits<{
@@ -63,6 +70,7 @@ function handleOverlayClick(e: MouseEvent): void {
     <div
       v-if="open"
       class="ui-modal__overlay"
+      :class="overlayClass"
       :style="overlayStyle"
       @click="handleOverlayClick"
     >
