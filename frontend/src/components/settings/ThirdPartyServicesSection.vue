@@ -359,10 +359,13 @@ onMounted(() => {
       </div>
     </section>
 
-    <!-- 遮罩由 ui/ModalDialog 提供；padding 沿用其默认 20px（与迁移前一致，含 ≤640px 的 12px） -->
+    <!-- 遮罩由 ui/ModalDialog 提供：padding 走其默认 20px（= 迁移前 .test-dialog-overlay 的值），
+         但 ModalDialog 自带 ≤640px 的 padding:12px，而迁移前本弹窗窄屏仍是 20px（该文件的
+         @media 720px 只改 flex 方向）⇒ 见样式区 :global(.test-dialog-overlay) 用 !important 修回。 -->
     <ModalDialog
       :open="showTestDialog"
       bare
+      overlay-class="test-dialog-overlay"
       :z-index="80"
       overlay-background="rgba(6, 10, 16, 0.56)"
       overlay-blur="blur(10px)"
@@ -682,6 +685,15 @@ onMounted(() => {
 
 /* 遮罩（position/inset/padding/background/blur/z-index）由 ui/ModalDialog 提供：
    其默认值 20px / rgba(6, 10, 16, 0.56) / blur(10px) 与迁移前逐项相同，故这里不再声明。 */
+
+@media (max-width: 640px) {
+  /* ModalDialog 在 ≤640px 会把遮罩 padding 降到 12px（服务原有 9 个弹窗）；
+     迁移前本弹窗窄屏是 20px（.test-dialog-overlay 只有一条 padding:20px，文件里的
+     @media 720px 不碰遮罩）⇒ 这里用 !important 压回原值，保证窄屏视觉不变。 */
+  :global(.test-dialog-overlay) {
+    padding: 20px !important;
+  }
+}
 
 .test-dialog {
   width: min(620px, calc(100vw - 40px));

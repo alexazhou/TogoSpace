@@ -16,9 +16,12 @@ import type { AgentTask } from '../../../types';
  * 视觉参数对照（迁移前 → 迁移后）：
  * | 弹窗 | padding | background | blur | z-index |
  * |---|---|---|---|---|
- * | ThirdPartyServicesSection `.test-dialog-overlay` | 20px（CSS 默认，含 ≤640px 的 12px） | rgba(6, 10, 16, 0.56) | blur(10px) | 80 |
- * | QuickInitModal `.quick-init-overlay` | 28px（≤640px 为 12px，用 !important 覆盖 inline） | rgba(6, 10, 16, 0.62) | blur(10px) | 70 |
+ * | ThirdPartyServicesSection `.test-dialog-overlay` | 20px（各宽度都是 20px；ModalDialog 的 ≤640px 12px 用 !important 压回） | rgba(6, 10, 16, 0.56) | blur(10px) | 80 |
+ * | QuickInitModal `.quick-init-overlay` | 28px（≤640px 为 12px，同样用 !important 覆盖 inline） | rgba(6, 10, 16, 0.62) | blur(10px) | 70 |
  * | AgentTaskDetailModal `.task-detail-overlay` | 28px（≤640px 为 12px，同上） | rgba(112, 133, 160, 0.16) | blur(4px) | 60 |
+ *
+ * 窄屏那两条 `:global(...) { padding: … !important }` 是 jsdom 咬不到的（不跑媒体查询），
+ * 因此下面另有一个「源级」用例直接读 .vue 源码断言这三条规则仍在——删掉任何一条都会红。
  */
 
 const { getTaskDetailMock, getTaskEventsPageMock, getThirdPartyServicesConfigMock } = vi.hoisted(() => ({
@@ -130,9 +133,10 @@ describe('阶段二-4：迁到 ModalDialog 的 3 个弹窗行为等价', () => {
     expect(ov, '未渲染 .ui-modal__overlay').not.toBeNull();
     expect(ov!.querySelector('.ui-modal__dialog')).toBeNull();
     expect(ov!.querySelector('.ui-modal__head')).toBeNull();
-    // padding 未传 ⇒ 走 .ui-modal__overlay 默认 20px（≤640px 由 ModalDialog 自己的媒体查询降到 12px），
-    // 与迁移前 .test-dialog-overlay 的 20px / 12px 完全一致。
+    // padding 未传 ⇒ 走 .ui-modal__overlay 默认 20px（= 迁移前 .test-dialog-overlay 的值）；
+    // ≤640px 时 ModalDialog 会降到 12px，靠组件样式区的 :global(.test-dialog-overlay) !important 压回 20px。
     expect(ov!.style.padding).toBe('');
+    expect(ov!.classList.contains('test-dialog-overlay')).toBe(true);
     expect(ov!.style.background).toContain('rgba(6, 10, 16, 0.56)');
     expect(ov!.style.backdropFilter).toBe('blur(10px)');
     expect(ov!.style.zIndex).toBe('80');
@@ -202,6 +206,43 @@ describe('阶段二-4：迁到 ModalDialog 的 3 个弹窗行为等价', () => {
       expect(wrapper.emitted('close'), `${name} 新增了 Esc 关闭行为`).toBeFalsy();
       expect(document.activeElement, `${name} 打开后焦点被移走`).toBe(document.body);
       expect(document.body.style.overflow, `${name} 打开后锁了 body 滚动`).toBe('');
+    });
+  }
+});
+
+describe('阶段二-4：窄屏遮罩内边距（jsdom 不跑媒体查询，改由源级断言守护）', () => {
+  const CASES = [
+    {
+      file: '../../settings/ThirdPartyServicesSection.vue',
+      overlayClass: 'test-dialog-overlay',
+      padding: '20px',
+      why: '迁移前 .test-dialog-overlay 各宽度都是 20px',
+    },
+    {
+      file: '../../layout/QuickInitModal.vue',
+      overlayClass: 'quick-init-overlay',
+      padding: '12px',
+      why: '迁移前 ≤640px 是 12px',
+    },
+    {
+      file: '../../agent/AgentTaskDetailModal.vue',
+      overlayClass: 'task-detail-overlay',
+      padding: '12px',
+      why: '迁移前 ≤640px 是 12px',
+    },
+  ];
+
+  for (const c of CASES) {
+    it(`${c.overlayClass}：遮罩 class 仍挂在 ModalDialog 上，且窄屏 padding 覆盖规则仍在（${c.why}）`, async () => {
+      const { readFileSync } = await import('node:fs');
+      const raw = readFileSync(decodeURIComponent(new URL(c.file, import.meta.url).pathname), 'utf8');
+
+      expect(raw).toMatch(new RegExp(`overlay-class="${c.overlayClass}"`));
+      // 允许声明顺序/空格差异，只咬「选择器 + padding 值 + !important」三要素
+      const rule = new RegExp(
+        `:global\\(\\.${c.overlayClass}\\)\\s*\\{[^}]*padding:\\s*${c.padding.replace('.', '\\.')}\\s*!important`,
+      );
+      expect(raw, `${c.overlayClass} 的窄屏 padding 覆盖规则被删了`).toMatch(rule);
     });
   }
 });

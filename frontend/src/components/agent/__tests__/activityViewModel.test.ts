@@ -3,8 +3,8 @@ import { META_KEYS, buildActivityView, type Translate } from '../activity/activi
 import type { AgentActivity } from '../../../types';
 
 // #213 ③ S-2② 判据：view-model 对 9 种 Activity 类型的字段映射逐项单测。
-// 与 activityDomEquivalence.test.ts 的分工：
-//   - 那个判「渲染出来的 DOM 是否一模一样」（黑盒）
+// 与 activityStyleHitSet.test.ts 的分工（原 activityDomEquivalence 整树等价快照已按计划删除）：
+//   - 那个判「样式命中集是否变少」（结构计数，黑盒）
 //   - 这个判「字段映射本身是否正确」（白盒，DOM 看不出来的中间量也能断言）
 // 9 种类型：llm_infer / tool_call / compact / agent_state / reasoning / chat_reply /
 //           message_received / task_received / unknown
