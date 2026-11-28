@@ -224,6 +224,7 @@ async def test_confirm_no_need_talk_still_rejected_after_speaking() -> None:
     result = await finish_action(_context=_ctx(1, room), confirm_no_need_talk=True)
     assert result["success"] is False
     assert "已经通过 send_chat_msg 发过消息" in result["message"]
+    assert room.name in result["message"]
 
 
 # ---------------------------------------------------------------------------

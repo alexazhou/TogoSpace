@@ -2620,15 +2620,15 @@ finish 失败，你负责验收的任务【{agent_task.title}】依然为 review
         # 后者在「房间已不在该 agent 的 turn 上」（人工停止 / IDLE 唤醒 / 已推进到下一位）
         # 时会是假 False，于是消息明明已落库却报「未发言」——#307。
         has_spoken = _context.chat_room.has_spoken_in_turn(_context.agent_id)
+        room_name = _context.chat_room.name
 
         if confirm_no_need_talk and has_spoken:
             return {
                 "success": False,
-                "message": "finish_action 失败：你本轮已经通过 send_chat_msg 发过消息了，不需要设置 confirm_no_need_talk=true。请直接调用 finish_action（不带任何参数）结束行动。",
+                "message": f"finish_action 失败：你本轮在房间【{room_name}】已经通过 send_chat_msg 发过消息了，不需要设置 confirm_no_need_talk=true。请直接调用 finish_action（不带任何参数）结束行动。",
             }
 
         if not confirm_no_need_talk and not has_spoken:
-            room_name = _context.chat_room.name
             return {
                 "success": False,
                 "message": f"""\
