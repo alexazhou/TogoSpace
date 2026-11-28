@@ -24,9 +24,12 @@ const props = withDefaults(defineProps<{
   overlayBackground?: string;
   overlayBlur?: string;
   /**
-   * 追加到遮罩根节点的 class（对应 CSS 类，默认不追加）。
-   * 用于「遮罩参数由 overlay-* 以 inline style 传入、但窄屏还要覆盖」的场景：
-   * 调用方在自己的 scoped 样式里用 `:global(.xxx) { … !important }` 命中它。
+   * 追加到遮罩根节点的 class（默认不追加）。
+   *
+   * **逃生口，不是常规路径**：新弹窗默认不传。只有当「遮罩参数必须走 overlay-*（inline
+   * style，优先级高于媒体查询）、但窄屏还要覆盖」时才用——调用方在自己的 scoped 样式里
+   * 用 `:global(.xxx) { … !important }` 命中它（现有先例：QuickInitModal / AgentTaskDetailModal
+   * 的 ≤640px `padding: 12px`）。
    */
   overlayClass?: string;
 }>(), {

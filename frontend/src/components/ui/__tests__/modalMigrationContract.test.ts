@@ -191,6 +191,9 @@ describe('#213 弹窗迁移 ModalDialog：逐弹窗行为/结构/视觉参数', 
       expect(overlay, `${c.name} 未渲染 .ui-modal__overlay`).not.toBeNull();
       expect(overlay!.querySelector('.ui-modal__dialog'), `${c.name} 多出 .ui-modal__dialog`).toBeNull();
       expect(overlay!.querySelector('.ui-modal__head'), `${c.name} 多出 .ui-modal__head`).toBeNull();
+      // `overlayClass` 是给「需要保住窄屏覆盖」的弹窗开的逃生口，不是常规路径：
+      // 这 9 个弹窗一个都不该传，遮罩上多出任何 class 都算破坏了既有外观契约。
+      expect([...overlay!.classList], `${c.name} 遮罩上多出了 class`).toEqual(['ui-modal__overlay']);
     });
 
     it(`${c.name}：遮罩视觉参数与迁移前一致（padding/底色/blur/z-index）`, () => {
