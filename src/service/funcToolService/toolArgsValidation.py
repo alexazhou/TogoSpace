@@ -260,6 +260,39 @@ def _is_ignorable_null(error: ValidationError, schema: Dict[str, Any]) -> bool:
     return True
 
 
+def _describe_additional_properties(error: ValidationError) -> Optional[str]:
+    """把 `additionalProperties: false` 的校验错误翻译成「多了哪些未知参数 + 支持哪些参数」。
+
+    无法确定多余字段时返回 `None`，交回 `_describe` 走通用兜底文案。"""
+
+    if error.validator_value is not False or not isinstance(error.instance, dict):
+        return None
+    schema = error.schema if isinstance(error.schema, dict) else {}
+    if schema.get("patternProperties"):
+        return None
+
+    properties = schema.get("properties")
+    allowed = list(properties.keys()) if isinstance(properties, dict) else []
+    allowed_set = set(allowed)
+    unexpected = [str(k) for k in error.instance.keys() if k not in allowed_set]
+    if not unexpected:
+        return None
+
+    unexpected_str = ", ".join(repr(k) for k in unexpected)
+    is_root = not error.absolute_path
+    if is_root:
+        base = f"不支持未知参数 {unexpected_str}"
+        if allowed:
+            return f"{base}（支持的参数：{', '.join(allowed)}）"
+        return f"{base}（该工具不接受任何参数）"
+
+    field = ".".join(str(part) for part in error.absolute_path)
+    base = f"参数 {field} 不支持未知字段 {unexpected_str}"
+    if allowed:
+        return f"{base}（支持的字段：{', '.join(allowed)}）"
+    return base
+
+
 def _describe(error: ValidationError) -> str:
     """把一条 jsonschema 错误翻成「字段 + 期望 + 实收」的中文短句。
 
@@ -275,6 +308,11 @@ def _describe(error: ValidationError) -> str:
         missing = _REQUIRED_NAME_PATTERN.search(error.message)
         name = missing.group(1) if missing else "?"
         return f"缺少必填参数 '{name}'"
+
+    if error.validator == "additionalProperties":
+        described = _describe_additional_properties(error)
+        if described is not None:
+            return described
 
     error = _unwrap_nullable_any_of(error)
     field = ".".join(str(part) for part in error.absolute_path) or "(参数本身)"

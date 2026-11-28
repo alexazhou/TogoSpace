@@ -1138,3 +1138,53 @@ async def test_invalid_args_are_rejected_through_registry_entry_point() -> None:
     assert "参数校验失败" in executed.result["message"], executed.result
     # 失败文案要能定位字段：`task_id` 必须出现在里面（不许退化成无字段名的旧文案）。
     assert "task_id" in executed.result["message"], executed.result
+
+
+def test_additional_properties_error_lists_unexpected_and_allowed_params() -> None:
+    """`additionalProperties: false` 报错应直接指出未知参数与支持的参数列表，不再出现 `(参数本身)`。"""
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "assignee": {"type": "integer"},
+            "status": {"type": "array"},
+        },
+        "additionalProperties": False,
+    }
+    res = toolArgsValidation.validate_tool_args(
+        "list_tasks",
+        {"parent_id": "394", "status": ["TODO"]},
+        schema=schema,
+    )
+    assert res is not None and res["success"] is False
+    msg = res["message"]
+    assert "不支持未知参数 'parent_id'" in msg, msg
+    assert "支持的参数：assignee, status" in msg, msg
+    assert "(参数本身)" not in msg, msg
+
+
+def test_additional_properties_error_for_zero_param_and_nested_object() -> None:
+    """零参数工具和嵌套对象传了未知键时，文案也应可读且不出现 `(参数本身)`。"""
+
+    zero_param_schema = {"type": "object", "properties": {}, "additionalProperties": False}
+    res_zero = toolArgsValidation.validate_tool_args("ping", {"extra": 1}, schema=zero_param_schema)
+    assert res_zero is not None
+    assert "不支持未知参数 'extra'（该工具不接受任何参数）" in res_zero["message"]
+
+    nested_schema = {
+        "type": "object",
+        "properties": {
+            "filter": {
+                "type": "object",
+                "properties": {"team_id": {"type": "integer"}},
+                "additionalProperties": False,
+            }
+        },
+        "additionalProperties": False,
+    }
+    res_nested = toolArgsValidation.validate_tool_args(
+        "query", {"filter": {"team_id": 1, "bogus": 2}}, schema=nested_schema
+    )
+    assert res_nested is not None
+    assert "参数 filter 不支持未知字段 'bogus'（支持的字段：team_id）" in res_nested["message"]
+
