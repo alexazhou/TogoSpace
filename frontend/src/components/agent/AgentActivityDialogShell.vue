@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import ErrorBanner from '../ui/ErrorBanner.vue';
 defineProps<{
   open: boolean;
   closeLabel: string;
@@ -108,7 +109,7 @@ const emit = defineEmits<{
           </div>
         </div>
 
-        <div v-if="errorMessage" class="error-banner">{{ errorMessage }}</div>
+        <ErrorBanner v-if="errorMessage" :message="errorMessage" />
         <div v-else-if="showLoading" class="loading-card">{{ loadingMessage }}</div>
 
         <section v-else-if="showStage" class="agent-detail-stage">
@@ -410,23 +411,17 @@ const emit = defineEmits<{
   flex-direction: column;
 }
 
-.loading-card,
-.error-banner {
-  padding: 14px;
-  margin: 0 10px 10px;
-}
-
 .loading-card {
+  padding: 14px;
   border: 1px solid var(--panel-border);
   border-radius: 14px;
   background: var(--surface-soft);
 }
 
+/* 视觉参数（圆角/背景/边框/文字色/内边距）由 ui/ErrorBanner.vue 提供，
+   这里只留本面板的排版外边距。 */
 .error-banner {
-  border-radius: 10px;
-  background: var(--banner-error-bg);
-  color: var(--banner-error-text);
-  border: 1px solid var(--banner-error-border);
+  margin: 0 10px 10px;
 }
 
 @media (max-width: 720px) {

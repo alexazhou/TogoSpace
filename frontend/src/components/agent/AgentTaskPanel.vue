@@ -8,6 +8,7 @@ import { sortTasksByLatestUpdate } from '../../utils/taskOrder';
 import { subscribeRealtimeEvents } from '../../realtime/wsClient';
 import AgentTaskCard from './AgentTaskCard.vue';
 import AgentTaskDetailModal from './AgentTaskDetailModal.vue';
+import ErrorBanner from '../ui/ErrorBanner.vue';
 
 const props = defineProps<{
   open: boolean;
@@ -220,7 +221,7 @@ onBeforeUnmount(() => {
       >{{ t('agent.taskFilterAll') }}</button>
     </div>
 
-    <div v-if="tasksErrorMessage" class="error-banner">{{ tasksErrorMessage }}</div>
+    <ErrorBanner v-if="tasksErrorMessage" :message="tasksErrorMessage" />
     <div v-else-if="tasksLoading && !visibleTasks.length" class="loading-card">{{ t('agent.loadingTasks') }}</div>
     <div v-else-if="!tasksLoading && !visibleTasks.length" class="agent-activity-empty">
       {{ taskFilter === 'undone' ? t('agent.noTasks') : taskFilter === 'done' ? t('agent.taskFilterNoTasksDone') : t('agent.taskFilterNoTasksAll') }}
@@ -305,22 +306,16 @@ onBeforeUnmount(() => {
   margin: 0 0 10px;
 }
 
-.loading-card,
-.error-banner {
-  padding: 14px;
-  margin: 0 10px 10px;
-}
-
 .loading-card {
+  padding: 14px;
   border: 1px solid var(--panel-border);
   border-radius: 14px;
   background: var(--surface-soft);
 }
 
+/* 视觉参数（圆角/背景/边框/文字色/内边距）由 ui/ErrorBanner.vue 提供，
+   这里只留本面板的排版外边距。 */
 .error-banner {
-  border-radius: 10px;
-  background: var(--banner-error-bg);
-  color: var(--banner-error-text);
-  border: 1px solid var(--banner-error-border);
+  margin: 0 10px 10px;
 }
 </style>

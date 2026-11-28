@@ -5,6 +5,7 @@ import { getAgentMemories } from '../../api';
 import { subscribeRealtimeEvents } from '../../realtime/wsClient';
 import { formatBackendDateTime } from '../../utils';
 import type { AgentMemory } from '../../types';
+import ErrorBanner from '../ui/ErrorBanner.vue';
 
 /**
  * Agent 个人卡片「记忆」Tab —— **纯只读**查阅面板。
@@ -222,7 +223,7 @@ function setFilter(next: MemoryFilter): void {
       </span>
     </div>
 
-    <div v-if="errorMessage" class="error-banner">{{ errorMessage }}</div>
+    <ErrorBanner v-if="errorMessage" :message="errorMessage" />
     <div v-else-if="loading && !memories.length" class="loading-card">{{ t('agent.loadingMemories') }}</div>
     <div v-else-if="!loading && !visibleMemories.length" class="agent-activity-empty">
       {{ emptyLabel }}
@@ -487,22 +488,16 @@ function setFilter(next: MemoryFilter): void {
   margin: 0 0 10px;
 }
 
-.loading-card,
-.error-banner {
-  padding: 14px;
-  margin: 0 10px 10px;
-}
-
 .loading-card {
+  padding: 14px;
   border: 1px solid var(--panel-border);
   border-radius: 14px;
   background: var(--surface-soft);
 }
 
+/* 视觉参数（圆角/背景/边框/文字色/内边距）由 ui/ErrorBanner.vue 提供，
+   这里只留本面板的排版外边距。 */
 .error-banner {
-  border-radius: 10px;
-  background: var(--banner-error-bg);
-  color: var(--banner-error-text);
-  border: 1px solid var(--banner-error-border);
+  margin: 0 10px 10px;
 }
 </style>

@@ -9,6 +9,7 @@ import { useAgentPendingMessages } from '../../composables/useAgentPendingMessag
 import type { AgentActivity } from '../../types';
 import AgentActivityItem from './AgentActivityItem.vue';
 import PendingMessageDock from '../chat/pending/PendingMessageDock.vue';
+import ErrorBanner from '../ui/ErrorBanner.vue';
 
 const props = defineProps<{
   open: boolean;
@@ -278,7 +279,7 @@ watch(
 
 <template>
   <div class="agent-activity-panel-body">
-    <div v-if="activitiesErrorMessage" class="error-banner">{{ activitiesErrorMessage }}</div>
+    <ErrorBanner v-if="activitiesErrorMessage" :message="activitiesErrorMessage" />
     <div v-else-if="activitiesLoading && !visibleActivities.length" class="loading-card">{{ t('agent.loadingActivities') }}</div>
     <!--
       空态只在「既没有活动、也没有待读」时出现：督导后第一帧活动表还是空的，但待读卡片
@@ -446,22 +447,15 @@ watch(
   min-height: 0;
 }
 
-.loading-card,
-.error-banner {
-  padding: 14px;
-  margin: 0 0 10px;
-}
-
 .loading-card {
+  padding: 14px;
   border: 1px solid var(--panel-border);
   border-radius: 14px;
   background: var(--surface-soft);
 }
 
+/* 视觉参数由 ui/ErrorBanner.vue 提供，这里只留本面板的排版外边距。 */
 .error-banner {
-  border-radius: 10px;
-  background: var(--banner-error-bg);
-  color: var(--banner-error-text);
-  border: 1px solid var(--banner-error-border);
+  margin: 0 0 10px;
 }
 </style>

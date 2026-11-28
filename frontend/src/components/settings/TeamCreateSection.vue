@@ -6,6 +6,7 @@ import { createTeam } from '../../api';
 import TeamInfoCard from '../team/TeamInfoCard.vue';
 import SettingsBreadcrumb from './SettingsBreadcrumb.vue';
 import ConfirmDialog from '../ui/ConfirmDialog.vue';
+import ErrorBanner from '../ui/ErrorBanner.vue';
 import type { SettingsBreadcrumbItem } from './types';
 
 const props = defineProps<{
@@ -88,7 +89,7 @@ function closeConfirmDialog(): void {
 
 <template>
   <section class="config-section">
-    <div v-if="errorMessage" class="error-banner">{{ errorMessage }}</div>
+    <ErrorBanner v-if="errorMessage" compact :message="errorMessage" />
 
     <SettingsBreadcrumb :items="breadcrumbItems" @navigate="emit('navigateBreadcrumb', $event)" />
 
@@ -145,14 +146,10 @@ function closeConfirmDialog(): void {
   padding: 12px 0 0;
 }
 
+/* 视觉参数（含 compact 的圆角/底色/边框/字号）由 ui/ErrorBanner.vue 提供，
+   这里只留本区块的排版外边距。 */
 .error-banner {
-  padding: 8px 12px;
   margin-bottom: 12px;
-  border: 1px solid color-mix(in srgb, var(--danger) 40%, var(--panel-border) 60%);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--danger) 12%, var(--panel-bg) 88%);
-  color: var(--text-strong);
-  font-size: 0.82rem;
 }
 
 .team-detail-head {
