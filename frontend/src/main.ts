@@ -11,6 +11,7 @@ import {
   syncWindowsTitlebarTheme,
 } from './utils/platform';
 import { logDesktopMountedState, setupDesktopLogging } from './utils/desktopLog';
+import { readStorageItem } from './utils/storage';
 import {
   frontendLogBridgeEnabledFromRuntimeConfig,
   setFrontendLogBridgeEnabled,
@@ -28,7 +29,7 @@ if (hasOverlayTitlebar()) {
 
 // Windows 无边框窗口：尽早打标并同步主题色，避免首帧出现布局跳变和系统默认边框色。
 if (hasWindowsCustomTitlebar()) {
-  const mode = localStorage.getItem('theme-mode') === 'light' ? 'light' : 'dark';
+  const mode = readStorageItem('theme-mode') === 'light' ? 'light' : 'dark';
   document.documentElement.classList.add('windows-custom-titlebar');
   document.documentElement.dataset.theme = mode;
   syncWindowsTitlebarTheme(mode);

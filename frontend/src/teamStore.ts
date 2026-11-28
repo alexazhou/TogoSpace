@@ -1,6 +1,7 @@
 import { computed, ref } from 'vue';
 import { getTeams } from './api';
 import type { TeamSummary } from './types';
+import { readStorageItem, removeStorageItem, writeStorageItem } from './utils/storage';
 
 const preferredTeamStorageKey = 'preferred-team-id';
 
@@ -10,7 +11,7 @@ export const teamsLoadFailed = ref(false);
 export const preferredTeamId = ref<number | null>(readPreferredTeamId());
 
 function readPreferredTeamId(): number | null {
-  const raw = window.localStorage.getItem(preferredTeamStorageKey);
+  const raw = readStorageItem(preferredTeamStorageKey);
   if (!raw) {
     return null;
   }
@@ -22,10 +23,10 @@ function readPreferredTeamId(): number | null {
 export function setPreferredTeamId(teamId: number | null): void {
   preferredTeamId.value = teamId;
   if (teamId === null) {
-    window.localStorage.removeItem(preferredTeamStorageKey);
+    removeStorageItem(preferredTeamStorageKey);
     return;
   }
-  window.localStorage.setItem(preferredTeamStorageKey, String(teamId));
+  writeStorageItem(preferredTeamStorageKey, String(teamId));
 }
 
 export async function loadTeams(): Promise<void> {

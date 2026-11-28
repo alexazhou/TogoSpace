@@ -10,6 +10,8 @@
  * 不要用 `fallback` 强行覆盖，因为各调用点的默认值来源不同（有的是常量、有的是别的 computed）。
  */
 
+import { readStorageItem, removeStorageItem, writeStorageItem } from '../utils/storage';
+
 export interface LocalStorageStateOptions<T> {
   /**
    * 反序列化 + 校验；返回 `null` 表示「这条落盘值不可用」，等价于没存过。
@@ -33,27 +35,19 @@ export interface LocalStorageState<T> {
   clear(): void;
 }
 
-function defaultStorage(): Storage | null {
-  try {
-    return typeof localStorage === 'undefined' ? null : localStorage;
-  } catch {
-    // 访问 localStorage 本身被策略拦截（无痕 / 站点数据禁用）
-    return null;
-  }
-}
-
 export function useLocalStorageState<T>(
   key: string,
   options: LocalStorageStateOptions<T> = {},
 ): LocalStorageState<T> {
   const parse = options.parse ?? ((raw: string) => raw as unknown as T);
   const serialize = options.serialize ?? ((value: T) => String(value));
-  const resolveStorage = options.storage ?? defaultStorage;
+  /** 未注入 Storage 时统一走 utils/storage 的容错读写（无痕 / 配额 / 非浏览器环境都不抛）。 */
+  const injected = options.storage;
 
   return {
     read(): T | null {
       try {
-        const raw = resolveStorage()?.getItem(key);
+        const raw = injected ? injected()?.getItem(key) : readStorageItem(key);
         if (raw === null || raw === undefined) {
           return null;
         }
@@ -64,14 +58,23 @@ export function useLocalStorageState<T>(
     },
     write(value: T): void {
       try {
-        resolveStorage()?.setItem(key, serialize(value));
+        const serialized = serialize(value);
+        if (injected) {
+          injected()?.setItem(key, serialized);
+        } else {
+          writeStorageItem(key, serialized);
+        }
       } catch {
         // 配额超限 / 无痕模式：不影响交互，丢掉这次持久化即可
       }
     },
     clear(): void {
       try {
-        resolveStorage()?.removeItem(key);
+        if (injected) {
+          injected()?.removeItem(key);
+        } else {
+          removeStorageItem(key);
+        }
       } catch {
         // 同上
       }

@@ -11,6 +11,7 @@
  */
 
 import { isTauri } from './platform';
+import { readStorageItem } from './storage';
 
 /** 开发构建下临时打开 console.log 转发的 localStorage 开关。 */
 const DEBUG_FLAG_KEY = 'togospace.debug';
@@ -28,11 +29,7 @@ function debugForwardingEnabled(): boolean {
   if (window.tgconfig?.frontendDebug === true) {
     return true;
   }
-  try {
-    return localStorage.getItem(DEBUG_FLAG_KEY) === '1';
-  } catch {
-    return false;
-  }
+  return readStorageItem(DEBUG_FLAG_KEY) === '1';
 }
 
 function formatArg(arg: unknown): string {
