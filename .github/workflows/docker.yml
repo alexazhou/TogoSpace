@@ -21,10 +21,17 @@ jobs:
   build:
     name: Build Docker Image (${{ matrix.platform }})
     runs-on: ${{ matrix.runs-on }}
-    timeout-minutes: 15
+    # 15 → 25：新增的「load 镜像 + 启容器 smoke」在构建之外再占 1～3 分钟
+    # （镜像 ~2.5G 落到本地 docker + 轮询最长 90s），原 15 分钟会顶到超时。
+    timeout-minutes: 25
     permissions:
       contents: read
       packages: write
+    env:
+      # smoke 用的容器名/宿主端口：suffix 防止两个平台 job 撞名，
+      # run_id + run_attempt 防止同一 run 重跑或历史残留容器撞名。
+      SMOKE_CONTAINER: togospace-smoke-${{ matrix.suffix }}-${{ github.run_id }}-${{ github.run_attempt }}
+      SMOKE_HOST_PORT: '17180'
     strategy:
       matrix:
         include:
@@ -76,17 +83,126 @@ jobs:
           # latest 只在「v* 正式 tag 推送」时显式命中；beta tag 与手动触发都不更新 latest
           type=raw,value=latest,enable=${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && !contains(github.ref_name, '-beta') }}
 
-    - name: Build and push Docker image (platform-specific)
+    # 只构建、不推送（push: false + load: true）：镜像先落到 runner 的本地
+    # docker 里，等下面的 smoke 步骤验过容器真的能启动、再决定推不推。
+    - name: Build Docker image (platform-specific, no push)
+      id: build
       uses: docker/build-push-action@v7
       with:
         context: .
-        push: ${{ github.event_name == 'push' || inputs.push }}
+        push: false
+        load: true
         tags: ${{ steps.meta.outputs.tags }}
         labels: ${{ steps.meta.outputs.labels }}
         cache-from: type=gha
         cache-to: type=gha,mode=max
         platforms: ${{ matrix.platform }}
         provenance: false
+
+    # 启动验证：不通过就不推送。判据见下方脚本注释。
+    # 不用 Dockerfile 里的 HEALTHCHECK：它 interval=30s / start-period=5s，
+    # 首轮探测最早在启动后 5s 才开始、失败要连续重试到 retries=3，
+    # 一轮下来 30s 起跳且状态只能通过 docker inspect 轮询，
+    # 没法在 CI 里做到"秒级确认 + 明确失败原因"。这里用主动轮询 HTTP。
+    - name: Smoke test container startup (must pass before push)
+      id: smoke
+      env:
+        IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+        SMOKE_TIMEOUT_SECONDS: '90'
+      run: |
+        set -euo pipefail
+
+        image="$(printf '%s\n' "${IMAGE_TAGS}" | grep -v '^[[:space:]]*$' | head -1)"
+        if [ -z "${image}" ]; then
+          echo "::error::metadata 没有产出任何 tag"
+          exit 1
+        fi
+        storage_dir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/togospace-storage.XXXXXX")"
+        base_url="http://127.0.0.1:${SMOKE_HOST_PORT}"
+        status_path="/system/status.json"
+        echo "image=${image}"
+        echo "storage_dir=${storage_dir}"
+        echo "target=${base_url}${status_path}"
+
+        fail() {
+          echo "::error::$1"
+          echo "---- docker logs (tail 200) ----"
+          docker logs "${SMOKE_CONTAINER}" 2>&1 | tail -200 || true
+          exit 1
+        }
+
+        # 容器内固定 7180；宿主机绑 127.0.0.1 的非 7180 端口，避免和 runner 上并行任务/已有服务撞端口，
+        # 也不把端口暴露到 0.0.0.0。/storage 挂一个全新的空目录，用来验证"空存储自举"。
+        docker run -d --name "${SMOKE_CONTAINER}" \
+          -p "127.0.0.1:${SMOKE_HOST_PORT}:7180" \
+          -v "${storage_dir}:/storage" \
+          "${image}" > /dev/null
+
+        deadline=$(( $(date +%s) + SMOKE_TIMEOUT_SECONDS ))
+        ready=""
+        while [ "$(date +%s)" -lt "${deadline}" ]; do
+          if [ "$(docker inspect -f '{{.State.Running}}' "${SMOKE_CONTAINER}" 2>/dev/null || echo false)" != "true" ]; then
+            fail "容器在就绪前就退出了（启动即崩）"
+          fi
+          code="$(curl -s -o /dev/null -m 5 -w '%{http_code}' "${base_url}${status_path}" || true)"
+          echo "  poll ${status_path} -> ${code:-000}"
+          if [ "${code}" = "200" ]; then
+            body="$(curl -s -m 5 "${base_url}${status_path}" || true)"
+            # 只断言 200 不够：后端未匹配的路径会回落到前端 index.html 并同样返回 200
+            # （实测把路径写错时 got HTTP 200 + <!doctype html>），所以必须再要求
+            # body 是 status JSON 且有 version 字段。
+            if echo "${body}" | jq -e '.version' > /dev/null 2>&1; then
+              ready="1"
+              break
+            fi
+            fail "${status_path} 返回 200 但不是 status JSON（body 前 200 字符：${body:0:200}）—— 可能是路由回落，路径或端口写错了"
+          fi
+          sleep 2
+        done
+        [ -n "${ready}" ] || fail "${SMOKE_TIMEOUT_SECONDS}s 内 ${status_path} 未返回可用的 status JSON"
+
+        version="$(echo "${body}" | jq -r '.version')"
+        echo "status version=${version}"
+
+        # 空 /storage 下必须自动生成 setting.json——这正是 Dockerfile 里
+        # 「不要传 --config-dir」那条注释要保住的行为（STORAGE_ROOT → CONFIG_DIR）。
+        [ -f "${storage_dir}/setting.json" ] || fail "空 /storage 下没有自动生成 setting.json"
+        jq -e . "${storage_dir}/setting.json" > /dev/null || fail "生成的 setting.json 不是合法 JSON"
+
+        echo "SMOKE OK: 容器启动正常、${status_path} 返回 200（version=${version}）、空 /storage 自动生成合法 setting.json"
+        {
+          echo "### Smoke (${SMOKE_CONTAINER})"
+          echo "- image: \`${image}\`"
+          echo "- ${status_path}: 200，version=${version}"
+          echo "- 空 /storage 自动生成 \`setting.json\`：OK"
+        } >> "${GITHUB_STEP_SUMMARY}"
+
+    # 推送放在 smoke 之后：触发条件与原 build-push-action 的 push 条件保持一致。
+    - name: Push Docker image (only after smoke passed)
+      if: ${{ github.event_name == 'push' || inputs.push }}
+      env:
+        IMAGE_TAGS: ${{ steps.meta.outputs.tags }}
+      run: |
+        set -euo pipefail
+        pushed=0
+        while IFS= read -r tag; do
+          [ -z "${tag}" ] && continue
+          echo "Pushing ${tag}"
+          docker push "${tag}"
+          pushed=$((pushed + 1))
+        done <<< "${IMAGE_TAGS}"
+        if [ "${pushed}" -eq 0 ]; then
+          echo "::error::metadata 没有产出任何 tag，无镜像可推"
+          exit 1
+        fi
+        echo "pushed ${pushed} tag(s)"
+
+    # 清理必须 always：smoke 失败时既不能留容器占端口，也不能把日志吞掉。
+    - name: Cleanup smoke container
+      if: always()
+      run: |
+        docker rm -f "${SMOKE_CONTAINER}" > /dev/null 2>&1 || true
+        docker ps -a --filter "name=${SMOKE_CONTAINER}" --format '{{.Names}}'
 
   merge:
     name: Merge and Push Manifest
