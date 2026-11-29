@@ -447,8 +447,6 @@ function toggleExpanded(eventId: number): void {
   margin-top: 6px;
   max-height: 180px;
   overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
   padding: 8px 10px;
   border-radius: 10px;
   border: 1px solid color-mix(in srgb, var(--panel-border) 70%, transparent);
@@ -456,14 +454,16 @@ function toggleExpanded(eventId: number): void {
 }
 
 .task-timeline__detail::-webkit-scrollbar {
-  width: 8px;
+  width: 6px;
+}
+
+.task-timeline__detail::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .task-timeline__detail::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
-  border: 2px solid transparent;
   border-radius: 999px;
-  background-clip: padding-box;
 }
 
 .task-timeline__detail-text {

@@ -548,12 +548,10 @@ const selectedMemberAvatarSeed = computed(() => props.memberName.trim());
   white-space: pre-wrap;
   line-height: 1.55;
   text-align: left;
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
 .member-soul-input::-webkit-scrollbar {
-  width: 12px;
+  width: 6px;
 }
 
 .member-soul-input::-webkit-scrollbar-track {
@@ -563,8 +561,6 @@ const selectedMemberAvatarSeed = computed(() => props.memberName.trim());
 .member-soul-input::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
   border-radius: 999px;
-  border: 2px solid transparent;
-  background-clip: padding-box;
 }
 
 .member-soul-input::-webkit-scrollbar-thumb:hover {
@@ -611,13 +607,11 @@ const selectedMemberAvatarSeed = computed(() => props.memberName.trim());
   padding-top: 2px;
   padding-right: 4px;
   padding-bottom: 4px;
-  scrollbar-width: thin;
-  scrollbar-color: color-mix(in srgb, var(--focus-border) 22%, var(--panel-border) 78%) transparent;
   contain: layout paint;
 }
 
 .member-template-grid::-webkit-scrollbar {
-  height: 8px;
+  height: 6px;
 }
 
 .member-template-grid::-webkit-scrollbar-track {

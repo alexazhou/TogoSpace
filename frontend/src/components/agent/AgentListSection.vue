@@ -96,12 +96,10 @@ function containerBadgeTitle(agent: AgentInfo): string {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
 .agent-list::-webkit-scrollbar {
-  width: 10px;
+  width: 6px;
 }
 
 .agent-list::-webkit-scrollbar-track {
@@ -112,8 +110,6 @@ function containerBadgeTitle(agent: AgentInfo): string {
 .agent-list::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
   border-radius: 999px;
-  border: 2px solid transparent;
-  background-clip: padding-box;
 }
 
 .agent-list::-webkit-scrollbar-thumb:hover {

@@ -492,8 +492,6 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 14px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
 .history-loader {
@@ -507,7 +505,7 @@ onBeforeUnmount(() => {
 }
 
 .message-stream::-webkit-scrollbar {
-  width: 10px;
+  width: 6px;
 }
 
 .message-stream::-webkit-scrollbar-track {
@@ -518,8 +516,6 @@ onBeforeUnmount(() => {
 .message-stream::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
   border-radius: 999px;
-  border: 2px solid transparent;
-  background-clip: padding-box;
 }
 
 .message-stream::-webkit-scrollbar-thumb:hover {

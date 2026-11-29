@@ -356,8 +356,6 @@ function requestClose(): void {
   width: min(640px, 100%);
   max-height: calc(100vh - 64px);
   overflow: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
   border-radius: 20px;
   border: 1px solid color-mix(in srgb, var(--panel-border) 82%, white 18%);
   background: color-mix(in srgb, var(--panel-bg) 96%, var(--surface-soft) 4%);
@@ -368,7 +366,7 @@ function requestClose(): void {
 }
 
 .task-detail-modal::-webkit-scrollbar {
-  width: 10px;
+  width: 6px;
 }
 
 .task-detail-modal::-webkit-scrollbar-track {
@@ -377,15 +375,11 @@ function requestClose(): void {
 
 .task-detail-modal::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
-  border: 3px solid transparent;
   border-radius: 999px;
-  background-clip: padding-box;
 }
 
 .task-detail-modal::-webkit-scrollbar-thumb:hover {
   background: var(--scrollbar-thumb-hover);
-  border: 3px solid transparent;
-  background-clip: padding-box;
 }
 
 .task-detail-modal__head {
@@ -549,8 +543,19 @@ function requestClose(): void {
 .task-detail-modal__section-body--scroll {
   max-height: 180px;
   overflow-y: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
+}
+
+.task-detail-modal__section-body--scroll::-webkit-scrollbar {
+  width: 6px;
+}
+
+.task-detail-modal__section-body--scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.task-detail-modal__section-body--scroll::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 999px;
 }
 
 /* markdown 渲染后由标签自己控制换行，父级的 pre-wrap 会凭空多出空行 */

@@ -236,13 +236,11 @@ onMounted(() => {
   background: transparent;
   border: none;
   box-shadow: var(--markdown-code-shadow);
-  scrollbar-width: thin;
-  scrollbar-color: var(--markdown-code-scrollbar-thumb) var(--markdown-code-scrollbar-track);
 }
 
 .markdown-content :deep(pre::-webkit-scrollbar) {
-  width: 10px;
-  height: 10px;
+  width: 6px;
+  height: 6px;
 }
 
 .markdown-content :deep(pre::-webkit-scrollbar-track) {
@@ -252,15 +250,12 @@ onMounted(() => {
 
 .markdown-content :deep(pre::-webkit-scrollbar-thumb) {
   min-width: 56px;
-  border: 2px solid transparent;
   border-radius: 999px;
   background: var(--markdown-code-scrollbar-thumb);
-  background-clip: padding-box;
 }
 
 .markdown-content :deep(pre::-webkit-scrollbar-thumb:hover) {
   background: var(--markdown-code-scrollbar-thumb-hover);
-  background-clip: padding-box;
 }
 
 .markdown-content :deep(code) {

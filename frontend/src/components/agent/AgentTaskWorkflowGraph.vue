@@ -239,12 +239,14 @@ function isConnectorCompleted(node: WorkflowNode): boolean {
   border-radius: 12px;
   background: color-mix(in srgb, var(--surface-soft) 84%, transparent);
   overflow-x: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) transparent;
 }
 
 .task-workflow-graph::-webkit-scrollbar {
   height: 6px;
+}
+
+.task-workflow-graph::-webkit-scrollbar-track {
+  background: transparent;
 }
 
 .task-workflow-graph::-webkit-scrollbar-thumb {

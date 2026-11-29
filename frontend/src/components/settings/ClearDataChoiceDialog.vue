@@ -365,7 +365,20 @@ function close() {
   display: grid;
   gap: 6px;
   padding-right: 4px;
-  scrollbar-width: thin;
+}
+
+.member-list::-webkit-scrollbar {
+  width: 6px;
+}
+
+.member-list::-webkit-scrollbar-track {
+  background: var(--scrollbar-track);
+  border-radius: 999px;
+}
+
+.member-list::-webkit-scrollbar-thumb {
+  background: var(--scrollbar-thumb);
+  border-radius: 999px;
 }
 
 .member-item {

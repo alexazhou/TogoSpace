@@ -410,12 +410,10 @@ watch(
   padding-top: 3px;
   padding-right: 4px;
   padding-bottom: 3px;
-  scrollbar-width: thin;
-  scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
 }
 
 .create-room-members-grid::-webkit-scrollbar {
-  width: 10px;
+  width: 6px;
 }
 
 .create-room-members-grid::-webkit-scrollbar-track {
@@ -426,8 +424,6 @@ watch(
 .create-room-members-grid::-webkit-scrollbar-thumb {
   background: var(--scrollbar-thumb);
   border-radius: 999px;
-  border: 2px solid transparent;
-  background-clip: padding-box;
 }
 
 .create-room-member {
