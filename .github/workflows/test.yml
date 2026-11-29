@@ -14,6 +14,13 @@ jobs:
       fail-fast: false
       matrix:
         python-version: ["3.10", "3.11"]
+    env:
+      # tests/real 由 Go llm_mock_server 驱动，按口径「不本地构建、只用 CI 产物」。
+      # 产物保留期 14 天：钉住的 run 过期后脚本会回退到该仓 master 最近的成功 run 并打 warning；
+      # 全都不可用时脚本给出可执行修法并让本 job 失败（不跳过 real 测试）。
+      MOCK_SERVER_REPO: alexazhou/llm_mock_server
+      MOCK_SERVER_ARTIFACT: mock-server-linux-amd64
+      MOCK_SERVER_RUN_ID: '46288104703'
 
     steps:
     - uses: actions/checkout@v6
@@ -49,6 +56,14 @@ jobs:
       run: |
         PYTHONPATH=src python -m pytest tests/unit tests/lifecycle tests/api tests/integration -n auto --dist loadscope --timeout=60
 
-    - name: Run real tests
+    - name: Fetch mock-server artifact
+      # GITHUB_TOKEN 跨不了仓；产物在 alexazhou/llm_mock_server，必须用 GH_PAT
+      env:
+        GH_TOKEN: ${{ secrets.GH_PAT }}
       run: |
-        PYTHONPATH=src python -m pytest tests/real/ -v --timeout=30
+        bash scripts/fetch_mock_server_artifact.sh
+
+    - name: Run real tests
+      # -s：把 [go-mock] 的起停/端口归属/exe sha/capture 证据打进 CI 日志
+      run: |
+        PYTHONPATH=src python -m pytest tests/real/ -v -s --timeout=30
