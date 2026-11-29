@@ -198,6 +198,7 @@ describe('#399 行为不变③ 的差异点：离开 teams 段后页面 selected
 
     // defineModel 写回页面 ref：显式 null
     const emitted = wrapper.emitted('update:selectedTeamDetail');
-    expect(emitted?.at(-1)?.[0]).toBeNull();
+    // 注意：tsconfig target/lib 为 ES2020，不能用 Array.prototype.at（ES2022），否则 build 的 vue-tsc 报 TS2550
+    expect(emitted?.[emitted.length - 1]?.[0]).toBeNull();
   });
 });
