@@ -88,8 +88,8 @@ def test_v1_to_v2_migration(tmp_path):
         assert len(p1.models) == 1
         m1 = p1.models[0]
         assert m1.name == "gpt-4o"
-        # reserve output tokens upgraded from 8192 to 16384
-        assert m1.context_config.reserve_output_tokens == 16384
+        # reserve output tokens upgraded from 8192 to 24576
+        assert m1.context_config.reserve_output_tokens == 24576
 
         # 本地 Ollama URL 无法匹配任何预设 -> name 保留原始名, type="other"
         p2 = setting.llm_providers[1]
@@ -156,7 +156,7 @@ def test_v1_migration_context_config_defaults():
     assert cc["compact_trigger_ratio"] == 0.9
     assert cc["compact_summary_max_tokens"] == 8192
     assert cc["context_window_tokens"] == 262144
-    assert cc["reserve_output_tokens"] == 16384
+    assert cc["reserve_output_tokens"] == 24576
 
 
 def test_v1_migration_openai_compatible_type():

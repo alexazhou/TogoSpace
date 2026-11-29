@@ -16,7 +16,7 @@ export async function getFrontendConfig(): Promise<FrontendConfig> {
     })),
     context_config_defaults: {
       context_window_tokens: data.context_config_defaults?.context_window_tokens ?? 131072,
-      reserve_output_tokens: data.context_config_defaults?.reserve_output_tokens ?? 16384,
+      reserve_output_tokens: data.context_config_defaults?.reserve_output_tokens ?? 24576,
       compact_trigger_ratio: data.context_config_defaults?.compact_trigger_ratio ?? 0.85,
       compact_summary_max_tokens: data.context_config_defaults?.compact_summary_max_tokens ?? 6144,
     },

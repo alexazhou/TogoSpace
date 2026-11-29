@@ -78,7 +78,7 @@ class OpenAIMessage(BaseModel):
 class OpenAIRequest(BaseModel):
     model: str = Field(default="qwen-plus", description="模型名称")
     messages: List[OpenAIMessage] = Field(..., description="消息列表")
-    max_tokens: Optional[int] = Field(default=16384, description="最大输出 tokens")
+    max_tokens: Optional[int] = Field(default=24576, description="最大输出 tokens")
     temperature: Optional[float] = Field(default=None, description="温度参数")
     stream: Optional[bool] = Field(default=False, description="是否流式输出")
     tools: Optional[List["OpenAITool"]] = Field(default=None, description="工具列表")

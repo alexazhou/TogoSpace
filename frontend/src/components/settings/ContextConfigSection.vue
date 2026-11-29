@@ -12,7 +12,7 @@ const props = withDefaults(defineProps<{
 }>(), {
   defaults: () => ({
     context_window_tokens: 131072,
-    reserve_output_tokens: 16384,
+    reserve_output_tokens: 24576,
     compact_trigger_ratio: 0.85,
     compact_summary_max_tokens: 6144,
   }),
@@ -95,7 +95,7 @@ function formatRatio(n: number | null | undefined): string {
       </span>
       <span class="context-tag">
         <span class="context-tag-label">{{ t('settings.models.reserveOutputTokens', 'Reserve Output Tokens') }}</span>
-        <span class="context-tag-value">{{ formatNumber(config.reserve_output_tokens, defaults.reserve_output_tokens ?? 16384) }}</span>
+        <span class="context-tag-value">{{ formatNumber(config.reserve_output_tokens, defaults.reserve_output_tokens ?? 24576) }}</span>
       </span>
       <span class="context-tag">
         <span class="context-tag-label">{{ t('settings.models.compactTriggerRatio', 'Compact Trigger Ratio') }}</span>
@@ -133,7 +133,7 @@ function formatRatio(n: number | null | undefined): string {
                 <InfoTooltip position="right" :text="t('settings.models.reserveOutputTokensDesc', 'Reserved tokens for model output')" />
               </template>
               <div class="input-with-clear">
-                <input v-model.number="form.reserve_output_tokens" type="number" class="gu-input number-input" min="0" step="256" :placeholder="`自动 (${defaults.reserve_output_tokens ?? 16384})`" />
+                <input v-model.number="form.reserve_output_tokens" type="number" class="gu-input number-input" min="0" step="256" :placeholder="`自动 (${defaults.reserve_output_tokens ?? 24576})`" />
                 <button v-if="form.reserve_output_tokens != null" type="button" class="clear-btn" @click="clearField('reserve_output_tokens')">⟳</button>
               </div>
             </FormField>

@@ -140,7 +140,7 @@ class TestContextConfigMerge:
             assert model.context_config.reserve_output_tokens == 8192
 
     def test_default_used_when_neither_set(self):
-        """模型和全局都没配 → 用默认值 16384。"""
+        """模型和全局都没配 → 用默认值 24576。"""
         cfg = _make_app_config(
             global_ctx=LlmContextConfig(),  # 全部默认
             model_ctx=None,
@@ -148,7 +148,7 @@ class TestContextConfigMerge:
         with mock.patch("util.configUtil.get_app_config", return_value=cfg):
             from service.llmService.core import resolve_model
             _, model = resolve_model("gpt-4o@openai")
-            assert model.context_config.reserve_output_tokens == 16384
+            assert model.context_config.reserve_output_tokens == 24576
             assert model.context_config.compact_trigger_ratio == 0.85
 
     def test_field_level_merge(self):

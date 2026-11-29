@@ -60,10 +60,10 @@ def migrate_v1_to_v2(cfg: dict) -> None:
             matched = _match_provider_by_url(base_url, presets)
             resolved_type = matched[0] if matched else "other"
 
-            # 处理 V1 中的 reserve_output_tokens 升级 (8192 -> 16384)
-            reserve_tokens = svc.get("reserve_output_tokens", 16384)
+            # 处理 V1 中的 reserve_output_tokens 升级 (8192 -> 24576)
+            reserve_tokens = svc.get("reserve_output_tokens", 24576)
             if reserve_tokens == 8192:
-                reserve_tokens = 16384
+                reserve_tokens = 24576
 
             model_config = {
                 "name": svc.get("model", "default-model"),
