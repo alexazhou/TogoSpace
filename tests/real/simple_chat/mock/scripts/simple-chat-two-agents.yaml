@@ -1,0 +1,39 @@
+version: 1
+id: simple-chat-two-agents
+# real/simple_chat 场景剧本（原 tests/mock_llm_server.py 的 4 条响应队列，顺序：
+# Alice 发「你好 Bob！」→ Alice finish_action → Bob 发「你好 Alice！」→ Bob finish_action）。
+#
+# round 由「请求历史里已有的模型输出数」定位，不按服务端调用次数推进；Alice 与 Bob
+# 各自维护自己的对话历史，两个 agent 的同一行动阶段会落在同一个 round，因此
+# 「谁在说话」只能靠 round 内的 when 分支区分（角色名来自 role_template 的 soul，
+# 即请求的 system prompt）。
+#   output_count = 0 → 该 agent 行动的第 1 次推理 → 发消息（按角色名二选一）
+#   output_count = 1 → 同一 agent 的第 2 次推理 → finish_action 结束行动
+rounds:
+  - outputs:
+      - when:
+          - name: speaker_is_alice
+            key: request.json_body
+            path: $.messages[0].content
+            op: contains
+            expected: Alice
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: 你好 Bob！
+      - when:
+          - name: speaker_is_bob
+            key: request.json_body
+            path: $.messages[0].content
+            op: contains
+            expected: Bob
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: 你好 Alice！
+  - output:
+      tool_calls:
+        - name: finish_action
+          arguments: {}

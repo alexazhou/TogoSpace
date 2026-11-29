@@ -6,7 +6,7 @@
       "api_key": "mock-api-key",
       "enable": true,
       "urls": {
-        "openai": "http://127.0.0.1:19876/v1/chat/completions"
+        "openai": "http://127.0.0.1:19876/mock/simple-chat-two-agents/v1/chat/completions"
       },
       "models": [
         {

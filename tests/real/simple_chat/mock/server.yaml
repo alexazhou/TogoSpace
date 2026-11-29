@@ -1,0 +1,7 @@
+version: 1
+# real 测试专用：Go llm_mock_server 的服务级配置。
+# 测试时不直接用这份文件：tests/base.py 会在临时目录里生成同结构配置，
+# 只把 listen 换成当前 worker 的端口（19876 + worker_offset）并把 scripts_dir
+# 指向本目录下受版本控制的 scripts/。这份文件用于本地手工排查与 validate。
+listen: 127.0.0.1:19876
+scripts_dir: scripts

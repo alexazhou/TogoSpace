@@ -40,6 +40,7 @@ from mock_llm_server import (
     get_mock_llm_api_url,
     get_mock_llm_anthropic_url,
 )
+from go_mock import GoMockServer, get_go_mock_url
 from constants import OpenaiApiRole, EmployStatus, RoomType, SpecialAgent
 
 _SRC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "../src"))
@@ -177,7 +178,7 @@ class ServiceTestCase:
 
     后端子进程支持：
         requires_backend = True   — 在整个测试类前后自动启动/停止后端子进程
-        requires_mock_llm = True  — 同时自动启动/停止 MockLLMServer
+        requires_mock_llm = True  — 同时自动启动/停止 Mock LLM 服务（驱动见 mock_llm_driver）
 
     配置目录选择：
         use_custom_config = True  — 使用测试类自己的 config/ 目录
@@ -190,6 +191,15 @@ class ServiceTestCase:
     requires_mock_llm: bool = False
     use_custom_config: bool = False
 
+    # mock LLM 驱动：
+    # - "python"（默认）：进程内 Tornado mock（tests/mock_llm_server.py），响应由测试代码
+    #   set_mock_response() 逐条入队；api/integration 测试沿用这一套。
+    # - "go"：子进程 llm_mock_server（Go），响应由受版本控制的声明式剧本 YAML 表达，
+    #   tests/real 使用；启动时会断言端口 owner 就是本次拉起的 Go 进程。
+    mock_llm_driver: str = "python"
+    mock_llm_mock_dir: str = None  # go 驱动：含 server.yaml 与 scripts/ 的目录
+    mock_llm_script_id: str = None  # go 驱动：本测试类使用的剧本 id（决定响应 URL）
+
     backend_port: int = None
     backend_base_url: str = None
     _backend_proc: subprocess.Popen = None
@@ -197,7 +207,7 @@ class ServiceTestCase:
     _source_config_dir: str = None
     _isolated_config_dir: str = None
 
-    mock_llm_server: MockLLMServer = None
+    mock_llm_server = None  # MockLLMServer（python 驱动）| GoMockServer（go 驱动）
 
     @classmethod
     def _get_test_db_path(cls) -> str:
@@ -403,6 +413,11 @@ class ServiceTestCase:
 
     @classmethod
     def _start_mock_llm(cls):
+        if cls.mock_llm_driver == "go":
+            cls._start_go_mock_llm()
+            return
+        if cls.mock_llm_driver != "python":
+            raise RuntimeError(f"未知的 mock_llm_driver={cls.mock_llm_driver!r}")
         port = _get_mock_llm_port()
         _wait_port_released(MOCK_LLM_HOST, port)
         cls.mock_llm_server = MockLLMServer(port=port)
@@ -417,7 +432,40 @@ class ServiceTestCase:
         )
 
     @classmethod
+    def _start_go_mock_llm(cls):
+        """拉起 Go llm_mock_server 子进程，并禁止同进程内再起 Python mock。
+
+        守卫是本驱动的取证手段之一：即使有人（或后续改动）回到 `requires_mock_llm`
+        的 Python 分支，`MockLLMServer.start` 也会直接报错，而不是静默双重启动。
+        """
+        if not cls.mock_llm_mock_dir or not cls.mock_llm_script_id:
+            raise RuntimeError(
+                "go 驱动必须同时声明 mock_llm_mock_dir 与 mock_llm_script_id"
+            )
+        port = _get_mock_llm_port()
+        _wait_port_released(MOCK_LLM_HOST, port)
+        cls.mock_llm_server = GoMockServer(
+            port=port,
+            mock_dir=cls.mock_llm_mock_dir,
+            script_id=cls.mock_llm_script_id,
+        )
+        cls.mock_llm_server.start()
+        cls._python_mock_guard = mock.patch.object(
+            MockLLMServer,
+            "start",
+            side_effect=AssertionError(
+                "go 驱动模式下禁止启动 Python MockLLMServer（tests/mock_llm_server.py）"
+            ),
+        )
+        cls._python_mock_guard.start()
+
+    @classmethod
     def _stop_mock_llm(cls):
+        guard = getattr(cls, "_python_mock_guard", None)
+        if guard is not None:
+            with contextlib.suppress(Exception):
+                guard.stop()
+            cls._python_mock_guard = None
         if cls.mock_llm_server is not None:
             cls.mock_llm_server.stop()
             cls.mock_llm_server = None
@@ -497,10 +545,14 @@ class ServiceTestCase:
                 mock_port = _get_mock_llm_port()
                 for provider in cfg.setting.llm_providers:
                     for protocol in ["openai", "anthropic"]:
-                        if protocol == "anthropic":
-                            provider.urls[protocol] = get_mock_llm_anthropic_url(port=mock_port)
+                        if cls.mock_llm_driver == "go":
+                            # Go mock 的 URL 由剧本 id 决定（/mock/{id}/v1/...）
+                            url = get_go_mock_url(cls.mock_llm_script_id, port=mock_port, protocol=protocol)
+                        elif protocol == "anthropic":
+                            url = get_mock_llm_anthropic_url(port=mock_port)
                         else:
-                            provider.urls[protocol] = get_mock_llm_api_url(port=mock_port)
+                            url = get_mock_llm_api_url(port=mock_port)
+                        provider.urls[protocol] = url
             return cfg
 
         cls._config_patcher = mock.patch("util.configUtil.load", side_effect=patched_load)

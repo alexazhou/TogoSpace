@@ -1,5 +1,4 @@
-"""real tests — 端到端场景测试，使用 Mock LLM 控制行为剧本"""
-import json
+"""real tests — 端到端场景测试，由 Go llm_mock_server 的声明式剧本控制 LLM 行为"""
 import os
 import sys
 
@@ -25,10 +24,17 @@ if os.name == "posix" and sys.platform == "darwin":
 
 
 class TestRealSimpleChat(ServiceTestCase):
-    """简单对话场景：两个 agent 在房间中完成对话后退出"""
+    """简单对话场景：两个 agent 在房间中完成对话后退出
+
+    Mock LLM 由 Go `llm_mock_server` 子进程驱动（`mock_llm_driver = "go"`），
+    响应剧本见 `mock/scripts/simple-chat-two-agents.yaml`。
+    """
 
     requires_backend = False  # 不需要后端子进程，直接用 in-process service
     requires_mock_llm = True
+    mock_llm_driver = "go"
+    mock_llm_mock_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "mock")
+    mock_llm_script_id = "simple-chat-two-agents"
     use_custom_config = True
 
     @classmethod
@@ -77,41 +83,10 @@ class TestRealSimpleChat(ServiceTestCase):
 
         room_key = "general@default"
 
-        # 剧本：Alice 先说话，然后 Bob 回复（max_rounds=1）
-
-        # Alice 的第 1 轮：发送 "你好 Bob！" 然后结束行动
-        self.set_mock_response({
-            "tool_calls": [{
-                "name": "send_chat_msg",
-                "arguments": json.dumps({
-                    "room_name": "general",
-                    "msg": "你好 Bob！"
-                })
-            }]
-        })
-        self.set_mock_response({
-            "tool_calls": [{
-                "name": "finish_action",
-                "arguments": json.dumps({})
-            }]
-        })
-
-        # Bob 的第 1 轮：回复 "你好 Alice！" 然后结束行动
-        self.set_mock_response({
-            "tool_calls": [{
-                "name": "send_chat_msg",
-                "arguments": json.dumps({
-                    "room_name": "general",
-                    "msg": "你好 Alice！"
-                })
-            }]
-        })
-        self.set_mock_response({
-            "tool_calls": [{
-                "name": "finish_action",
-                "arguments": json.dumps({})
-            }]
-        })
+        # 剧本（谁在第几轮说什么）已由 Go mock 的声明式配置表达：
+        #   tests/real/simple_chat/mock/scripts/simple-chat-two-agents.yaml
+        # round 由「请求历史里的模型输出数」定位，同一 round 内按 system prompt 里的
+        # 角色名（Alice / Bob）分支，因此这里不再逐条 set_mock_response。
 
         room = roomService.get_room_by_key(room_key)
         await room.activate_scheduling()
