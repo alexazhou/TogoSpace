@@ -3,8 +3,8 @@ import '../theme/legacy-aliases.css';
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
-import { backupDatabase, getAgents, getDeptTree, getTeamPresetExport } from '../api';
-import { showGlobalSuccessToast, showQuickInit, totalMessageCount, appVersion, autoCheckUpdate, hasUpdate, latestVersion } from '../appUiState';
+import { backupDatabase, getAgents, getTeamPresetExport } from '../api';
+import { showGlobalSuccessToast, showQuickInit, totalMessageCount, appVersion, hasUpdate, latestVersion } from '../appUiState';
 import ModelsSettingsSection from '../components/settings/ModelsSettingsSection.vue';
 import RolesSettingsSection from '../components/settings/RolesSettingsSection.vue';
 import SkillsSettingsSection from '../components/settings/SkillsSettingsSection.vue';
@@ -13,17 +13,12 @@ import SettingsNavSidebar from '../components/settings/SettingsNavSidebar.vue';
 import SystemMaintenanceSection from '../components/settings/SystemMaintenanceSection.vue';
 import AdvancedSettingsSection from '../components/settings/AdvancedSettingsSection.vue';
 import ThirdPartyServicesSection from '../components/settings/ThirdPartyServicesSection.vue';
-import TeamCreateSection from '../components/settings/TeamCreateSection.vue';
 import TeamPresetExportDialog from '../components/settings/TeamPresetExportDialog.vue';
 import TeamsSettingsSection from '../components/settings/TeamsSettingsSection.vue';
-import ClearDataChoiceDialog from '../components/settings/ClearDataChoiceDialog.vue';
 import ConfirmDialog from '../components/ui/ConfirmDialog.vue';
 import { useSettingsNavItems } from '../components/settings/settingsNavItems';
 import { useSettingsRouting } from '../composables/useSettingsRouting';
-import { useSettingsTeamDetailState } from '../composables/useSettingsTeamDetailState';
-import { useSettingsTeamMutations } from '../composables/useSettingsTeamMutations';
-import { useTeamSummaries } from '../composables/useTeamSummaries';
-import { loadTeams, teams, teamsLoadFailed } from '../teamStore';
+import { teams } from '../teamStore';
 import { openExternal, saveTextFile } from '../utils/platform';
 import type { AgentInfo, TeamDetail } from '../types';
 
@@ -35,19 +30,20 @@ totalMessageCount.value = 0;
 
 const teamId = computed(() => Number(route.params.teamId));
 const agents = ref<AgentInfo[]>([]);
-const deptTree = ref<any>(null);
+/**
+ * 团队详情对象：**仅供面包屑显示团队名**（`useSettingsRouting` 需要它）。
+ * 加载/草稿/保存/删除/清空等动作全部在 `TeamsSettingsSection` 内闭合，页面不持有这些逻辑。
+ */
 const selectedTeamDetail = ref<TeamDetail | null>(null);
 const settingsMainRef = ref<HTMLElement | null>(null);
 const settingsScrollbarHovered = ref(false);
 const isBackingUpDatabase = ref(false);
 const isExportingTeamPreset = ref(false);
-const isCreatingTeam = ref(false);
 const backupConfirmOpen = ref(false);
 const selectedExportTeamId = ref<number | null>(null);
 const teamPresetExportDialogOpen = ref(false);
 
 const navItems = useSettingsNavItems();
-const { loadTeamSummaries, teamSummaries } = useTeamSummaries(teams);
 const {
   breadcrumbItems,
   currentSectionId,
@@ -75,98 +71,7 @@ const {
   },
   t,
 });
-const {
-  clearSelectedTeamDetail,
-  handleTeamTreeSaved,
-  hasTeamInfoChanges,
-  isSavingTeamInfo,
-  loadSelectedTeamDetail,
-  resetTeamInfoDraft,
-  saveTeamInfo,
-  teamInfoDraft,
-  teamInfoStatus,
-} = useSettingsTeamDetailState({
-  currentSectionId,
-  detailTeamId,
-  selectedTeamDetail,
-  teams,
-  loadTeams,
-  loadTeamSummaries,
-  t,
-});
 
-async function loadFullTeamDetail(targetTeamId: number | null): Promise<void> {
-  await loadSelectedTeamDetail(targetTeamId);
-  if (targetTeamId !== null) {
-    try {
-      deptTree.value = await getDeptTree(targetTeamId);
-    } catch (error) {
-      console.error(error);
-      deptTree.value = null;
-    }
-  } else {
-    deptTree.value = null;
-  }
-}
-
-const {
-  closeTeamClearDataConfirm,
-  closeTeamDeleteConfirm,
-  closeTeamToggleConfirm,
-  confirmClearAgentData,
-  confirmClearTeamData,
-  confirmDeleteTeam,
-  confirmTeamToggle,
-  requestClearTeamData,
-  requestDeleteSelectedTeam,
-  requestTeamEnabledToggle,
-  teamClearDataConfirm,
-  teamDeleteConfirm,
-  teamEnabledPending,
-  teamToggleConfirm,
-  updateTeamEnabledState,
-} = useSettingsTeamMutations({
-  teamId,
-  teams,
-  selectedTeamDetail,
-  loadTeams,
-  loadTeamSummaries,
-  loadSelectedTeamDetail: loadFullTeamDetail,
-  clearSelectedTeamDetail,
-  router,
-  t,
-});
-
-function openCreateTeam(): void {
-  isCreatingTeam.value = true;
-}
-
-function handleTeamCreated(teamId: number): void {
-  isCreatingTeam.value = false;
-  void loadTeams();
-  openTeamDetail(teamId);
-}
-
-function handleCreateTeamCancel(): void {
-  isCreatingTeam.value = false;
-}
-
-const createTeamBreadcrumbItems = computed(() => [
-  { key: 'settings', label: t('settings.title'), current: false },
-  { key: 'teams', label: t('settings.nav.teams'), current: false },
-  { key: 'create', label: t('settings.teams.newTeam'), current: true },
-]);
-
-function handleCreateTeamBreadcrumbNavigate(key: string): void {
-  if (key === 'teams' || key === 'settings') {
-    handleCreateTeamCancel();
-    return;
-  }
-}
-
-function handleDisableTeamForEdit(targetTeamId: number): void {
-  void updateTeamEnabledState(targetTeamId, false);
-}
 function updateSettingsScrollbarHover(event: PointerEvent): void {
   const element = settingsMainRef.value;
   if (!element) {
@@ -188,28 +93,6 @@ function updateSettingsScrollbarHover(event: PointerEvent): void {
 
 function clearSettingsScrollbarHover(): void {
   settingsScrollbarHovered.value = false;
-}
-
-function formatDateTime(value: string): string {
-  if (!value) {
-    return t('common.unknown');
-  }
-
-  const normalized = value.includes('T') ? value : value.replace(' ', 'T');
-  const date = new Date(normalized);
-  if (Number.isNaN(date.getTime())) {
-    return value.replace('T', ' ').split('.')[0];
-  }
-
-  return new Intl.DateTimeFormat('zh-CN', {
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false,
-  }).format(date);
 }
 
 function requestBackupDatabase(): void {
@@ -302,25 +185,6 @@ onMounted(() => {
 });
 
 watch(
-  [currentSectionId, detailTeamId],
-  ([sectionId, targetTeamId]) => {
-    if (sectionId === 'teams' && targetTeamId !== null) {
-      getDeptTree(targetTeamId)
-        .then((tree) => {
-          deptTree.value = tree;
-        })
-        .catch((error) => {
-          console.error(error);
-          deptTree.value = null;
-        });
-    } else {
-      deptTree.value = null;
-    }
-  },
-  { immediate: true },
-);
-
-watch(
   () => teams.value.map((team) => team.id),
   (teamIds) => {
     if (!teamIds.length) {
@@ -373,42 +237,14 @@ watch(
         @pointermove="updateSettingsScrollbarHover"
         @pointerleave="clearSettingsScrollbarHover"
       >
-        <TeamCreateSection
-          v-if="currentSectionId === 'teams' && isCreatingTeam"
-          :breadcrumb-items="createTeamBreadcrumbItems"
-          @navigate-breadcrumb="handleCreateTeamBreadcrumbNavigate"
-          @created="handleTeamCreated"
-          @cancel="handleCreateTeamCancel"
-        />
-
         <TeamsSettingsSection
-          v-else-if="currentSectionId === 'teams'"
+          v-if="currentSectionId === 'teams'"
+          v-model:selected-team-detail="selectedTeamDetail"
           :breadcrumb-items="breadcrumbItems"
-          :selected-team-detail="selectedTeamDetail"
-          :team-info-draft="teamInfoDraft"
-          :has-team-info-changes="hasTeamInfoChanges"
-          :is-saving-team-info="isSavingTeamInfo"
-          :team-info-status="teamInfoStatus"
-          :team-summaries="teamSummaries"
-          :team-enabled-pending="teamEnabledPending"
-          :teams="teams"
-          :team-list-load-failed="teamsLoadFailed"
-          :format-date-time="formatDateTime"
+          :detail-team-id="detailTeamId"
           @navigate-breadcrumb="handleBreadcrumbNavigate"
-          @create-team="openCreateTeam"
           @open-team-detail="openTeamDetail"
-          @toggle-team-enabled="requestTeamEnabledToggle"
           @clear-team-detail="clearTeamDetail"
-          @delete-team="requestDeleteSelectedTeam"
-          @clear-team-data="requestClearTeamData"
-          @save-team-info="saveTeamInfo"
-          @reset-team-info-draft="resetTeamInfoDraft"
-          @tree-saved="handleTeamTreeSaved"
-          @disable-team="handleDisableTeamForEdit"
-          @update:name="teamInfoDraft.name = $event"
-          @update:working-directory="teamInfoDraft.workingDirectory = $event"
-          @update:slogan="teamInfoDraft.slogan = $event"
-          @update:rules="teamInfoDraft.rules = $event"
         />
 
         <RolesSettingsSection
@@ -466,27 +302,6 @@ watch(
     </div>
 
     <ConfirmDialog
-      :open="teamToggleConfirm.open"
-      :title="teamToggleConfirm.enabled ? t('settings.page.toggleEnableTitle') : t('settings.page.toggleDisableTitle')"
-      :message="teamToggleConfirm.enabled
-        ? t('settings.page.toggleEnableMsg', { name: teamToggleConfirm.teamName })
-        : t('settings.page.toggleDisableMsg', { name: teamToggleConfirm.teamName })"
-      :confirm-label="teamToggleConfirm.enabled ? t('settings.page.toggleEnableBtn') : t('settings.page.toggleDisableBtn')"
-      @close="closeTeamToggleConfirm"
-      @confirm="confirmTeamToggle"
-    />
-
-    <ConfirmDialog
-      :open="teamDeleteConfirm.open"
-      :title="t('settings.page.deleteTitle')"
-      :message="t('settings.page.deleteMsg')"
-      :confirm-label="t('settings.page.deleteBtn')"
-      danger
-      @close="closeTeamDeleteConfirm"
-      @confirm="confirmDeleteTeam"
-    />
-
-    <ConfirmDialog
       :open="backupConfirmOpen"
       :title="t('settings.maintenance.backupConfirmTitle')"
       :message="t('settings.maintenance.backupConfirmMsg')"
@@ -503,16 +318,6 @@ watch(
       @close="closeTeamPresetExportDialog"
       @confirm="handleExportTeamPreset"
       @update-selected-team-id="selectedExportTeamId = $event"
-    />
-
-    <ClearDataChoiceDialog
-      :open="teamClearDataConfirm.open"
-      :team-name="teamClearDataConfirm.teamName"
-      :members="selectedTeamDetail?.members || []"
-      :dept-tree="deptTree"
-      @close="closeTeamClearDataConfirm"
-      @clear-team-data="confirmClearTeamData"
-      @clear-agent-data="confirmClearAgentData"
     />
   </section>
 </template>

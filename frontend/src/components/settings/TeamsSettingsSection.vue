@@ -1,67 +1,204 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { useRoute, useRouter } from 'vue-router';
+import { getDeptTree } from '../../api';
+import { useSettingsTeamDetailState } from '../../composables/useSettingsTeamDetailState';
+import { useSettingsTeamMutations } from '../../composables/useSettingsTeamMutations';
+import { useTeamSummaries } from '../../composables/useTeamSummaries';
+import { loadTeams, teams, teamsLoadFailed } from '../../teamStore';
+import { displayName } from '../../utils';
 import TeamInfoCard from '../team/TeamInfoCard.vue';
 import TeamTreeEditor from '../team/TeamTreeEditor.vue';
-import SettingsBreadcrumb from './SettingsBreadcrumb.vue';
+import ConfirmDialog from '../ui/ConfirmDialog.vue';
 import ToggleSwitch from '../ui/ToggleSwitch.vue';
 import UiTag from '../ui/UiTag.vue';
-import { displayName } from '../../utils';
+import ClearDataChoiceDialog from './ClearDataChoiceDialog.vue';
+import SettingsBreadcrumb from './SettingsBreadcrumb.vue';
+import TeamCreateSection from './TeamCreateSection.vue';
+import type { DeptTreeNode, TeamDetail } from '../../types';
 import type { SettingsBreadcrumbItem } from './types';
-import type { TeamDetail, TeamSummary } from '../../types';
 
+/**
+ * 团队设置段（#399 阶段三-A）：团队列表 + 详情 + 新建流程 + 全部确认弹窗都自持。
+ *
+ * 页面只负责「布局与导航」：路由段切换、面包屑、返回；因此这里只向页面要两样东西：
+ *   - `breadcrumbItems`（页面按路由算好的面包屑）
+ *   - `detailTeamId`（页面从 URL query 解析出来的团队详情 id；本组件不自己解析 URL）
+ * 并反向 `v-model:selected-team-detail` 交出团队详情对象——页面拿它**只为面包屑显示团队名**。
+ */
 const props = defineProps<{
   breadcrumbItems: SettingsBreadcrumbItem[];
-  selectedTeamDetail: TeamDetail | null;
-  teamInfoDraft: {
-    name: string;
-    workingDirectory: string;
-    slogan: string;
-    rules: string;
-  };
-  hasTeamInfoChanges: boolean;
-  isSavingTeamInfo: boolean;
-  teamInfoStatus: string;
-  teamEnabledPending: Record<number, boolean>;
-  teamListLoadFailed: boolean;
-  teamSummaries: Record<number, {
-    activeMemberCount: number;
-    offBoardMemberCount: number;
-    roomCount: number;
-    deptCount: number;
-    hierarchyLevelCount: number;
-    workingDirectory: string;
-  }>;
-  teams: TeamSummary[];
-  formatDateTime: (value: string) => string;
+  detailTeamId: number | null;
 }>();
+
+const selectedTeamDetail = defineModel<TeamDetail | null>('selectedTeamDetail', { default: null });
 
 const emit = defineEmits<{
   navigateBreadcrumb: [key: string];
-  createTeam: [];
   openTeamDetail: [teamId: number];
-  toggleTeamEnabled: [teamId: number, enabled: boolean];
   clearTeamDetail: [];
-  deleteTeam: [];
-  clearTeamData: [];
-  saveTeamInfo: [];
-  resetTeamInfoDraft: [];
-  treeSaved: [];
-  disableTeam: [teamId: number];
-  'update:name': [value: string];
-  'update:workingDirectory': [value: string];
-  'update:slogan': [value: string];
-  'update:rules': [value: string];
 }>();
 
 const { t } = useI18n();
+const route = useRoute();
+const router = useRouter();
 
-const enabledTeams = computed(() => props.teams.filter((team) => team.enabled));
-const disabledTeams = computed(() => props.teams.filter((team) => !team.enabled));
+const teamId = computed(() => Number(route.params.teamId));
+const deptTree = ref<DeptTreeNode | null>(null);
+const isCreatingTeam = ref(false);
+
+const { loadTeamSummaries, teamSummaries } = useTeamSummaries(teams);
+
+const teamListLoadFailed = teamsLoadFailed;
+const enabledTeams = computed(() => teams.value.filter((team) => team.enabled));
+const disabledTeams = computed(() => teams.value.filter((team) => !team.enabled));
+
+const {
+  clearSelectedTeamDetail,
+  handleTeamTreeSaved,
+  hasTeamInfoChanges,
+  isSavingTeamInfo,
+  loadSelectedTeamDetail,
+  resetTeamInfoDraft,
+  saveTeamInfo,
+  teamInfoDraft,
+  teamInfoStatus,
+} = useSettingsTeamDetailState({
+  // 本组件只在 `teams` 段挂载：段切走即卸载（页面用 v-if 编排，无 v-show / keep-alive）
+  currentSectionId: computed(() => 'teams'),
+  detailTeamId: computed(() => props.detailTeamId),
+  selectedTeamDetail,
+  teams,
+  loadTeams,
+  loadTeamSummaries,
+  t,
+});
+
+async function loadFullTeamDetail(targetTeamId: number | null): Promise<void> {
+  await loadSelectedTeamDetail(targetTeamId);
+  if (targetTeamId !== null) {
+    try {
+      deptTree.value = await getDeptTree(targetTeamId);
+    } catch (error) {
+      console.error(error);
+      deptTree.value = null;
+    }
+  } else {
+    deptTree.value = null;
+  }
+}
+
+const {
+  closeTeamClearDataConfirm,
+  closeTeamDeleteConfirm,
+  closeTeamToggleConfirm,
+  confirmClearAgentData,
+  confirmClearTeamData,
+  confirmDeleteTeam,
+  confirmTeamToggle,
+  requestClearTeamData,
+  requestDeleteSelectedTeam,
+  requestTeamEnabledToggle,
+  teamClearDataConfirm,
+  teamDeleteConfirm,
+  teamEnabledPending,
+  teamToggleConfirm,
+  updateTeamEnabledState,
+} = useSettingsTeamMutations({
+  teamId,
+  teams,
+  selectedTeamDetail,
+  loadTeams,
+  loadTeamSummaries,
+  loadSelectedTeamDetail: loadFullTeamDetail,
+  clearSelectedTeamDetail,
+  router,
+  t,
+});
+
+watch(
+  () => props.detailTeamId,
+  (targetTeamId) => {
+    if (targetTeamId === null) {
+      deptTree.value = null;
+      return;
+    }
+    getDeptTree(targetTeamId)
+      .then((tree) => {
+        deptTree.value = tree;
+      })
+      .catch((error) => {
+        console.error(error);
+        deptTree.value = null;
+      });
+  },
+  { immediate: true },
+);
+
+function openCreateTeam(): void {
+  isCreatingTeam.value = true;
+}
+
+function handleTeamCreated(createdTeamId: number): void {
+  isCreatingTeam.value = false;
+  void loadTeams();
+  emit('openTeamDetail', createdTeamId);
+}
+
+function handleCreateTeamCancel(): void {
+  isCreatingTeam.value = false;
+}
+
+const createTeamBreadcrumbItems = computed<SettingsBreadcrumbItem[]>(() => [
+  { key: 'settings', label: t('settings.title'), current: false },
+  { key: 'teams', label: t('settings.nav.teams'), current: false },
+  { key: 'create', label: t('settings.teams.newTeam'), current: true },
+]);
+
+function handleCreateTeamBreadcrumbNavigate(key: string): void {
+  if (key === 'teams' || key === 'settings') {
+    handleCreateTeamCancel();
+  }
+}
+
+function handleDisableTeamForEdit(targetTeamId: number): void {
+  void updateTeamEnabledState(targetTeamId, false);
+}
+
+function formatDateTime(value: string): string {
+  if (!value) {
+    return t('common.unknown');
+  }
+
+  const normalized = value.includes('T') ? value : value.replace(' ', 'T');
+  const date = new Date(normalized);
+  if (Number.isNaN(date.getTime())) {
+    return value.replace('T', ' ').split('.')[0];
+  }
+
+  return new Intl.DateTimeFormat('zh-CN', {
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+    hour12: false,
+  }).format(date);
+}
 </script>
 
 <template>
-  <section id="teams" class="config-section">
+  <TeamCreateSection
+    v-if="isCreatingTeam"
+    :breadcrumb-items="createTeamBreadcrumbItems"
+    @navigate-breadcrumb="handleCreateTeamBreadcrumbNavigate"
+    @created="handleTeamCreated"
+    @cancel="handleCreateTeamCancel"
+  />
+
+  <section v-else id="teams" class="config-section">
     <SettingsBreadcrumb :items="breadcrumbItems" @navigate="emit('navigateBreadcrumb', $event)" />
 
     <template v-if="selectedTeamDetail">
@@ -73,7 +210,7 @@ const disabledTeams = computed(() => props.teams.filter((team) => !team.enabled)
             :label="teamEnabledPending[selectedTeamDetail.id]
               ? t('settings.teams.switching')
               : (selectedTeamDetail.enabled ? t('settings.teams.enabled') : t('settings.teams.disabled'))"
-            @toggle="emit('toggleTeamEnabled', selectedTeamDetail.id, $event)"
+            @toggle="requestTeamEnabledToggle(selectedTeamDetail.id, $event)"
           />
         </div>
       </div>
@@ -86,10 +223,10 @@ const disabledTeams = computed(() => props.teams.filter((team) => !team.enabled)
           :rules="teamInfoDraft.rules"
           :editable-name="true"
           :show-working-directory="true"
-          @update:name="emit('update:name', $event)"
-          @update:working-directory="emit('update:workingDirectory', $event)"
-          @update:slogan="emit('update:slogan', $event)"
-          @update:rules="emit('update:rules', $event)"
+          @update:name="teamInfoDraft.name = $event"
+          @update:working-directory="teamInfoDraft.workingDirectory = $event"
+          @update:slogan="teamInfoDraft.slogan = $event"
+          @update:rules="teamInfoDraft.rules = $event"
         >
           <template #actions>
             <span v-if="teamInfoStatus" class="team-detail-status">{{ teamInfoStatus }}</span>
@@ -98,7 +235,7 @@ const disabledTeams = computed(() => props.teams.filter((team) => !team.enabled)
               type="button"
               class="secondary-button team-info-action-button team-info-action-button--compact"
               :disabled="isSavingTeamInfo"
-              @click="emit('resetTeamInfoDraft')"
+              @click="resetTeamInfoDraft"
             >
               {{ t('settings.teams.reset') }}
             </button>
@@ -106,7 +243,7 @@ const disabledTeams = computed(() => props.teams.filter((team) => !team.enabled)
               type="button"
               class="secondary-button team-info-action-button"
               :disabled="!hasTeamInfoChanges || isSavingTeamInfo"
-              @click="emit('saveTeamInfo')"
+              @click="saveTeamInfo"
             >
               {{ isSavingTeamInfo ? t('settings.teams.saving') : t('settings.teams.saveBtn') }}
             </button>
@@ -117,15 +254,15 @@ const disabledTeams = computed(() => props.teams.filter((team) => !team.enabled)
           :team-id="selectedTeamDetail.id"
           :team-name="selectedTeamDetail.name"
           :team-enabled="selectedTeamDetail.enabled"
-          @saved="emit('treeSaved')"
-          @disable-team="emit('disableTeam', $event)"
+          @saved="handleTeamTreeSaved"
+          @disable-team="handleDisableTeamForEdit"
         />
 
         <div class="team-detail-danger-actions">
-          <button type="button" class="secondary-button team-delete-button" @click="emit('deleteTeam')">
+          <button type="button" class="secondary-button team-delete-button" @click="requestDeleteSelectedTeam">
             {{ t('settings.teams.deleteTeam') }}
           </button>
-          <button type="button" class="secondary-button team-delete-button" @click="emit('clearTeamData')">
+          <button type="button" class="secondary-button team-delete-button" @click="requestClearTeamData">
             {{ t('settings.teams.clearData') }}
           </button>
         </div>
@@ -134,7 +271,7 @@ const disabledTeams = computed(() => props.teams.filter((team) => !team.enabled)
 
     <div v-else class="teams-grid">
       <div class="section-head section-head--compact teams-list-head">
-        <button type="button" class="secondary-button" @click="emit('createTeam')">{{ t('settings.teams.newTeam') }}</button>
+        <button type="button" class="secondary-button" @click="openCreateTeam">{{ t('settings.teams.newTeam') }}</button>
       </div>
       <section v-if="enabledTeams.length" class="team-group">
         <div class="team-group-head">
@@ -152,7 +289,7 @@ const disabledTeams = computed(() => props.teams.filter((team) => !team.enabled)
                 :checked="team.enabled"
                 :disabled="teamEnabledPending[team.id]"
                 :label="teamEnabledPending[team.id] ? t('settings.teams.switching') : (team.enabled ? t('settings.teams.enabled') : t('settings.teams.disabled'))"
-                @toggle="emit('toggleTeamEnabled', team.id, $event)"
+                @toggle="requestTeamEnabledToggle(team.id, $event)"
               />
             </div>
             <div class="team-card-summary">
@@ -197,7 +334,7 @@ const disabledTeams = computed(() => props.teams.filter((team) => !team.enabled)
                 :checked="team.enabled"
                 :disabled="teamEnabledPending[team.id]"
                 :label="teamEnabledPending[team.id] ? t('settings.teams.switching') : (team.enabled ? t('settings.teams.enabled') : t('settings.teams.disabled'))"
-                @toggle="emit('toggleTeamEnabled', team.id, $event)"
+                @toggle="requestTeamEnabledToggle(team.id, $event)"
               />
             </div>
             <div class="team-card-summary">
@@ -237,6 +374,37 @@ const disabledTeams = computed(() => props.teams.filter((team) => !team.enabled)
       </article>
     </div>
   </section>
+
+  <ConfirmDialog
+    :open="teamToggleConfirm.open"
+    :title="teamToggleConfirm.enabled ? t('settings.page.toggleEnableTitle') : t('settings.page.toggleDisableTitle')"
+    :message="teamToggleConfirm.enabled
+      ? t('settings.page.toggleEnableMsg', { name: teamToggleConfirm.teamName })
+      : t('settings.page.toggleDisableMsg', { name: teamToggleConfirm.teamName })"
+    :confirm-label="teamToggleConfirm.enabled ? t('settings.page.toggleEnableBtn') : t('settings.page.toggleDisableBtn')"
+    @close="closeTeamToggleConfirm"
+    @confirm="confirmTeamToggle"
+  />
+
+  <ConfirmDialog
+    :open="teamDeleteConfirm.open"
+    :title="t('settings.page.deleteTitle')"
+    :message="t('settings.page.deleteMsg')"
+    :confirm-label="t('settings.page.deleteBtn')"
+    danger
+    @close="closeTeamDeleteConfirm"
+    @confirm="confirmDeleteTeam"
+  />
+
+  <ClearDataChoiceDialog
+    :open="teamClearDataConfirm.open"
+    :team-name="teamClearDataConfirm.teamName"
+    :members="selectedTeamDetail?.members || []"
+    :dept-tree="deptTree"
+    @close="closeTeamClearDataConfirm"
+    @clear-team-data="confirmClearTeamData"
+    @clear-agent-data="confirmClearAgentData"
+  />
 </template>
 
 <style scoped>
