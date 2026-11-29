@@ -165,6 +165,9 @@ async def test_main_waits_for_shutdown_event_and_runs_cleanup(monkeypatch):
     monkeypatch.setattr(backend_main.presetService, "startup", _preset_service_startup)
     monkeypatch.setattr(backend_main.presetService, "import_from_app_config", AsyncMock())
     monkeypatch.setattr(backend_main.teamService, "restore_team", AsyncMock())
+    monkeypatch.setattr(backend_main.schedulerService, "start_schedule", AsyncMock())
+    monkeypatch.setattr(backend_main.skillService, "startup", lambda: None)
+    monkeypatch.setattr(backend_main.skillService, "shutdown", lambda: None)
 
     monkeypatch.setattr(backend_main.schedulerService, "shutdown", lambda: cleanup_calls.append("schedulerService"))
     monkeypatch.setattr(backend_main.agentService, "shutdown", _agent_service_shutdown)
@@ -305,6 +308,8 @@ async def test_main_restores_team_and_blocks_schedule_in_demo_readonly(monkeypat
     monkeypatch.setattr(backend_main.teamService, "restore_team", restore_team)
     monkeypatch.setattr(backend_main.schedulerService, "start_schedule", start_schedule)
     monkeypatch.setattr(backend_main.schedulerService, "stop_schedule", stop_schedule)
+    monkeypatch.setattr(backend_main.skillService, "startup", lambda: None)
+    monkeypatch.setattr(backend_main.skillService, "shutdown", lambda: None)
 
     monkeypatch.setattr(backend_main.schedulerService, "shutdown", lambda: cleanup_calls.append("schedulerService"))
     monkeypatch.setattr(backend_main.agentService, "shutdown", _agent_service_shutdown)
