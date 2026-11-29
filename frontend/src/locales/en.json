@@ -900,6 +900,8 @@
       "skillsNote": "System skills and user-defined skills",
       "mcpServers": "MCP servers",
       "mcpServersNote": "Register and toggle MCP registry entries",
+      "appearance": "Appearance",
+      "appearanceNote": "Switch light and dark theme presets",
       "maintenance": "System Maintenance",
       "maintenanceNote": "Database backup and maintenance actions",
       "advanced": "Advanced Settings",
@@ -908,6 +910,33 @@
       "runtimeNote": "Config paths and runtime data locations",
       "quickInit": "Quick Init",
       "quickInitNote": "Set up model access in one step"
+    },
+    "appearance": {
+      "lightGroupTitle": "Light Themes",
+      "lightGroupDesc": "Choose the color scheme used when light mode is active.",
+      "darkGroupTitle": "Dark Themes",
+      "darkGroupDesc": "Choose the color scheme used when dark mode is active.",
+      "defaultBadge": "Default",
+      "selectedBadge": "Active",
+      "switchToDarkTitle": "Switch to Dark Mode",
+      "switchToDarkMsg": "Light mode is currently active. Switch to dark mode and apply \"{name}\" now?",
+      "switchToLightTitle": "Switch to Light Mode",
+      "switchToLightMsg": "Dark mode is currently active. Switch to light mode and apply \"{name}\" now?",
+      "switchConfirmBtn": "Switch Now",
+      "presets": {
+        "lightWhite": {
+          "label": "Pure White Gray",
+          "desc": "Neutral white-gray surfaces and borders without color cast"
+        },
+        "lightBlue": {
+          "label": "Sky Light Blue",
+          "desc": "Cool light-blue canvas with soft blue-tinted borders"
+        },
+        "darkBlue": {
+          "label": "Deep Sea Blue",
+          "desc": "Classic deep navy background with low-contrast borders"
+        }
+      }
     },
     "quickInit": {
       "eyebrow": "Bootstrap",

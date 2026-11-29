@@ -37,7 +37,7 @@
 }
 
 :root[data-theme='light'] {
-  --team-create-panel-border: #d6e1ee;
+  --team-create-panel-border: var(--border-default);
   --team-create-control-border: var(--border-default);
   --team-create-node-border: var(--border-default);
   --accent-soft: rgba(111, 130, 152, 0.12);

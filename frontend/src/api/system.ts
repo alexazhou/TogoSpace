@@ -11,6 +11,8 @@ export interface SystemStatus {
   development_mode?: boolean;
   version?: string;
   auto_check_update?: boolean;
+  light_theme?: string;
+  dark_theme?: string;
   /** 后端是否打开了前端日志开关（TOGOSPACE_FRONTEND_DEBUG），决定是否经 ws 转发日志。 */
   frontend_debug?: boolean;
 }
@@ -56,7 +58,19 @@ export async function checkUpdate(force = false): Promise<UpdateCheckResult> {
   return requestJson<UpdateCheckResult>(`/system/check_update.json${qs}`);
 }
 
-export async function updateSystemConfig(payload: { auto_check_update?: boolean }): Promise<{ auto_check_update: boolean }> {
+export interface SystemConfigUpdatePayload {
+  auto_check_update?: boolean;
+  light_theme?: string;
+  dark_theme?: string;
+}
+
+export interface SystemConfigUpdateResult {
+  auto_check_update: boolean;
+  light_theme: string;
+  dark_theme: string;
+}
+
+export async function updateSystemConfig(payload: SystemConfigUpdatePayload): Promise<SystemConfigUpdateResult> {
   return requestJson('/system/update_config.json', {
     method: 'POST',
     body: JSON.stringify(payload),

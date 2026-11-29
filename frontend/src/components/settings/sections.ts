@@ -5,6 +5,7 @@ export const SETTINGS_ROUTE_SECTIONS = [
   'thirdPartyServices',
   'skills',
   'mcpServers',
+  'appearance',
   'maintenance',
   'advanced',
 ] as const;
@@ -20,6 +21,7 @@ export const SETTINGS_NAV_ITEMS = [
   'thirdPartyServices',
   'skills',
   'mcpServers',
+  'appearance',
   'maintenance',
   'advanced',
   'quickInit',

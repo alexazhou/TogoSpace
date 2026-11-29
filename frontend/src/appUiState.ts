@@ -1,5 +1,6 @@
 import { ref } from 'vue';
 import type { ConnectionState } from './utils';
+import { DEFAULT_DARK_THEME, DEFAULT_LIGHT_THEME, type DarkThemeId, type LightThemeId, type ThemeMode } from './theme/presets';
 
 export interface GlobalToastItem {
   id: number;
@@ -36,6 +37,9 @@ export const scheduleState = ref<'stopped' | 'blocked' | 'running' | ''>('');
 export const scheduleNotRunningReason = ref('');
 export const appVersion = ref('');
 export const autoCheckUpdate = ref(true);
+export const themeMode = ref<ThemeMode>('dark');
+export const lightTheme = ref<LightThemeId>(DEFAULT_LIGHT_THEME);
+export const darkTheme = ref<DarkThemeId>(DEFAULT_DARK_THEME);
 export const latestVersion = ref('');
 export const hasUpdate = ref(false);
 export const releaseUrl = ref('');

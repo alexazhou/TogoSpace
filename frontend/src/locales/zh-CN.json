@@ -900,6 +900,8 @@
       "skillsNote": "系统技能与用户自定义技能",
       "mcpServers": "MCP 服务",
       "mcpServersNote": "MCP 注册表登记与启停",
+      "appearance": "外观设置",
+      "appearanceNote": "亮色与暗色主题预设切换",
       "maintenance": "系统维护",
       "maintenanceNote": "数据库备份与维护操作",
       "advanced": "高级设置",
@@ -908,6 +910,33 @@
       "runtimeNote": "配置目录与运行数据位置",
       "quickInit": "快速初始化",
       "quickInitNote": "一键完成基础模型接入"
+    },
+    "appearance": {
+      "lightGroupTitle": "亮色主题",
+      "lightGroupDesc": "点击选择亮色模式下的配色方案；切换到亮色模式时将自动应用所选主题。",
+      "darkGroupTitle": "暗色主题",
+      "darkGroupDesc": "点击选择暗色模式下的配色方案；切换到暗色模式时将自动应用所选主题。",
+      "defaultBadge": "默认",
+      "selectedBadge": "当前使用",
+      "switchToDarkTitle": "切换到暗色模式",
+      "switchToDarkMsg": "当前正在使用亮色模式，是否立即切换到暗色模式并应用「{name}」？",
+      "switchToLightTitle": "切换到亮色模式",
+      "switchToLightMsg": "当前正在使用暗色模式，是否立即切换到亮色模式并应用「{name}」？",
+      "switchConfirmBtn": "立即切换",
+      "presets": {
+        "lightWhite": {
+          "label": "纯净白灰",
+          "desc": "中性白灰背景与边框，简洁柔和不偏色"
+        },
+        "lightBlue": {
+          "label": "晴空淡蓝",
+          "desc": "清透淡蓝底色与冷色调边框"
+        },
+        "darkBlue": {
+          "label": "深海夜蓝",
+          "desc": "经典深蓝夜色背景与低对比度护眼边框"
+        }
+      }
     },
     "quickInit": {
       "eyebrow": "基础接入",

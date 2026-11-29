@@ -18,11 +18,20 @@ import {
   authEnabled,
   appVersion,
   autoCheckUpdate,
+  darkTheme,
   hasUpdate,
   latestVersion,
+  lightTheme,
   releaseUrl,
+  themeMode,
   updateScheduleState,
 } from './appUiState';
+import {
+  normalizeDarkTheme,
+  normalizeLightTheme,
+  type ThemeMode,
+  type ThemePresetId,
+} from './theme/presets';
 import { checkUpdate, getSystemStatus, resumeSchedule, setTeamEnabled } from './api';
 import { getToken } from './authStore';
 import QuickInitModal from './components/layout/QuickInitModal.vue';
@@ -46,9 +55,9 @@ import {
   syncWindowsTitlebarTheme,
 } from './utils/platform';
 
-type ThemeMode = 'dark' | 'light';
-
 const THEME_STORAGE_KEY = 'theme-mode';
+const LIGHT_THEME_STORAGE_KEY = 'theme-light-preset';
+const DARK_THEME_STORAGE_KEY = 'theme-dark-preset';
 type ConsoleMainView = 'chat' | 'tasks';
 
 const route = useRoute();
@@ -57,11 +66,18 @@ const { t } = useI18n();
 
 // 主题名会落盘，读的时候可能遇到无痕模式 / 存量脏数据，统一走安全存取。
 const themeStorage = useLocalStorageState<ThemeMode>(THEME_STORAGE_KEY);
+const lightThemeStorage = useLocalStorageState<string>(LIGHT_THEME_STORAGE_KEY);
+const darkThemeStorage = useLocalStorageState<string>(DARK_THEME_STORAGE_KEY);
 // 这里必须用 `||` 而不是 `??`：改造前是 `getItem(...) || 'dark'`，**空串也会落到 'dark'**。
 // 用 `??` 会让存量空串保留为 `''`，`data-theme` 就从 "dark" 变成 ""——视觉上碰巧还是暗色
 // （`:root:not([data-theme='light'])` 仍命中），但属性值变了就是行为变了，不能拿「今天看不出差别」
 // 当等价证据。
-const themeMode = ref<ThemeMode>(themeStorage.read() || 'dark');
+themeMode.value = themeStorage.read() || 'dark';
+lightTheme.value = normalizeLightTheme(lightThemeStorage.read());
+darkTheme.value = normalizeDarkTheme(darkThemeStorage.read());
+const activeThemePreset = computed<ThemePresetId>(() => (
+  themeMode.value === 'light' ? lightTheme.value : darkTheme.value
+));
 const overlayTitlebar = hasOverlayTitlebar();
 const windowsCustomTitlebar = hasWindowsCustomTitlebar();
 
@@ -145,6 +161,8 @@ async function checkSystemStatus(): Promise<void> {
     setGlobalRequestErrorAutoDismiss(status.development_mode ? null : 5000);
     appVersion.value = status.version ?? '';
     autoCheckUpdate.value = status.auto_check_update ?? true;
+    lightTheme.value = normalizeLightTheme(status.light_theme);
+    darkTheme.value = normalizeDarkTheme(status.dark_theme);
 
     // 后端是前端日志开关的权威来源：真正写盘的闸门在服务端（TOGOSPACE_FRONTEND_DEBUG），
     // 前端这道只决定要不要发报文。桌面形态下 Rust 注入的标记可能相互不一致
@@ -172,8 +190,9 @@ function handleInitDone(): void {
   window.dispatchEvent(new CustomEvent('settings-reload'));
 }
 
-function applyTheme(mode: ThemeMode): void {
+function applyTheme(mode: ThemeMode, preset: ThemePresetId): void {
   document.documentElement.dataset.theme = mode;
+  document.documentElement.dataset.themePreset = preset;
 }
 
 function toggleTheme(): void {
@@ -321,10 +340,12 @@ watch(
 );
 
 watch(
-  themeMode,
-  (mode) => {
+  [themeMode, activeThemePreset, lightTheme, darkTheme],
+  ([mode, preset, light, dark]) => {
     themeStorage.write(mode);
-    applyTheme(mode);
+    lightThemeStorage.write(light);
+    darkThemeStorage.write(dark);
+    applyTheme(mode, preset);
     syncWindowsTitlebarTheme(mode);
   },
   { immediate: true },
@@ -332,7 +353,7 @@ watch(
 
 onMounted(async () => {
   removeViewportRootClasses = installViewportRootClasses();
-  applyTheme(themeMode.value);
+  applyTheme(themeMode.value, activeThemePreset.value);
   // 实时连接打开时需要知道是否开启鉴权，先取系统状态再建立连接；
   // 否则 authEnabled 还是初始 false，连接不会发送认证消息，后端不订阅事件。
   await checkSystemStatus();

@@ -11,6 +11,7 @@ import SkillsSettingsSection from '../components/settings/SkillsSettingsSection.
 import McpServersSection from '../components/settings/McpServersSection.vue';
 import SettingsNavSidebar from '../components/settings/SettingsNavSidebar.vue';
 import SystemMaintenanceSection from '../components/settings/SystemMaintenanceSection.vue';
+import AppearanceSettingsSection from '../components/settings/AppearanceSettingsSection.vue';
 import AdvancedSettingsSection from '../components/settings/AdvancedSettingsSection.vue';
 import ThirdPartyServicesSection from '../components/settings/ThirdPartyServicesSection.vue';
 import TeamsSettingsSection from '../components/settings/TeamsSettingsSection.vue';
@@ -178,6 +179,12 @@ onMounted(() => {
 
         <McpServersSection
           v-else-if="currentSectionId === 'mcpServers'"
+          :breadcrumb-items="breadcrumbItems"
+          @navigate-breadcrumb="handleBreadcrumbNavigate"
+        />
+
+        <AppearanceSettingsSection
+          v-else-if="currentSectionId === 'appearance'"
           :breadcrumb-items="breadcrumbItems"
           @navigate-breadcrumb="handleBreadcrumbNavigate"
         />

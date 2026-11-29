@@ -143,31 +143,31 @@
 
 :root[data-theme='light'] {
   /* Page-level background and ambient color anchors. */
-  --surface-page: #edf3fb;
-  --surface-page-top: #f8fbff;
+  --surface-page: #f2f2f2;
+  --surface-page-top: #fbfbfb;
   --bg-canvas-accent-left: rgba(255, 196, 128, 0.28);
   --bg-canvas-accent-right: rgba(98, 155, 255, 0.14);
 
   /* Layered surfaces used by panels, overlays, and special content areas. */
   --surface-panel: rgba(255, 255, 255, 0.88);
-  --surface-panel-muted: #f4f8fc;
-  --surface-panel-deep: #e9f0f8;
+  --surface-panel-muted: #f7f7f7;
+  --surface-panel-deep: #efefef;
   --surface-overlay: rgba(255, 255, 255, 0.96);
-  --surface-elevated: #ecf2f9;
+  --surface-elevated: #f1f1f1;
   --surface-chat: rgba(255, 255, 255, 0.72);
-  --surface-input: #f8fbff;
+  --surface-input: #fbfbfb;
   --surface-pill: var(--surface-elevated);
 
   /* Text hierarchy from primary content to helper copy. */
   --text-primary: #213244;
   --text-secondary: #72859b;
   --text-tertiary: #8ba0b7;
-  --text-on-accent: #f8fbff;
+  --text-on-accent: #fbfbfb;
 
   /* Shared border strengths for cards, inputs, and separators. */
-  --border-subtle: #e4ecf5;
-  --border-default: #d6e1ee;
-  --border-strong: #c3d2e2;
+  --border-subtle: #ebebeb;
+  --border-default: #e0e0e0;
+  --border-strong: #d0d0d0;
 
   /* Interactive emphasis for hover, selected, and focus states. */
   --interactive-selected: #dbeaf9;
@@ -177,7 +177,7 @@
   --input-focus-border: #5e93c9;
 
   /* Table row hover */
-  --settings-table-row-hover: #f0f5fb;
+  --settings-table-row-hover: #f4f4f4;
   --input-focus-ring: rgba(94, 147, 201, 0.24);
 
   /* Status colors for success, danger, warning, and info messaging. */
@@ -215,8 +215,8 @@
 
   /* Utility chrome tokens for idle dots, scrollbars, and theme toggles. */
   --status-dot-idle: #98a9bd;
-  /* 同上：两套主题都不画轨道底色。浅色曾用 --surface-panel-deep(#e9f0f8)，
-   * 与白卡片底对比明显 ⇒ 列表右侧常驻一条浅蓝灰竖条。 */
+  /* 同上：两套主题都不画轨道底色。浅色曾用 --surface-panel-deep(#efefef)，
+   * 与白卡片底对比明显 ⇒ 列表右侧常驻一条浅灰竖条。 */
   --scrollbar-track: transparent;
   --scrollbar-thumb: var(--interactive-focus-border);
   --scrollbar-thumb-hover: color-mix(in srgb, var(--interactive-focus-border) 86%, white);
@@ -224,12 +224,12 @@
   --toolbar-switch-off: rgba(15, 23, 42, 0.18);
   --toolbar-switch-handle: #ffffff;
   --theme-switch-icon-active: #4b7fc0;
-  --chat-bubble-left-bg: #edf3fa;
-  --chat-bubble-left-code-bg: #fcfefe;
-  --chat-floating-message-bg: #f6f9fc;
-  --markdown-code-bg-default: #f4f6f8;
-  --markdown-inline-code-bg-default: #eef2f5;
-  --markdown-table-header-bg-default: #f8fbfe;
+  --chat-bubble-left-bg: #f2f2f2;
+  --chat-bubble-left-code-bg: #fefefe;
+  --chat-floating-message-bg: #f9f9f9;
+  --markdown-code-bg-default: #f6f6f6;
+  --markdown-inline-code-bg-default: #f1f1f1;
+  --markdown-table-header-bg-default: #fbfbfb;
   --markdown-link-color-default: #2f6fb2;
   --markdown-link-hover-color-default: #245f9e;
   --markdown-link-color-on-accent: #c6edff;
@@ -262,7 +262,7 @@
   --surface-chip-danger: #f8d7da;
   --surface-danger-item: #fdf2f2;
   --surface-activity-item: rgba(255, 255, 255, 0.94);
-  --surface-activity-item-active: #f7fbff;
+  --surface-activity-item-active: #fafafa;
   --border-activity-item: color-mix(in srgb, var(--border-default) 88%, white 12%);
   --border-danger-item: #f5c2c7;
   --text-danger-muted: #842029;
@@ -276,4 +276,25 @@
   --backend-selected-hover: #24486b;
   --backend-selected-active: #2a5278;
   --backend-selected-strong: #315c86;
+}
+
+:root[data-theme='light'][data-theme-preset='light-blue'] {
+  --surface-page: #edf3fb;
+  --surface-page-top: #f8fbff;
+  --surface-panel-muted: #f4f8fc;
+  --surface-panel-deep: #e9f0f8;
+  --surface-elevated: #ecf2f9;
+  --surface-input: #f8fbff;
+  --text-on-accent: #f8fbff;
+  --border-subtle: #e4ecf5;
+  --border-default: #d6e1ee;
+  --border-strong: #c3d2e2;
+  --settings-table-row-hover: #f0f5fb;
+  --chat-bubble-left-bg: #edf3fa;
+  --chat-bubble-left-code-bg: #fcfefe;
+  --chat-floating-message-bg: #f6f9fc;
+  --markdown-code-bg-default: #f4f6f8;
+  --markdown-inline-code-bg-default: #eef2f5;
+  --markdown-table-header-bg-default: #f8fbfe;
+  --surface-activity-item-active: #f7fbff;
 }

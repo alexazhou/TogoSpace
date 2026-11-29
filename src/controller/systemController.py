@@ -36,6 +36,8 @@ class SystemStatusHandler(BaseHandler):
             "frontend_debug": frontendLog.frontend_debug_enabled(),
             "version": __version__,
             "auto_check_update": setting.auto_check_update,
+            "light_theme": setting.light_theme,
+            "dark_theme": setting.dark_theme,
         }
         if initialized:
             response["default_llm_server"] = setting.default_models.primary
@@ -84,13 +86,28 @@ class CheckUpdateHandler(BaseHandler):
 
 
 class UpdateConfigHandler(BaseHandler):
-    """POST /system/update_config.json — 修改自动检查更新等设置。"""
+    """POST /system/update_config.json — 修改自动检查更新、主题等系统设置。"""
 
     async def post(self):
         import json
         body = json.loads(self.request.body)
         auto_check = body.get("auto_check_update")
-        if auto_check is not None:
-            configUtil.update_setting(lambda s: setattr(s, "auto_check_update", bool(auto_check)))
+        light_theme = body.get("light_theme")
+        dark_theme = body.get("dark_theme")
+
+        def _apply(s) -> None:
+            if auto_check is not None:
+                s.auto_check_update = bool(auto_check)
+            if isinstance(light_theme, str) and light_theme.strip():
+                s.light_theme = light_theme.strip()
+            if isinstance(dark_theme, str) and dark_theme.strip():
+                s.dark_theme = dark_theme.strip()
+
+        if auto_check is not None or light_theme is not None or dark_theme is not None:
+            configUtil.update_setting(_apply)
         setting = configUtil.get_app_config().setting
-        self.return_success(auto_check_update=setting.auto_check_update)
+        self.return_success(
+            auto_check_update=setting.auto_check_update,
+            light_theme=setting.light_theme,
+            dark_theme=setting.dark_theme,
+        )
