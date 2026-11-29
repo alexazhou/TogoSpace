@@ -1,15 +1,20 @@
 """Go `llm_mock_server` 子进程驱动，供 `tests/real/` 场景测试使用。
 
 与 `tests/mock_llm_server.py`（in-process Tornado）的区别：
-- 不起 Python mock，而是拉起 Go 二进制 `llm_mock_server serve --config <生成的 server.yaml>`；
+- 不起 Python mock，而是拉起 CI 产物 `mock-server serve --config <生成的 server.yaml>`；
 - 响应剧本由受版本控制的 YAML 声明式表达（`mock/scripts/*.yaml`），不再由测试代码
   `set_mock_response()` 逐条推队列；round 由请求历史里的模型输出数定位；
 - 起停日志、PID、端口归属（监听 socket 的 owner 进程）都打到 logger，且端口归属会被
   **断言**：若 19876+offset 的监听进程不是本次拉起的 Go 进程，直接报错，避免
   「以为换了驱动、实际还是 Python mock 在应答」这类假绿。
 
-二进制路径：环境变量 `TEAMAGENT_LLM_MOCK_BIN` > PATH 上的 `llm_mock_server`。
+二进制来源：**GitHub Actions 产物**（不在本地/容器内编译）。Linux 产物名
+`mock-server-linux-amd64`，用 `gh run download <run_id> -R alexazhou/llm_mock_server
+-n mock-server-linux-amd64 -D <dir>` 下载，把路径交给环境变量
+`TEAMAGENT_LLM_MOCK_BIN`；产物保留期 14 天。可选 `TEAMAGENT_LLM_MOCK_SHA256`
+用来 pin 期望的 sha256（不设则只校验「运行中的 exe == 指定的二进制」）。
 """
+import hashlib
 import json
 import logging
 import os
@@ -23,6 +28,10 @@ import urllib.request
 MOCK_LLM_HOST = "127.0.0.1"
 _HEALTH_PATH = "/health.json"
 _ENV_BIN = "TEAMAGENT_LLM_MOCK_BIN"
+_ENV_SHA = "TEAMAGENT_LLM_MOCK_SHA256"
+_ENV_RUN_ID = "TEAMAGENT_LLM_MOCK_RUN_ID"
+# 本次交付用的 CI 产物来源（硬编码：不让「最新」漂移；需要换版本时改这里或用环境变量覆盖）
+_PINNED_RUN_ID = "46288104703"
 _OPENAI_PATH = "/v1/chat/completions"
 _ANTHROPIC_PATH = "/v1/messages"
 _READY_TIMEOUT = 15.0
@@ -43,22 +52,43 @@ def get_go_mock_url(script_id: str, port: int, protocol: str = "openai") -> str:
 
 
 def resolve_binary() -> str:
-    """定位 Go mock 二进制，找不到就给出可执行的修法。"""
+    """定位 CI 产物里的 mock-server 二进制，找不到就给出可执行的修法（下载，不本地构建）。"""
     env_value = os.environ.get(_ENV_BIN)
     if env_value:
         if not (os.path.isfile(env_value) and os.access(env_value, os.X_OK)):
             raise RuntimeError(
-                f"{_ENV_BIN}={env_value} 不是可执行文件；先在容器内构建："
-                "cd /llm_mock_server/src && go build -o /usr/local/bin/llm_mock_server ."
+                f"{_ENV_BIN}={env_value} 不是可执行文件；请确认已从 Actions 产物下载并 chmod +x：\n"
+                f"  {download_hint()}"
             )
         return env_value
-    found = shutil.which("llm_mock_server")
+    found = shutil.which("mock-server")
     if found:
         return found
     raise RuntimeError(
-        f"未找到 Go llm_mock_server 二进制：请设置 {_ENV_BIN} 或把它放到 PATH。"
-        " 构建命令：cd <llm_mock_server>/src && go build -o /usr/local/bin/llm_mock_server ."
+        f"未找到 mock-server 可执行文件：请设置 {_ENV_BIN}（或把产物放到 PATH 上）。\n"
+        f"  {download_hint()}"
     )
+
+
+def download_hint(run_id: str | None = None) -> str:
+    """给出「从 CI 产物下载二进制」的可复制命令（不在本地/容器内编译）。"""
+    run_id = run_id or os.environ.get(_ENV_RUN_ID) or _PINNED_RUN_ID
+    return (
+        "gh run list -R alexazhou/llm_mock_server --branch master --limit 5   # 选一个成功 run\n"
+        f"  gh run download {run_id} -R alexazhou/llm_mock_server "
+        "-n mock-server-linux-amd64 -D /tmp/mock-artifact\n"
+        "  install -m 0755 /tmp/mock-artifact/mock-server-linux-amd64 /usr/local/bin/mock-server\n"
+        f"  export {_ENV_BIN}=/usr/local/bin/mock-server"
+    )
+
+
+def sha256_file(path: str) -> str:
+    """流式计算文件 sha256（二进制几 MB，读一遍即可）。"""
+    digest = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for chunk in iter(lambda: fh.read(1 << 20), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _no_proxy_urlopen(request: urllib.request.Request, timeout: float):
@@ -172,6 +202,9 @@ class GoMockServer:
         self.mock_dir: str = os.path.abspath(mock_dir)
         self.script_id: str = script_id
         self.binary: str = None
+        self.binary_sha256: str = None
+        self.exe_path: str = None
+        self.exe_sha256: str = None
         self.proc: subprocess.Popen = None
         self._work_dir: str = None
         self._config_path: str = None
@@ -191,6 +224,13 @@ class GoMockServer:
                 f"listen: {MOCK_LLM_HOST}:{self.port}\n"
                 f"scripts_dir: {scripts_dir}\n"
             )
+        self.binary_sha256 = sha256_file(self.binary)
+        _say(f"[go-mock] binary: {self.binary} sha256={self.binary_sha256}")
+        expected_sha = os.environ.get(_ENV_SHA)
+        if expected_sha and expected_sha.strip().lower() != self.binary_sha256:
+            raise RuntimeError(
+                f"{_ENV_SHA}={expected_sha} 与实际产物不一致（实际 {self.binary_sha256}）：{self.binary}"
+            )
         cmd = [self.binary, "serve", "--config", self._config_path]
         _say(f"[go-mock] start: {' '.join(cmd)} (cwd={self.mock_dir}, log={self.log_path})")
         log_file = open(self.log_path, "wb")
@@ -199,6 +239,7 @@ class GoMockServer:
         _say(f"[go-mock] pid={self.proc.pid} port={self.port} script={self.script_id}")
         self._wait_ready()
         self._assert_port_owner()
+        self._assert_binary_identity()
 
     def _wait_ready(self) -> None:
         url = f"http://{MOCK_LLM_HOST}:{self.port}{_HEALTH_PATH}"
@@ -233,6 +274,28 @@ class GoMockServer:
             raise RuntimeError(
                 f"端口 {self.port} 的监听进程不是本次拉起的 go mock（mock pid={self.proc.pid}，"
                 f"实际 owner={detail}）"
+            )
+
+    def _assert_binary_identity(self) -> None:
+        """断言运行中进程的可执行文件就是下载来的那个产物（防容器里遗留旧二进制）。"""
+        exe_link = f"/proc/{self.proc.pid}/exe"
+        try:
+            self.exe_path = os.readlink(exe_link)
+        except OSError:
+            _say(f"[go-mock] 无法读取 {exe_link}，跳过 exe 身份断言")
+            return
+        if not os.path.isfile(self.exe_path):
+            _say(f"[go-mock] {exe_link} -> {self.exe_path} 不可读，跳过 exe 身份断言")
+            return
+        self.exe_sha256 = sha256_file(self.exe_path)
+        _say(
+            f"[go-mock] running exe: {exe_link} -> {self.exe_path}"
+            f" sha256={self.exe_sha256} (下载物 sha256={self.binary_sha256})"
+        )
+        if self.exe_sha256 != self.binary_sha256:
+            raise RuntimeError(
+                f"运行中进程的 exe（{self.exe_path}, sha256={self.exe_sha256}）"
+                f"与指定产物（{self.binary}, sha256={self.binary_sha256}）不一致"
             )
 
     # ----------------------------------------------------------------- stop
