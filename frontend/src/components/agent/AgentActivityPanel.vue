@@ -345,10 +345,10 @@ watch(
   min-height: 0;
   overflow-y: auto;
   overflow-x: visible;
-  /* 滚动条走廊：向右伸进 stage 预留的 10px，条目右缘保持不动，
-     滚动条不再压在卡片边框上。 */
+  /* 滚动条走廊：向右伸进 stage 预留的 10px，滚动条占 6px，
+     余下 4px 作为条目右缘与滚动条之间的间距，使卡片右缘与底部分隔线对齐。 */
   margin-right: -10px;
-  padding: 0 10px 0 0;
+  padding: 0 4px 0 0;
   scroll-padding-bottom: 16px;
   box-sizing: border-box;
 }
