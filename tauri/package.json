@@ -1,7 +1,7 @@
 {
   "name": "togospace-tauri",
   "private": true,
-  "version": "0.6.2-beta1",
+  "version": "0.6.3-beta1",
   "scripts": {
     "dev": "tauri dev",
     "build": "tauri build",

@@ -232,4 +232,26 @@ def test_load_json_objects_from_dir_raises_for_non_object(tmp_path):
         configUtil.load_json_objects_from_dir(str(tmp_path))
 
 
+def test_dockerfile_cmd_uses_default_storage_root_bootstrap():
+    """Docker 挂载宿主机空目录（`-v host:/storage`）时，必须靠默认目录引导自动补模板。
+
+    `backend_main.main()` 只在 `config_dir is None` 时调 `ensure_config_dir(appPaths.CONFIG_DIR)`；
+    Dockerfile 已通过 `ENV STORAGE_ROOT=/storage` 让 `appPaths.CONFIG_DIR == "/storage"`，
+    因此 CMD 绝不能再传 `--config-dir`，否则空挂载目录启动会直接报 `FileNotFoundError`。
+    """
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+    dockerfile_content = open(os.path.join(repo_root, "Dockerfile"), encoding="utf-8").read()
+
+    assert "STORAGE_ROOT=/storage" in dockerfile_content
+    cmd_lines = [
+        line.strip()
+        for line in dockerfile_content.splitlines()
+        if line.startswith("CMD ")
+    ]
+    assert len(cmd_lines) == 1
+    assert "backend_main.py" in cmd_lines[0]
+    assert "--config-dir" not in cmd_lines[0]
+
+
+
 

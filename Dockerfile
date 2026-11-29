@@ -109,12 +109,6 @@ RUN python3 -m venv .venv \
     && .venv/bin/pip install --upgrade pip \
     && .venv/bin/pip install -r requirements.txt
 
-# 创建默认配置文件
-RUN mkdir -p ${STORAGE_ROOT} \
-    && if [ ! -f ${STORAGE_ROOT}/setting.json ]; then \
-        cp ${TOGOSPACE_HOME}/assets/config_template.json ${STORAGE_ROOT}/setting.json; \
-    fi
-
 # 暴露端口
 EXPOSE 7180
 
@@ -123,7 +117,8 @@ HEALTHCHECK --interval=30s --timeout=10s --start-period=5s --retries=3 \
     CMD curl -f http://localhost:7180/system/status.json || exit 1
 
 # 启动命令（可通过 TOGO_PORT 环境变量覆盖端口）
+# 注意：不要传 --config-dir，由 ENV STORAGE_ROOT=/storage 走默认目录引导自动生成 setting.json 模板
 ENV TOGO_PORT=7180
 WORKDIR ${TOGOSPACE_HOME}/src
 ENTRYPOINT ["/usr/bin/tini", "--"]
-CMD ["/bin/sh", "-c", "exec ../.venv/bin/python3 backend_main.py --config-dir /storage --port ${TOGO_PORT} --ignore-pid"]
+CMD ["/bin/sh", "-c", "exec ../.venv/bin/python3 backend_main.py --port ${TOGO_PORT} --ignore-pid"]
