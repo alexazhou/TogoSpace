@@ -5,7 +5,8 @@
     "measure": "每行只要正则命中即计 1；排除 .git/node_modules/build/dist/__pycache__/.venv/.mypy_cache/.pytest_cache；跳过符号链接（AGENTS.md -> CLAUDE.md）；无后缀文本按文件名白名单（Dockerfile）纳入",
     "rule": "HEAD 上每个文件的命中数必须 >= 本表；少 1 行即视为误伤",
     "syncs": [
-      "2026-11-24（0.6_dev CI 存量红 #342）：commit 96656252「unify titlebar」把 `declare global { ... TOGOSPACE_FRONTEND_DEBUG ... }` 整段从 frontend/src/utils/desktopLog.ts 迁到 frontend/src/utils/platform.ts:9，属合法迁移而非误伤 ⇒ env_prefix 组 desktopLog.ts 2→1，并给 platform.ts 补 floor=1（守住这个新落点的唯一使用点）。该组 total 仍为 115（−1＋1），其余两组未动。"
+      "2026-11-24（0.6_dev CI 存量红 #342）：commit 96656252「unify titlebar」把 `declare global { ... TOGOSPACE_FRONTEND_DEBUG ... }` 整段从 frontend/src/utils/desktopLog.ts 迁到 frontend/src/utils/platform.ts:9，属合法迁移而非误伤 ⇒ env_prefix 组 desktopLog.ts 2→1，并给 platform.ts 补 floor=1（守住这个新落点的唯一使用点）。该组 total 仍为 115（−1＋1），其余两组未动。",
+      "2026-11-29（master Docker 空挂载修复）：commit 7eb32aa5 移除 Dockerfile 构建期冗余的 `cp ${TOGOSPACE_HOME}/assets/config_template.json ...`，统一交给启动期 `configUtil.ensure_config_dir()` 处理（`TOGOSPACE_HOME` / `TOGOSPACE_RUN_ENV` 定义与其余 9 处引用未变）⇒ env_prefix 组 Dockerfile 10→9，total 115→114。"
     ]
   },
   "storage_root": {
@@ -43,7 +44,7 @@
     "files": {
       ".github/workflows/container-e2e.yml": 1,
       "CLAUDE.md": 1,
-      "Dockerfile": 10,
+      "Dockerfile": 9,
       "assets/docs/setting.README.md": 1,
       "docs/design/2026-10-29-tauri-desktop-shell/login-shell-environment_design.md": 12,
       "docs/design/2026-10-29-tauri-desktop-shell/step2_technical.md": 9,
@@ -77,7 +78,7 @@
       "tests/unit/service/funcToolService/test_console_meta.py": 1,
       "tests/unit/service/funcToolService/test_tool_schema_nullable.py": 1
     },
-    "total": 115
+    "total": 114
   },
   "container_label": {
     "pattern": "com\\.togospace",
