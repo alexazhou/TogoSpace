@@ -259,7 +259,8 @@ AppConfig
 | 控制台 | `ConsolePage.vue` | 主聊天界面 |
 | 设置 | `SettingsPage.vue` | 系统设置 |
 | 团队创建 | `TeamCreatePage.vue` | 创建/配置团队 |
-| 团队详情 | `TeamDetailPage.vue` | 团队详情与管理 |
+
+> 团队详情页（原 `TeamDetailPage.vue`）已废弃并删除，`/teams/:teamId/detail` 重定向至 `settings`，团队详情在设置页内展示。
 
 ### 关键模块
 
