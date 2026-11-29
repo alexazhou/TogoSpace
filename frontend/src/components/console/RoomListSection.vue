@@ -100,6 +100,17 @@ function isDeptRoom(room: RoomState): boolean {
   margin-top: 4px;
 }
 
+/* 进入瞬时、离开淡出（#400 方案 A）：
+   基础规则里的 120ms transition 只管「离开」时的淡出；
+   指针进入时本规则的 transition:none 生效，高亮当帧到位——快速划过列表时中间
+   卡也能闪一下，而不是像 120ms 过渡那样只跑到 ~17% 就反向。
+   颜色/描边/圆角/时长参数一个都没改，只改「进入」的时序。
+   `.selected` 不在此列：选中态不是 hover，保持原来的 120ms 节奏。 */
+.room-card:hover,
+.room-card:focus-visible {
+  transition: none;
+}
+
 .room-card:hover,
 .room-card.selected {
   background: var(--interactive-selected);

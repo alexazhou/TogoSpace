@@ -141,6 +141,9 @@ function containerBadgeTitle(agent: AgentInfo): string {
   background: var(--interactive-selected);
   box-shadow: inset 0 0 0 1px var(--room-card-border-active);
   outline: none;
+  /* 进入瞬时、离开淡出（#400 方案 A）：基础规则的 120ms 只管离开淡出，
+     指针进入时本行 transition:none 生效，高亮当帧到位。颜色/描边/时长未改。 */
+  transition: none;
 }
 
 .agent-primary {
