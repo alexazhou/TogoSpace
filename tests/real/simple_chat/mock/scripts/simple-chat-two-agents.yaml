@@ -9,6 +9,12 @@ id: simple-chat-two-agents
 # 即请求的 system prompt）。
 #   output_count = 0 → 该 agent 行动的第 1 次推理 → 发消息（按角色名二选一）
 #   output_count = 1 → 同一 agent 的第 2 次推理 → finish_action 结束行动
+#
+# 【前提】按角色名分支只在「两个 agent 共用同一个 provider/model」时才是恰当做法：
+# 那时请求 URL 相同、round 也相同，除了 system prompt 没有别的区分维度。
+# 若将来某个 agent 配了独立 model/provider，就更该按 URL 拆成各自剧本（每个剧本的
+# rounds 只描述那一个 agent 的历史），而不是继续在 when 里堆角色名——不要把这里
+# 当成「多 agent 场景的通用做法」。
 rounds:
   - outputs:
       - when:
