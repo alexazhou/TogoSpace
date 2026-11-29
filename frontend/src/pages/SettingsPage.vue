@@ -1,10 +1,10 @@
 <script setup lang="ts">
 import '../theme/legacy-aliases.css';
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
-import { backupDatabase, getAgents, getTeamPresetExport } from '../api';
-import { showGlobalSuccessToast, showQuickInit, totalMessageCount, appVersion, hasUpdate, latestVersion } from '../appUiState';
+import { getAgents } from '../api';
+import { showQuickInit, totalMessageCount, appVersion, hasUpdate, latestVersion } from '../appUiState';
 import ModelsSettingsSection from '../components/settings/ModelsSettingsSection.vue';
 import RolesSettingsSection from '../components/settings/RolesSettingsSection.vue';
 import SkillsSettingsSection from '../components/settings/SkillsSettingsSection.vue';
@@ -13,13 +13,10 @@ import SettingsNavSidebar from '../components/settings/SettingsNavSidebar.vue';
 import SystemMaintenanceSection from '../components/settings/SystemMaintenanceSection.vue';
 import AdvancedSettingsSection from '../components/settings/AdvancedSettingsSection.vue';
 import ThirdPartyServicesSection from '../components/settings/ThirdPartyServicesSection.vue';
-import TeamPresetExportDialog from '../components/settings/TeamPresetExportDialog.vue';
 import TeamsSettingsSection from '../components/settings/TeamsSettingsSection.vue';
-import ConfirmDialog from '../components/ui/ConfirmDialog.vue';
 import { useSettingsNavItems } from '../components/settings/settingsNavItems';
 import { useSettingsRouting } from '../composables/useSettingsRouting';
-import { teams } from '../teamStore';
-import { openExternal, saveTextFile } from '../utils/platform';
+import { openExternal } from '../utils/platform';
 import type { AgentInfo, TeamDetail } from '../types';
 
 const route = useRoute();
@@ -37,11 +34,6 @@ const agents = ref<AgentInfo[]>([]);
 const selectedTeamDetail = ref<TeamDetail | null>(null);
 const settingsMainRef = ref<HTMLElement | null>(null);
 const settingsScrollbarHovered = ref(false);
-const isBackingUpDatabase = ref(false);
-const isExportingTeamPreset = ref(false);
-const backupConfirmOpen = ref(false);
-const selectedExportTeamId = ref<number | null>(null);
-const teamPresetExportDialogOpen = ref(false);
 
 const navItems = useSettingsNavItems();
 const {
@@ -95,85 +87,6 @@ function clearSettingsScrollbarHover(): void {
   settingsScrollbarHovered.value = false;
 }
 
-function requestBackupDatabase(): void {
-  backupConfirmOpen.value = true;
-}
-
-function closeBackupConfirm(): void {
-  backupConfirmOpen.value = false;
-}
-
-async function handleBackupDatabase(): Promise<void> {
-  if (isBackingUpDatabase.value) {
-    return;
-  }
-
-  backupConfirmOpen.value = false;
-  isBackingUpDatabase.value = true;
-  try {
-    const result = await backupDatabase();
-    showGlobalSuccessToast(t('settings.maintenance.backupSuccess', { file: result.backup_file_name }));
-  } catch (error) {
-    console.error(error);
-  } finally {
-    isBackingUpDatabase.value = false;
-  }
-}
-
-function requestExportTeamPreset(): void {
-  if (!teams.value.length) {
-    return;
-  }
-  teamPresetExportDialogOpen.value = true;
-}
-
-function closeTeamPresetExportDialog(): void {
-  teamPresetExportDialogOpen.value = false;
-}
-
-function buildTeamPresetFileName(teamName: string): string {
-  const baseName = teamName.trim().replace(/[\\/:*?"<>|]/g, '_') || 'team_preset';
-  return `${baseName}.json`;
-}
-
-async function saveJsonFile(fileName: string, payload: unknown): Promise<boolean> {
-  const content = `${JSON.stringify(payload, null, 2)}\n`;
-  try {
-    const saved = await saveTextFile(fileName, content);
-    return saved !== null;
-  } catch (error) {
-    console.error(error);
-    return false;
-  }
-}
-
-async function handleExportTeamPreset(): Promise<void> {
-  const targetTeamId = selectedExportTeamId.value;
-  if (isExportingTeamPreset.value || targetTeamId === null) {
-    return;
-  }
-
-  const targetTeam = teams.value.find((team) => team.id === targetTeamId);
-  if (!targetTeam) {
-    return;
-  }
-
-  isExportingTeamPreset.value = true;
-  try {
-    teamPresetExportDialogOpen.value = false;
-    const teamPreset = await getTeamPresetExport(targetTeamId);
-    const fileName = buildTeamPresetFileName(teamPreset.name || targetTeam.name);
-    if (!(await saveJsonFile(fileName, teamPreset))) {
-      return;
-    }
-    showGlobalSuccessToast(t('settings.maintenance.exportSuccess', { file: fileName }));
-  } catch (error) {
-    console.error(error);
-  } finally {
-    isExportingTeamPreset.value = false;
-  }
-}
-
 onMounted(() => {
   getAgents()
     .then((result) => {
@@ -183,20 +96,6 @@ onMounted(() => {
       console.error(error);
     });
 });
-
-watch(
-  () => teams.value.map((team) => team.id),
-  (teamIds) => {
-    if (!teamIds.length) {
-      selectedExportTeamId.value = null;
-      return;
-    }
-    if (selectedExportTeamId.value === null || !teamIds.includes(selectedExportTeamId.value)) {
-      selectedExportTeamId.value = teamIds[0] ?? null;
-    }
-  },
-  { immediate: true },
-);
 </script>
 
 <template>
@@ -286,11 +185,7 @@ watch(
         <SystemMaintenanceSection
           v-else-if="currentSectionId === 'maintenance'"
           :breadcrumb-items="breadcrumbItems"
-          :teams="teams"
-          :is-backing-up="isBackingUpDatabase"
           @navigate-breadcrumb="handleBreadcrumbNavigate"
-          @backup-database="requestBackupDatabase"
-          @export-team-preset="requestExportTeamPreset"
         />
 
         <AdvancedSettingsSection
@@ -300,25 +195,6 @@ watch(
         />
       </main>
     </div>
-
-    <ConfirmDialog
-      :open="backupConfirmOpen"
-      :title="t('settings.maintenance.backupConfirmTitle')"
-      :message="t('settings.maintenance.backupConfirmMsg')"
-      :confirm-label="t('settings.maintenance.backupConfirmBtn')"
-      @close="closeBackupConfirm"
-      @confirm="handleBackupDatabase"
-    />
-
-    <TeamPresetExportDialog
-      :open="teamPresetExportDialogOpen"
-      :teams="teams"
-      :selected-team-id="selectedExportTeamId"
-      :is-exporting="isExportingTeamPreset"
-      @close="closeTeamPresetExportDialog"
-      @confirm="handleExportTeamPreset"
-      @update-selected-team-id="selectedExportTeamId = $event"
-    />
   </section>
 </template>
 
