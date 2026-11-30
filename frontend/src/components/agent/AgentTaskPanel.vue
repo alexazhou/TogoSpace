@@ -177,11 +177,15 @@ watch(
         return;
       }
       const nextTask = event.task;
-      if (nextTask.assignee_id !== agentId && nextTask.reviewer_id !== agentId) {
-        return;
-      }
+      // 不再按 assignee_id / reviewer_id 早退过滤：多段执行、多级审核链上，中间棒次
+      // 负责人既不是首棒也不是兼容快照里的验收人，早退会把它们的实时更新整条丢掉。
       const idx = tasks.value.findIndex((task) => task.id === nextTask.id);
       if (idx < 0) {
+        // 列表里没有这条任务：若接力棒刚传到该 Agent 手上（中间棒次 / 多级审核），
+        // 它本来就不在当前列表里，更新无处落位，重拉一次让新接棒任务即时出现。
+        if (nextTask.current_owner_id === agentId) {
+          loadTasks().catch(console.error);
+        }
         return;
       }
       const updated = [...tasks.value];

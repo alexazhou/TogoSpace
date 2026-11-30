@@ -211,21 +211,22 @@ class AgentTasksHandler(BaseHandler):
             error_code="agent_not_found",
         )
 
-        # v3：未完成视图按「当前持棒人」过滤（执行中 + 审核中都能看到）；
-        # 包含已关闭任务的视图按 scope="self"（执行人或验收人）过滤，避免任务完成后从原执行人列表消失。
-        # 两个过滤器互斥：各传一个，另一个保持默认值（`scope=None` / `mine=False`）。
-        # 不用 `**filter_kwargs` 合并成一个字典：两分支的值会被推成 `str | bool`，
-        # mypy 无法逐键精化，`**` 展开处必然报 arg-type。
+        # v3 单棒接力：未完成视图按 `view="holding"`（当前持棒待办）；含已关闭视图按
+        # `view="participated"`（创建人 / 各棒负责人 / 当前持棒人），修掉原 `scope="self"`
+        # 在「已完成」视图下看不到自己担任中间节点任务的缺陷。
+        # 两个参数都显式给：服务层 `view=None` 是团队级全量查询的专用契约（`TeamTasksHandler` 用），
+        # Agent 面板若省掉 view 会退化成全团队列表；`owner_id` 是**被查看的 Agent**，
+        # 与 `caller_id`（发起者）语义不同，不能合并。
         self.return_json(
             await taskService.list_tasks(
                 team_id=agent.team_id,
+                view="participated" if include_closed else "holding",
+                owner_id=agent.id,
                 caller_id=agent.id,
                 open_only=not include_closed,
                 limit=limit,
                 # Agent 任务卡看「最近改过的在最上面」，与团队级列表的优先级优先区分开。
                 order=gtAgentTaskManager.ORDER_UPDATED_DESC,
-                scope="self" if include_closed else None,
-                mine=not include_closed,
             )
         )
 
