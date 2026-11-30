@@ -3,21 +3,40 @@
 `tests/real/` 的 LLM mock 由 Go `llm_mock_server` 驱动，二进制**不在本地/容器内编译**，
 而是从 `alexazhou/llm_mock_server` 的 GitHub Actions 产物下载。
 
-## 来源（本次交付 pin 的产物）
+## 来源（CI 用法 = 钉住某个 run）
+
+> 本文所有 `<RUN_ID>` / `<SHA256>` 都是**占位符**，不是可直接照抄的常量。
+> 下面用 run `46288104703` 举例，但**run id 与 sha256 必须成对**：换了 run 就要同时换这两个
+> （sha256 是该 run 那个 artifact 的 sha，见「下载与安装」里 `sha256sum` 的输出或 CI
+> `Fetch mock-server artifact` 步骤的日志）。
 
 - 仓库：`alexazhou/llm_mock_server`
-- 工作流：`Go CI`（`.github/workflows/go-ci.yml`），`build` job 的 `linux/amd64` 矩阵项
-- run id：**`46288104703`**（master `feed416`，`ci: Release 仅在 tag 严格匹配 v<整数>.<整数>.<整数> 时创建`）
-- 产物名：**`mock-server-linux-amd64`**（静态链接 ELF x86-64，`CGO_ENABLED=0`）
-- sha256：`7934864d1c4bf7139b3a55ca64943637ba16e7a445837b3ac94b7d4d91691831`
+- 工作流：`Go CI`（`.github/workflows/go-ci.yml`），`build` job 的对应矩阵项
+- 产物名：`mock-server-linux-amd64`（CI runner 是 amd64；静态链接 ELF x86-64，`CGO_ENABLED=0`）
+- 示例（某次 run）：run id `46288104703`，其 `linux-amd64` 产物 sha256 `7934864d1c4bf7139b3a55ca64943637ba16e7a445837b3ac94b7d4d91691831`
 
-> 注意：矩阵只出 `linux/amd64`、`darwin/arm64`、`windows/amd64`，**没有 `linux/arm64`**。
-> 在 Apple Silicon 上跑容器要用 `--platform linux/amd64`（模拟执行），否则下到的产物跑不了。
+> **sha256 不能当跨 run 常量**：Go 构建不是逐字节可复现，同一份代码两次 run 的
+> `linux-amd64` 会得到不同大小/sha（实测 `7934864d…`/10,102,606B 与 `917abc50…`/10,102,630B）。
+> 所以 sha 只对「某个 run 的某个 artifact」成立，校验也要绑 run id。
+
+### 平台选择
+
+矩阵现在出四个产物：`linux/amd64`、`linux/arm64`、`darwin/arm64`、`windows/amd64`。
+（`linux/arm64` 自 mock 仓 `7cb89b5` 起加入，`v0.1.0` 的 release 资产里也有。）
+
+| 场景 | 取哪个产物 |
+|---|---|
+| GitHub Actions（CI，ubuntu runner） | `mock-server-linux-amd64` |
+| Apple Silicon 上跑 **linux/arm64** 容器 | `mock-server-linux-arm64`（**原生，别再用 `--platform linux/amd64` 走模拟**） |
+| macOS 本机直接跑 | `mock-server-darwin-arm64` |
+
+> 注意：本文示例钉的 run `46288104703` **早于** `linux/arm64` 矩阵项，该 run 没有 arm64 产物。
+> 要在 arm64 容器里原生跑，得选一个含该产物的更新 run（或 release 资产），并同步更新 run id 与 sha256。
 
 ## 下载与安装
 
 ```bash
-gh run download 46288104703 -R alexazhou/llm_mock_server \
+gh run download <RUN_ID> -R alexazhou/llm_mock_server \
   -n mock-server-linux-amd64 -D /tmp/mock-artifact
 install -m 0755 /tmp/mock-artifact/mock-server-linux-amd64 /usr/local/bin/mock-server
 sha256sum /tmp/mock-artifact/mock-server-linux-amd64 /usr/local/bin/mock-server   # 两行必须一致
@@ -28,12 +47,12 @@ sha256sum /tmp/mock-artifact/mock-server-linux-amd64 /usr/local/bin/mock-server 
 | 变量 | 必填 | 含义 |
 |---|---|---|
 | `TEAMAGENT_LLM_MOCK_BIN` | 是 | 产物二进制的路径（找不到 `mock-server` 时驱动会给下载指引） |
-| `TEAMAGENT_LLM_MOCK_SHA256` | 否 | pin 期望 sha256；设了就必须与产物一致，否则直接报错 |
+| `TEAMAGENT_LLM_MOCK_SHA256` | 否 | pin 期望 sha256；设了就必须与产物一致，否则直接报错。**该值属于某一次 run，换 run 必须换 sha**（不要从本文抄字面量） |
 | `TEAMAGENT_LLM_MOCK_RUN_ID` | 否 | 报错提示里用的 run id；不设则用代码里 pin 的 `46288104703` |
 
 ```bash
 TEAMAGENT_LLM_MOCK_BIN=/usr/local/bin/mock-server \
-TEAMAGENT_LLM_MOCK_SHA256=7934864d1c4bf7139b3a55ca64943637ba16e7a445837b3ac94b7d4d91691831 \
+TEAMAGENT_LLM_MOCK_SHA256=<上面 sha256sum 打印的实际值> \
 PYTHONPATH=src python -m pytest tests/real -q -s -p no:cacheprovider
 ```
 
@@ -55,5 +74,9 @@ gh run view <run_id> -R alexazhou/llm_mock_server    # 确认结论 success 且�
 gh run download <run_id> -R alexazhou/llm_mock_server -n mock-server-linux-amd64 -D /tmp/mock-artifact
 ```
 
-拿到新产物后把 `tests/go_mock.py` 里的 `_PINNED_RUN_ID` 和本文件的 run id / sha256 一起更新
-（或用 `TEAMAGENT_LLM_MOCK_RUN_ID` / `TEAMAGENT_LLM_MOCK_SHA256` 临时覆盖）。
+拿到新产物后把 `tests/go_mock.py` 里的 `_PINNED_RUN_ID` 和本文件的 run id / sha256（**成对**）一起更新
+（或用 `TEAMAGENT_LLM_MOCK_RUN_ID` / `TEAMAGENT_LLM_MOCK_SHA256` 临时覆盖；**换 run 就要换 sha**）。
+
+> CI（`.github/workflows/test.yml`）不依赖本文的字面量：它用 `MOCK_SERVER_RUN_ID` 钉 run，
+> 过期时自动回退到该仓 master 最近的成功 run 并打 `::warning`，全不可用则失败并打印修法。
+> 改动那份 README 的字面量不会影响 CI 行为。
