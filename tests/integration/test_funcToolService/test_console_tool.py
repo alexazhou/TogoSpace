@@ -389,6 +389,33 @@ class TestConsoleTool(_ConsoleViaRegistry, ServiceTestCase):
         assert by_name["error_code"] == "invalid_target", by_name
         assert "agent ls" in by_name["message"], by_name["message"]
 
+    async def test_cc1_agent_get_model_fields_416(self, monkeypatch):
+        """#416：`agent get <id>` 与直调 `get_agent_info(agent_id=...)` 的模型字段逐字段一致。
+
+        这里不断言解析出的具体模型：`llmService` 的真实槽位取决于测试配置，
+        本层能钉住的是「两条入口同源」+「类型是 string|null」+「列表不越界」。
+        """
+        runtimes = await self._fake_runtime_agents()
+        monkeypatch.setattr(agentService, "get_team_agents", lambda team_id: runtimes)
+        ctx = self._ctx()
+
+        direct = _as_tool_result(
+            await get_agent_info(agent_id=self.agent_ids["bob"], _context=ctx)
+        )
+        via = await self._call(f"agent get {self.agent_ids['bob']}", _context=ctx)
+
+        assert via["success"] is True, via
+        for entry in (direct["agent"], via["agent"]):
+            assert "model" in entry and "effective_model" in entry
+            assert entry["model"] is None or isinstance(entry["model"], str)
+            assert entry["effective_model"] is None or isinstance(entry["effective_model"], str)
+        assert via["agent"] == direct["agent"]
+
+        listed = await self._call("agent ls", _context=ctx)
+        assert listed["success"] is True and listed["agents"]
+        for entry in listed["agents"]:
+            assert "model" not in entry and "effective_model" not in entry
+
     async def test_cc1_create_agent(self):
         """`create_agent`(新建) ↔ `agent create <json>`。"""
         via = await self._call(

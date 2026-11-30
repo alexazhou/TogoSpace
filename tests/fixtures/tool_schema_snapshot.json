@@ -532,7 +532,7 @@
     "required": []
   },
   "get_agent_info": {
-    "description": "查询成员，返回 ID、name、display_name、状态与所在部门；详情另含房间与可唤醒状态。",
+    "description": "查询成员，返回 ID、name、display_name、状态与所在部门；详情另含模型、房间与可唤醒状态。",
     "parameters": {
       "agent_id": {
         "description": "成员 ID；与 name 二选一，同时给出时以本参数为准。全部省略返回团队成员列表。",

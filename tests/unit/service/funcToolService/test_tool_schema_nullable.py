@@ -865,7 +865,14 @@ async def test_optional_enum_param_keeps_null_accepted() -> None:
 # 残留，引用时不要当作正文内容」一句（模型可见 144 → **172**；含 `Args` 的原文 218 → 250
 # 只报数、不作判据）。**工具数 49 / 参数数 163 / required 全部不变**，只动
 # `webfetch.description` 一处。
-BASELINE_TEXT_DIGEST = "bd2aab6763544de75fbc61e9ab6dcb7872df44651424f025c82f70d6c363f506"
+# #416 重算（`bd2aab67…` → `ee56d0ac…`）：`get_agent_info` 详情模式新增 `model` /
+# `effective_model`，工具首句 docstring 从「详情另含房间与可唤醒状态」改成「详情另含模型、
+# 房间与可唤醒状态」——模型看到的接口说明必须与返回体一致，否则模型不知道 `agent get`
+# 能查模型。**工具数 49 / 参数数 163 / required 全部不变**，只动 `get_agent_info.description`
+# 一处；复核方式：在 `3f3d9555` 与改后代码上各现算结构化快照并 diff，变化的工具只有
+# `['get_agent_info']` 且 `description 变=True / required 变=False / params 变=False`
+# （`tests/fixtures/tool_schema_snapshot.json` 的 diff 同样只有这一行）。
+BASELINE_TEXT_DIGEST = "ee56d0acc93f0baa02277a319c9770fb4afc0729d7c481e0129b33f53e983ffc"
 
 
 def _text_digest() -> tuple[str, int, int]:

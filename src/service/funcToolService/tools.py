@@ -934,6 +934,47 @@ async def start_chat(
     }
 
 
+def _resolve_agent_models(gt_agent: GtAgent) -> tuple[str | None, str | None]:
+    """返回成员的 `(model, effective_model)`；仅供详情展示，解析不出就降级为 None。
+
+    - `model`：成员自身配置的覆盖值。DB 用空串表示「跟随系统默认槽位」，这里归一成 None，
+      否则调用方无法区分「没配」与「配了个空值」。
+    - `effective_model`：`<model>@<provider>`，复用 llmService 的槽位与启用态解析。
+
+    两条刻意写死的边界：
+    1. **驱动判断过 `DriverType.value_of`**：`GtAgent.driver` 是 `EnumField`，从库里读出来是
+       枚举成员，但内存中刚构造的对象/测试替身可能只挂了裸字符串（`"claude_sdk"`）。
+       枚举成员与字符串直比恒为 False，会让 claude_sdk 成员被误报出本地默认模型
+       （**看起来合法的错值**）；归一后两种形态都能命中。
+    2. **只捕获 `(ValueError, RuntimeError)`**：前者是 `resolve_model` 的既有契约（槽位/
+       Provider/Model 缺失或禁用），后者是单测环境下 `AppConfig 未初始化`。`effective_model
+       = None` 本身是合法返回值，若连 `AttributeError` / `TypeError` 一起吞掉，程序缺陷
+       （字段类型错、None 参与运算）就会伪装成「没配 LLM」，排查彻底失去信号。
+    """
+    configured = (gt_agent.model or "").strip() or None
+    # `driver` 的声明类型是 DriverType，但运行时可能只挂了裸字符串（见上文边界 1），
+    # 用 Any 承接让归一化在两种形态下都成立（同时也是 mypy 唯一放行的写法：
+    # `value_of` 的入参类型是 int | str，直接传 DriverType 会被判 arg-type）。
+    driver_value: Any = gt_agent.driver
+    if DriverType.value_of(driver_value) == DriverType.CLAUDE_SDK:
+        # ClaudeSdkAgentDriver 直接委托外部 SDK 会话，不走本地 llmService；
+        # 返回本地默认模型会误导（真实推理不在这个模型上）。
+        return configured, None
+
+    from service import llmService
+
+    try:
+        provider_cfg, model_cfg = llmService.resolve_model(configured)
+    except (ValueError, RuntimeError) as exc:
+        logger.debug(
+            "effective_model 解析失败，降级为 None: agent=%s model=%r error=%s",
+            gt_agent.id, configured, exc,
+        )
+        return configured, None
+    # 注意顺序：resolve_model 返回 (provider, model)，拼的是 "<model>@<provider>"。
+    return configured, f"{model_cfg.name}@{provider_cfg.name}"
+
+
 @tool(
     visibility=ToolVisibility.BOTH,
     console=(
@@ -951,7 +992,7 @@ async def get_agent_info(
     name: Optional[str] = None,
     _context: ToolCallContext = None,
 ) -> dict:
-    """查询成员，返回 ID、name、display_name、状态与所在部门；详情另含房间与可唤醒状态。
+    """查询成员，返回 ID、name、display_name、状态与所在部门；详情另含模型、房间与可唤醒状态。
 
     Args:
         agent_id: 成员 ID；与 name 二选一，同时给出时以本参数为准。全部省略返回团队成员列表。
@@ -986,6 +1027,11 @@ async def get_agent_info(
         if first_task is not None:
             info["error_summary"] = _truncate_error_message(first_task.error_message)
         if detail:
+            # 列表模式刻意不解析模型：批量解析会给 `agent ls` 加 N 次槽位解析开销，
+            # 而模型信息只在单查排障时有用（设计文档 §1.2 目标 1）。
+            configured_model, effective_model = _resolve_agent_models(agent.gt_agent)
+            info["model"] = configured_model
+            info["effective_model"] = effective_model
             info["rooms"] = [
                 room.name
                 for room in roomService.get_all_rooms()
