@@ -8,6 +8,18 @@ import backend_main
 
 
 class TestDetectRunEnv:
+    @pytest.fixture(autouse=True)
+    def _not_desktop_mode(self, monkeypatch):
+        """把 `appPaths.IS_DESKTOP_MODE` 显式钉成 False，**不依赖宿主环境变量**。
+
+        该常量在 `appPaths.py` 里是 **import 时**由 `TOGOSPACE_DESKTOP == "1"` 求值一次的，
+        而 `_detect_run_env()` 又**最先**判它。因此只要跑测试的 shell 带了
+        `TOGOSPACE_DESKTOP=1`（例如从桌面 App 内启动的进程），下面 4 条会**稳定全红**
+        （返回 "desktop"），且与并行无关——那是环境依赖，不是 flaky。
+        显式钉住后，用例只测 `TOGOSPACE_RUN_ENV` / `sys.frozen` 这两条它真正关心的分支。
+        """
+        monkeypatch.setattr(backend_main.appPaths, "IS_DESKTOP_MODE", False)
+
     def test_source_by_default(self, monkeypatch):
         """没设任何环境变量时，运行环境默认按"源码方式"识别。"""
         monkeypatch.delenv("TOGOSPACE_RUN_ENV", raising=False)

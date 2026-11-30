@@ -16,8 +16,6 @@ DB 用**跑完整迁移到最新**的临时文件库（`tests/container_db_schem
 from __future__ import annotations
 
 import json
-import string
-import sys
 from pathlib import Path
 
 import pytest
@@ -34,45 +32,15 @@ from service.ormService import AioSqliteDatabase
 
 from container_db_schema import migrate_all
 
-# 假 docker：把每次调用的 argv 追加到 calls.jsonl，再从 behavior.json 里找该
-# 子命令的 (stdout, stderr, returncode)。没配的子命令默认成功、无输出。
-#
-# 用 `string.Template`（`$var`）而不是 `str.format`：脚本体里全是 Docker 的
-# `--format {{.Os}}`，`format` 会把 `{{` 当转义吃掉，写起来极易出错。
-_FAKE_DOCKER = """#!$python
-import json
-import sys
-from pathlib import Path
-
-calls_path = Path($calls)
-config_path = Path($config)
-
-argv = sys.argv[1:]
-with calls_path.open("a", encoding="utf-8") as handle:
-    handle.write(json.dumps(argv, ensure_ascii=False) + "\\n")
-
-behavior = json.loads(config_path.read_text(encoding="utf-8")) if config_path.exists() else {}
-sub = argv[0] if argv else ""
-
-# 键的匹配优先级：完整 argv 前缀精确 → 前缀通配（以 * 结尾）→ 子命令 → 默认
-# 通配是为了 `image inspect --format {{.Os}} <任意镜像>` 这类「末位参数会变」的场景
-entry = None
-joined = " ".join(argv)
-for candidate in (joined, " ".join(argv[:5]), " ".join(argv[:4]), sub):
-    if candidate in behavior:
-        entry = behavior[candidate]
-        break
-if entry is None:
-    for key, value in behavior.items():
-        if key.endswith("*") and joined.startswith(key[:-1]):
-            entry = value
-            break
-entry = entry or {}
-
-sys.stdout.write(entry.get("stdout", ""))
-sys.stderr.write(entry.get("stderr", ""))
-sys.exit(entry.get("returncode", 0))
-"""
+from .fake_docker import fake_docker_path
+# 假 docker 现在**入库复用**：脚本本体在 `mock_bin/fake-docker`（唯一一份，所有用例共用
+# 同一 inode），用例的行为与状态通过环境变量传入：
+#   TOGO_FAKE_DOCKER_CALLS    每次调用的 argv 追加写（jsonl）
+#   TOGO_FAKE_DOCKER_BEHAVIOR 子命令 → (stdout, stderr, returncode) 的配置（json）
+# 为什么不再现写脚本：macOS 对「新创建的可执行文件」的首次 exec 要付系统级验证代价
+# （#420 实测：空载 p50 165ms、`-n auto` 满载 p90 3.06s），而复用同一 inode 只要 ~4ms；
+# 现写脚本会撞 3s/2s 的判据预算，在并行下随机超时。
+# 注意「复用脚本 ≠ 复用状态」：calls/behavior 两个文件仍由各用例用 tmp_path 独享。
 
 
 class FakeDocker:
@@ -159,20 +127,12 @@ async def env(tmp_path, monkeypatch):
     (workspace / "team-a" / "agent" / "小美").mkdir(parents=True)
     (workspace / "team-a" / "shared").mkdir(parents=True)
 
-    # 3) 假 docker
+    # 3) 假 docker：用**入库**脚本（复用同一 inode），状态文件仍由本用例独享
     calls_path = tmp_path / "calls.jsonl"
     config_path = tmp_path / "behavior.json"
-    script = tmp_path / "docker"
-    template = string.Template(_FAKE_DOCKER)
-    script.write_text(
-        template.substitute(
-            python=sys.executable,
-            calls=repr(str(calls_path)),
-            config=repr(str(config_path)),
-        ),
-        encoding="utf-8",
-    )
-    script.chmod(0o755)
+    monkeypatch.setenv("TOGO_FAKE_DOCKER_CALLS", str(calls_path))
+    monkeypatch.setenv("TOGO_FAKE_DOCKER_BEHAVIOR", str(config_path))
+    script = Path(fake_docker_path())
     fake = FakeDocker(script=script, calls=calls_path, config=config_path)
     fake.set_image_os("linux")
     fake.set_image_arch("aarch64")

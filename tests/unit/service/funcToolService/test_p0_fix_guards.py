@@ -45,6 +45,12 @@ def test_container_globals_exist_before_any_load():
     为什么用子进程：本进程里 `load_func_tools()` 早被别的用例调过，两个全局必然已存在——
     在本进程断言等于什么都没测。缺陷形态是「**新进程**、**还没 startup** 就访问」，
     只有真开一个新解释器才复现得了（P0 期间就是这么红的：`get_func_tool` 抛 NameError）。
+
+    **入口约定**：子进程靠**继承的 `PYTHONPATH`** 找到 `service`（`python -c` 会把当前
+    cwd 放进 `sys.path`，但 cwd 会被 `backend_main.main()` 的 `os.chdir` 改掉，靠不住）。
+    因此本用例必须在 `PYTHONPATH=src` 下运行——`scripts/run_tests.sh` 与 CI
+    （`.github/workflows/test.yml`）都已统一导出；直接 `pytest tests/...` 单跑本文件会红，
+    那是入口差异，不是实现缺陷。
     """
     code = (
         "from service.funcToolService import core;"

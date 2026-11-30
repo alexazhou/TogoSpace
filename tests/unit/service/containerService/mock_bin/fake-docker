@@ -1,0 +1,93 @@
+#!/usr/bin/env python3
+"""入库的假 docker 可执行文件（**唯一一份，所有用例复用同一 inode**）。
+
+为什么入库：#420 实测在 macOS 上「每次新建脚本再 exec」要付系统级首次执行验证代价
+（空载 p50 165ms；`-n auto` 满载 p50 1.96s / p90 3.06s），而**复用同一个已存在的文件**
+只要 ~4ms。用例每次往 `tmp_path` 写新脚本 ⇒ 每个用例的 docker 调用都踩这条慢路径，
+撞 3s/2s 的判据预算 ⇒ 并行下随机超时。把脚本入库、exec 位固定，每次 exec 都命中
+同一个 inode，慢路径消失。
+
+**复用脚本 ≠ 复用状态**：每个用例的「调用记录」与「行为配置」通过环境变量传入，
+仍由各用例自己用 `tmp_path` 独享，并发下不会互相覆盖。
+
+环境变量
+--------
+状态类（每个用例独享，必须设置）：
+  TOGO_FAKE_DOCKER_CALLS     调用记录（jsonl，追加写）
+  TOGO_FAKE_DOCKER_BEHAVIOR  行为配置（json，可选；缺省＝一切成功、无输出）
+
+行为类（`test_docker_cli.py` 用它替代原先「每个用例写一份 sh 脚本」）：
+  TOGO_FAKE_DOCKER_STDOUT    直接写到 stdout 的文本
+  TOGO_FAKE_DOCKER_STDERR    直接写到 stderr 的文本
+  TOGO_FAKE_DOCKER_EXIT      退出码（默认 0）
+  TOGO_FAKE_DOCKER_SLEEP     先睡这么多秒（模拟 hang）
+  TOGO_FAKE_DOCKER_PIDFILE   把自己的 pid 写进该文件（配合 SLEEP 验证「超时会 kill」）
+  TOGO_FAKE_DOCKER_ECHO_ARGV 非空时逐行回显全部 argv（用于断言传参）
+
+行为配置（behavior json）的匹配优先级与改造前一致：
+  完整 argv 前缀精确 → 前 5 项 → 前 4 项 → 子命令 → 以 `*` 结尾的前缀通配 → 默认
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+
+def _write_calls(argv: list[str]) -> None:
+    calls = os.environ.get("TOGO_FAKE_DOCKER_CALLS")
+    if not calls:
+        return
+    with Path(calls).open("a", encoding="utf-8") as handle:
+        handle.write(json.dumps(argv, ensure_ascii=False) + "\n")
+
+
+def _resolve_behavior(argv: list[str]) -> dict:
+    path = os.environ.get("TOGO_FAKE_DOCKER_BEHAVIOR")
+    if not path or not Path(path).exists():
+        return {}
+    try:
+        behavior = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+
+    joined = " ".join(argv)
+    sub = argv[0] if argv else ""
+    for candidate in (joined, " ".join(argv[:5]), " ".join(argv[:4]), sub):
+        if candidate in behavior:
+            return behavior[candidate]
+    for key, value in behavior.items():
+        if key.endswith("*") and joined.startswith(key[:-1]):
+            return value
+    return {}
+
+
+def main() -> int:
+    argv = sys.argv[1:]
+    _write_calls(argv)
+
+    pidfile = os.environ.get("TOGO_FAKE_DOCKER_PIDFILE")
+    if pidfile:
+        Path(pidfile).write_text(str(os.getpid()), encoding="utf-8")
+
+    sleep_for = os.environ.get("TOGO_FAKE_DOCKER_SLEEP")
+    if sleep_for:
+        time.sleep(float(sleep_for))
+
+    if os.environ.get("TOGO_FAKE_DOCKER_ECHO_ARGV"):
+        for arg in argv:
+            print(arg)
+
+    behavior = _resolve_behavior(argv)
+    sys.stdout.write(behavior.get("stdout", "") + os.environ.get("TOGO_FAKE_DOCKER_STDOUT", ""))
+    sys.stderr.write(behavior.get("stderr", "") + os.environ.get("TOGO_FAKE_DOCKER_STDERR", ""))
+
+    exit_code = int(os.environ.get("TOGO_FAKE_DOCKER_EXIT", behavior.get("returncode", 0)))
+    return exit_code
+
+
+if __name__ == "__main__":
+    sys.exit(main())
