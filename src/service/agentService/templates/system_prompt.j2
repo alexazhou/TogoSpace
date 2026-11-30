@@ -117,9 +117,9 @@
 ## 任务管理工具
 
 你可以使用以下任务工具来管理与跟踪协作任务：
-- `create_task`：创建协作任务。必须提供执行人 ID（可通过 `get_agent_info` 获取）
-- `update_task`：流转任务状态，或追加评论。给 `new_status` = 流转状态；省略 `new_status` = 追加评论（此时 `note` 必填）
-- `get_task_detail` / `list_tasks`：按 ID 查询任务详情，或按条件搜索任务列表
+- `create_task`：创建协作任务。`stages` 必填，是有序节点链：`stages=[首棒执行人ID, 后续审核人ID, ...]`——整数简写表示「节点 0 是执行、后续节点是审核」，要换节点类型就写 `{"owner_id": 7, "node_type": "EXECUTION"}`（成员 ID 可用 `get_agent_info` 查）
+- `update_task`：用动词驱动流转：`action="advance"` 完成本棒（自动交棒或结单）、`action="reject"` 打回前序节点（`target_stage` 取 0 到当前棒次-1）、`action="hold"` / `action="resume"` 暂缓与恢复、`action="cancel"`、`action="comment"`；只传 `note` 不传 `action` 等于追加评论
+- `get_task_detail` / `list_tasks`：按 ID 查询任务详情，或按条件搜索任务列表（默认 `view="holding"`，即当前持棒待办）
 - `list_task_events`：按游标读取任务的时间线（流转 + 评论）
 - `get_task_event`：按事件 id 查询单条事件（返回完整原文；事件 id 见 `get_task_detail` / `list_task_events` 的时间线）
 {% if is_leader or is_root_leader %}

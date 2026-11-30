@@ -37,9 +37,15 @@ from service.agentService.toolRegistry import AgentToolRegistry, RegisteredTool,
 from service.roomService import ChatRoom, ToolCallContext
 from util import configUtil, llmApiUtil, sessionUtil
 from util.assertUtil import assertNotNull
-from dal.db import gtAgentHistoryManager, gtAgentManager, gtAgentTaskEventManager, gtAgentTaskManager
+from dal.db import gtAgentHistoryManager, gtAgentManager, gtAgentTaskEventManager, gtAgentTaskManager, gtAgentTaskStageManager
 
 logger = logging.getLogger(__name__)
+
+
+def _stage_node_type_value(node_type: object) -> str:
+    """把节点类型统一成 `"EXECUTION"` / `"REVIEW"` 字符串（枚举 / 裸值都吃）。"""
+    value = getattr(node_type, "value", node_type)
+    return str(value)
 
 # 流式 token 进度的写库节流：每 200ms 或每 10 个 chunk 更新一次活动记录。
 # 推理与上下文压缩共用同一套节流参数。
@@ -316,18 +322,71 @@ class AgentTurnRunner:
         )
 
     def _needs_task_attention(self, agent_task: GtAgentTask) -> bool:
-        """复核门：当前 agent 此刻是否仍需处理该任务。
+        """门禁：接力棒此刻是否停在本人手上、且任务未进入终态/未搁置。
 
-        - 执行人（assignee）且任务处于 `TODO` / `IN_PROGRESS` → 需要（执行通知）；
-        - 验收人（reviewer）且任务处于 `REVIEWING` → 需要（验收通知）；
-        - 其余情况（终态 / 暂缓 / 已改派 / 已是无关人员）→ 不需要，跳过本回合以免空转唤醒。
-
-        验收人判定复用 `taskService.is_task_reviewer`（全仓单一口径，不另写一套）。
+        唯一真值 = `current_owner_id == 本人` **且** 状态在 `TODO / IN_PROGRESS / REVIEWING`。
+        - `assignee_id`（首棒负责人）与 `reviewer_id`（兼容快照列）**都不再参与判断**：
+          多段执行/多级审核链上它们只代表首棒与某个审核节点，用它们放行会让
+          「棒已交出去的人」被唤醒并重复处理，也可能漏掉中间棒次。
+        - 其余状态（`DONE` / `CANCELLED` / `ON_HOLD` / `PENDING`）→ 不需要，跳过本回合，
+          避免空转唤醒。
         """
-        if agent_task.assignee_id == self.gt_agent.id and agent_task.status in (TaskStatus.TODO, TaskStatus.IN_PROGRESS):
-            return True
+        return (
+            agent_task.current_owner_id == self.gt_agent.id
+            and agent_task.status in (TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REVIEWING)
+        )
 
-        return taskService.is_task_reviewer(agent_task, self.gt_agent.id) and agent_task.status == TaskStatus.REVIEWING
+    async def _build_task_stage_context(self, agent_task: GtAgentTask) -> dict:
+        """读取节点链，组装通知里要用的棒次信息；**任何异常都降级为不渲染**，绝不阻断回合。
+
+        降级只会让通知少一行「当前节点 / 前序节点」，动作指引（advance / hold / cancel）
+        仍然完整——通知是唤醒的唯一凭据，为它读库失败而放弃整个回合是本末倒置。
+
+        Returns:
+            `current_stage` / `total_stages` / `stage_label` / `node_type` / `prev_stages`
+            （`prev_stages` 为 `[{"index", "owner_name", "node_label"}]`）。
+        """
+        cursor = max(0, int(agent_task.current_stage or 0))
+        context: dict = {
+            "current_stage": cursor,
+            # 0 = 未知：节点链没读到时不能替模型判断「这是不是最后一棒」，交给模板走中性文案。
+            "total_stages": 0,
+            "stage_label": "",
+            "node_type": None,
+            "prev_stages": [],
+        }
+        try:
+            stages = await gtAgentTaskStageManager.get_stages_by_task(agent_task.id)
+            if not stages:
+                return context
+            context["total_stages"] = len(stages)
+            if cursor >= len(stages):
+                # 脏数据（游标越界）：只报总数，不渲染具体节点，避免把别人的名字挂到本棒上。
+                return context
+            current = stages[cursor]
+            context["stage_label"] = current.name or ""
+            context["node_type"] = _stage_node_type_value(current.node_type)
+            prev = stages[:cursor]
+            if not prev:
+                return context
+            prev_owners = await gtAgentManager.get_agents_by_ids([stage.owner_id for stage in prev])
+            owner_names = {agent.id: agent.name for agent in prev_owners}
+            context["prev_stages"] = [
+                {
+                    "index": stage.stage_index,
+                    "owner_name": owner_names.get(stage.owner_id, f"agent#{stage.owner_id}"),
+                    "node_label": "审核" if _stage_node_type_value(stage.node_type) == "REVIEW" else "执行",
+                }
+                for stage in prev
+            ]
+            return context
+        except Exception:  # noqa: BLE001 —— 节点链只影响文案，任何异常都必须降级而非中断回合
+            logger.warning(
+                f"读取任务节点链失败，通知里将不渲染棒次信息: agent_task_id={agent_task.id}, "
+                f"agent_id={self.gt_agent.id}",
+                exc_info=True,
+            )
+            return context
 
     async def run_task_turn(self, job: GtScheduleJob) -> None:
         """执行一个完整 chat turn：同步消息 → 推理 → 工具调用循环。
@@ -345,12 +404,13 @@ class AgentTurnRunner:
             agent_task = await gtAgentTaskManager.get_task(agent_task_id)
             assertNotNull(agent_task, error_message=f"agent_task_id={agent_task_id} 不存在, agent_id={self.gt_agent.id}")
             if not self._needs_task_attention(agent_task):
-                # 复核门：调度记录不随任务状态失效，任务已终态 / 已流转 / 已改派时直接结束本回合，
-                # 不注入通知、不调用 LLM（调用方会把调度记录正常置为 COMPLETED）。
+                # 门禁：调度记录不随任务状态失效；棒已不在本人手上（已交棒 / 已改派 / 已终态 /
+                # 已搁置）时直接结束本回合，不注入通知、不调用 LLM
+                # （调用方会把调度记录正常置为 COMPLETED）。
                 logger.info(
                     f"协作任务无需处理，跳过本回合: {self.gt_agent.name}(agent_id={self.gt_agent.id}), "
                     f"agent_task_id={agent_task_id}, status={agent_task.status.value}, "
-                    f"assignee_id={agent_task.assignee_id}, reviewer_id={agent_task.reviewer_id}"
+                    f"current_owner_id={agent_task.current_owner_id}, current_stage={agent_task.current_stage}"
                 )
                 return
             logger.info(f"协作任务 turn 开始: {self.gt_agent.name}(agent_id={self.gt_agent.id}), agent_task_id={agent_task_id}, title={agent_task.title!r}")
@@ -372,14 +432,19 @@ class AgentTurnRunner:
 
                 if not self._history.has_active_turn():
                     if is_todo_task:
-                        task_prompt = promptBuilder.build_todo_task_turn_prompt(
+                        stage_context = await self._build_task_stage_context(agent_task)
+                        task_prompt = promptBuilder.build_task_turn_prompt(
                             task_id=agent_task.id,
                             title=agent_task.title,
                             description=agent_task.description,
                             status_value=agent_task.status.value,
-                            has_reviewer=agent_task.reviewer_id is not None,
-                            # 取消权限单一口径见 `taskService.can_cancel`（创建人或验收人）。
-                            can_cancel=taskService.can_cancel(agent_task, self.gt_agent.id),
+                            current_stage=stage_context["current_stage"],
+                            total_stages=stage_context["total_stages"],
+                            stage_label=stage_context["stage_label"],
+                            node_type=stage_context["node_type"],
+                            prev_stages=stage_context["prev_stages"],
+                            # 取消权限单一口径见 `taskService.can_cancel`（认领后归当前持棒人）。
+                            can_cancel=await taskService.can_cancel(agent_task, self.gt_agent.id),
                             latest_event=await self._build_latest_task_event_line(agent_task.id),
                         )
                         await self._history.append_history_message(GtAgentHistory.build(

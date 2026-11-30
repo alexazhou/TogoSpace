@@ -71,7 +71,7 @@ def render_prompt(__template_file: str, /, **context: Any) -> str:
     """渲染指定的 Jinja2 提示词模板。
 
     Args:
-        __template_file: 模板文件名（如 'todo_task_turn.j2' 或 'system_prompt.j2'）
+        __template_file: 模板文件名（如 'task_turn.j2' 或 'system_prompt.j2'）
         **context: 传递给模板渲染的变量（支持 template_name 等业务字段）
 
     Returns:

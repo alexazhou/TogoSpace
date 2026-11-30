@@ -653,17 +653,38 @@ async def test_run_task_turn_todo_task_raises_when_agent_task_not_found(turn_run
 # ─── F8：TODO_TASK「空转回合」复核门 ──────────────────────────
 
 
-def _make_agent_task(*, assignee_id: int = 1, reviewer_id: int | None = None, status: TaskStatus) -> GtAgentTask:
+def _make_agent_task(
+    *,
+    assignee_id: int = 1,
+    reviewer_id: int | None = None,
+    status: TaskStatus,
+    current_owner_id: int | None = None,
+    current_stage: int = 0,
+    creator_id: int = 9,
+) -> GtAgentTask:
+    """构造任务行。
+
+    v3 门禁只看 `current_owner_id`，故默认把它设成 `assignee_id`（首棒即执行人，最贴近
+    真实数据）；要构造「棒已交出去」的场景就显式传别的值。`assignee_id` / `reviewer_id`
+    这两个兼容快照列照旧填，用来证伪「门禁还会读它们」。
+    """
     return GtAgentTask(
         id=210,
         team_id=1,
         title="协作任务",
         description="任务描述",
-        creator_id=9,
+        creator_id=creator_id,
         assignee_id=assignee_id,
         reviewer_id=reviewer_id,
         status=status,
+        current_owner_id=assignee_id if current_owner_id is None else current_owner_id,
+        current_stage=current_stage,
     )
+
+
+def _stage(index: int, owner_id: int, name: str, node_type: str) -> SimpleNamespace:
+    """节点链元素（只用到通知需要的字段，故用 SimpleNamespace 而非真模型）。"""
+    return SimpleNamespace(stage_index=index, owner_id=owner_id, name=name, node_type=node_type)
 
 
 def _make_todo_schedule_job(agent_task_id: int = 210) -> MagicMock:
@@ -684,24 +705,49 @@ def _use_host_managed_driver(runner: AgentTurnRunner) -> MagicMock:
     return driver
 
 
-async def _run_todo_turn(runner: AgentTurnRunner, agent_task: GtAgentTask, *, events=None) -> AsyncMock:
+async def _run_todo_turn(
+    runner: AgentTurnRunner,
+    agent_task: GtAgentTask,
+    *,
+    events=None,
+    can_cancel: bool = False,
+    stages=None,
+    owners=None,
+) -> AsyncMock:
     """跑一次 TODO_TASK turn，返回 `list_events` 的 mock（便于断言 runner 传了什么参数）。
 
-    `events` 为 None 时按空列表返回（通知里「最近事件」段不出现），与原有行为一致。
+    - `events` 为 None 时按空列表返回（通知里「最近事件」段不出现）；
+    - `can_cancel` 注入 `taskService.can_cancel`（新契约为 **async**），默认 False；
+    - `stages` 为节点链返回值，也可传异常实例来演练「读节点链失败要降级」；
+    - `owners` 为节点负责人解析结果（`get_agents_by_ids` 的返回值）。
     """
     list_events_mock = AsyncMock(return_value=[] if events is None else events)
+    if isinstance(stages, BaseException):
+        stages_mock = AsyncMock(side_effect=stages)
+    else:
+        stages_mock = AsyncMock(return_value=[] if stages is None else stages)
     with patch("dal.db.gtAgentTaskManager.get_task", new=AsyncMock(return_value=agent_task)), \
          patch("dal.db.gtAgentTaskEventManager.list_events", new=list_events_mock), \
+         patch("dal.db.gtAgentTaskStageManager.get_stages_by_task", new=stages_mock), \
+         patch("dal.db.gtAgentManager.get_agents_by_ids", new=AsyncMock(return_value=owners or [])), \
+         patch("service.taskService.can_cancel", new=AsyncMock(return_value=can_cancel)), \
          patch("service.agentService.agentTurnRunner.agentActivityService.add_activity", new=AsyncMock()):
         await runner.run_task_turn(_make_todo_schedule_job(agent_task.id))
     return list_events_mock
 
 
+async def _notice_content(turn_runner: AgentTurnRunner) -> str:
+    return turn_runner._history.append_history_message.await_args.args[0].message.content
+
+
+# ─── 门禁：唯一真值 = `current_owner_id` ─────────────────────────────
+
+
 @pytest.mark.asyncio
-async def test_run_task_turn_todo_task_skips_when_reviewer_task_already_done(turn_runner):
-    """F8 复核门：reviewer 被唤醒但任务已 DONE ⇒ 不注入通知、不跑 turn（无 LLM 调用）。"""
+async def test_run_task_turn_todo_task_skips_when_task_already_done(turn_runner):
+    """棒在本人手上但任务已 DONE ⇒ 不注入通知、不跑 turn（无 LLM 调用）。"""
     _use_host_managed_driver(turn_runner)
-    agent_task = _make_agent_task(assignee_id=9, reviewer_id=1, status=TaskStatus.DONE)
+    agent_task = _make_agent_task(assignee_id=1, reviewer_id=1, status=TaskStatus.DONE)
 
     await _run_todo_turn(turn_runner, agent_task)
 
@@ -710,21 +756,43 @@ async def test_run_task_turn_todo_task_skips_when_reviewer_task_already_done(tur
 
 
 @pytest.mark.asyncio
-async def test_run_task_turn_todo_task_skips_when_agent_is_not_related(turn_runner):
-    """复核门：既不是 assignee 也不是 reviewer（已改派）⇒ 跳过。"""
+async def test_gate_skips_when_baton_not_on_agent_even_if_legacy_columns_point_to_agent(turn_runner):
+    """门禁只认 `current_owner_id`：`assignee_id` / `reviewer_id` 都是本人也不放行。
+
+    这是 v3 的门禁核心——多段执行链上「首棒负责人」与「持棒人」早已不是同一个人，
+    旧口径会把已交棒的 agent 反复唤醒并重复处理。
+    """
     _use_host_managed_driver(turn_runner)
-    agent_task = _make_agent_task(assignee_id=9, reviewer_id=8, status=TaskStatus.IN_PROGRESS)
+    agent_task = _make_agent_task(
+        assignee_id=1, reviewer_id=1, status=TaskStatus.IN_PROGRESS, current_owner_id=2)
 
     await _run_todo_turn(turn_runner, agent_task)
 
     turn_runner._history.append_history_message.assert_not_awaited()
     turn_runner._run_turn_loop.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_gate_attends_when_baton_on_agent_but_legacy_columns_point_elsewhere(turn_runner):
+    """反向：`assignee_id` / `reviewer_id` 都不是本人，但棒在本人手上 ⇒ 必须处理。
+
+    没有这条，上面那条「一律跳过」的空实现也能过，门禁就成了假护栏。
+    """
+    _use_host_managed_driver(turn_runner)
+    agent_task = _make_agent_task(
+        assignee_id=9, reviewer_id=9, status=TaskStatus.IN_PROGRESS, current_owner_id=1)
+
+    await _run_todo_turn(turn_runner, agent_task)
+
+    content = await _notice_content(turn_runner)
+    assert "你当前被唤醒以处理以下任务" in content
+    turn_runner._run_turn_loop.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [TaskStatus.ON_HOLD, TaskStatus.CANCELLED, TaskStatus.PENDING])
-async def test_run_task_turn_todo_task_skips_for_assignee_inactive_statuses(turn_runner, status):
-    """复核门：assignee 但任务非 TODO/IN_PROGRESS（暂缓/取消/待依赖）⇒ 跳过。"""
+async def test_run_task_turn_todo_task_skips_for_inactive_statuses(turn_runner, status):
+    """持棒人但任务处于暂缓 / 取消 / 待依赖 ⇒ 跳过（不空转唤醒）。"""
     _use_host_managed_driver(turn_runner)
     agent_task = _make_agent_task(assignee_id=1, status=status)
 
@@ -735,77 +803,124 @@ async def test_run_task_turn_todo_task_skips_for_assignee_inactive_statuses(turn
 
 
 @pytest.mark.asyncio
-async def test_run_task_turn_todo_task_injects_exec_notice_for_assignee_in_progress(turn_runner):
-    """assignee + IN_PROGRESS ⇒ 注入执行通知并跑 turn。"""
+async def test_run_task_turn_todo_task_injects_notice_for_holder(turn_runner):
+    """持棒人 + IN_PROGRESS ⇒ 注入通知并跑 turn。"""
     _use_host_managed_driver(turn_runner)
     agent_task = _make_agent_task(assignee_id=1, status=TaskStatus.IN_PROGRESS)
 
     await _run_todo_turn(turn_runner, agent_task)
 
     turn_runner._history.append_history_message.assert_awaited_once()
-    content = turn_runner._history.append_history_message.await_args.args[0].message.content
-    assert "你当前被唤醒以处理以下任务" in content
+    assert "你当前被唤醒以处理以下任务" in await _notice_content(turn_runner)
     turn_runner._run_turn_loop.assert_awaited_once()
 
 
-@pytest.mark.asyncio
-async def test_exec_notice_for_task_from_others_has_no_cancel_command(turn_runner):
-    """**棒不在收件人手上**时 ⇒ 执行通知不得给出取消指令。
+# ─── 通知参数：can_cancel（async）+ 节点链注入 + 降级 ──────────────────
 
-    v3（step1 §3.2.4）把取消权收成两段：认领前归创建人、**认领后归当前持棒人**。
-    本用例构造 `REVIEWING` + 持棒人是验收人（agent_id=2），收件人 agent_id=1 只是
-    执行节点负责人 ⇒ 无权取消。照旧文案去调用只会拿到 `permission_denied`，
-    随后 `finish_action` 因任务仍非终态被拒，重试耗尽后 Agent 被打成 FAILED。
-    故 `can_cancel` 必须按 `taskService.can_cancel`（持棒人/创建人）判，不能恒给。
+
+@pytest.mark.asyncio
+async def test_exec_notice_without_cancel_permission_has_no_cancel_command(turn_runner):
+    """认领前（TODO）持棒但不是创建人 ⇒ 无权取消，通知不得给 cancel 指令。
+
+    v3 取消权：认领前归创建人、认领后归当前持棒人（`taskService.can_cancel`，async）。
+    给出必然被 `permission_denied` 拒绝的指令，会让 agent 重试到被打成 FAILED。
     """
     _use_host_managed_driver(turn_runner)
-    # 多级接力：棒已交到下一个执行节点（owner=2），原执行人（agent_id=1）被唤醒
-    # 但已不是持棒人 ⇒ 无权取消
-    agent_task = _make_agent_task(assignee_id=1, status=TaskStatus.IN_PROGRESS)
-    agent_task.current_owner_id = 2
-    agent_task.current_stage = 1
-    assert agent_task.creator_id != turn_runner.gt_agent.id, "本用例前提：任务非本 agent 创建"
+    agent_task = _make_agent_task(assignee_id=1, status=TaskStatus.TODO, creator_id=9)
 
-    await _run_todo_turn(turn_runner, agent_task)
+    await _run_todo_turn(turn_runner, agent_task, can_cancel=False)
 
-    turn_runner._history.append_history_message.assert_awaited_once()
-    content = turn_runner._history.append_history_message.await_args.args[0].message.content
-    assert "你当前被唤醒以处理以下任务" in content
+    content = await _notice_content(turn_runner)
     assert "你无权自行取消任务" in content
-    assert "请调用 `update_task` 将状态改为 CANCELLED" not in content
-    assert "CANCELLED" not in content
+    assert 'action="cancel"' not in content
     turn_runner._run_turn_loop.assert_awaited_once()
 
 
 @pytest.mark.asyncio
 async def test_exec_notice_for_self_created_task_has_cancel_command(turn_runner):
-    """本 agent 自建自派的任务（creator=1 == agent.id）⇒ 执行通知应给出取消指令。
+    """本 agent 自建的任务（creator=1）⇒ 执行通知应给出取消指令。
 
     反向检查：避免用「一律不给取消指令」的空实现糊过上面那条用例。
     """
     _use_host_managed_driver(turn_runner)
-    agent_task = _make_agent_task(assignee_id=1, status=TaskStatus.IN_PROGRESS)
-    agent_task.creator_id = turn_runner.gt_agent.id  # 自建自派
+    agent_task = _make_agent_task(assignee_id=1, status=TaskStatus.TODO, creator_id=1)
 
-    await _run_todo_turn(turn_runner, agent_task)
+    await _run_todo_turn(turn_runner, agent_task, can_cancel=True)
 
-    turn_runner._history.append_history_message.assert_awaited_once()
-    content = turn_runner._history.append_history_message.await_args.args[0].message.content
-    assert "你当前被唤醒以处理以下任务" in content
-    assert "请调用 `update_task` 将状态改为 CANCELLED" in content
+    content = await _notice_content(turn_runner)
+    assert 'action="cancel"' in content
     assert "你无权自行取消任务" not in content
     turn_runner._run_turn_loop.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_exec_notice_injects_latest_human_event_not_claim(turn_runner):
-    """执行通知取「最近事件」时必须传 `exclude_claim=True`，跳过认领噪声。
+async def test_notice_awaits_async_can_cancel_with_this_agent(turn_runner):
+    """`can_cancel` 必须 await（新契约是 async），且传的是**本人** id 与当前任务行。"""
+    _use_host_managed_driver(turn_runner)
+    agent_task = _make_agent_task(assignee_id=1, status=TaskStatus.IN_PROGRESS)
+    can_cancel_mock = AsyncMock(return_value=False)
 
-    认领事件由 consumer 在 turn 开始前写入（`taskService.claim_task`），必然是该任务
-    最新一条；不排除它，创建人刚写的说明就会被挤出通知（#64 / #83 / #86 都实际发生过）。
-    DAL 层已有用例守「`exclude_claim=True` 时过滤对不对」，但**没有任何一条守 runner
-    到底有没有传 True**——这里断言的是**调用参数**而不是返回内容，故与 mock 的返回值无关。
+    with patch("dal.db.gtAgentTaskManager.get_task", new=AsyncMock(return_value=agent_task)), \
+         patch("dal.db.gtAgentTaskEventManager.list_events", new=AsyncMock(return_value=[])), \
+         patch("dal.db.gtAgentTaskStageManager.get_stages_by_task", new=AsyncMock(return_value=[])), \
+         patch("service.taskService.can_cancel", new=can_cancel_mock), \
+         patch("service.agentService.agentTurnRunner.agentActivityService.add_activity", new=AsyncMock()):
+        await turn_runner.run_task_turn(_make_todo_schedule_job(agent_task.id))
+
+    can_cancel_mock.assert_awaited_once()
+    args = can_cancel_mock.await_args.args
+    assert args[0] is agent_task
+    assert args[1] == turn_runner.gt_agent.id
+    # 返回值必须被真正消费（False ⇒ 无权取消），否则「await 了但没用」也能过上面几行
+    assert "你无权自行取消任务" in await _notice_content(turn_runner)
+
+
+@pytest.mark.asyncio
+async def test_notice_injects_stage_progress_and_reject_guidance(turn_runner):
+    """第二棒（REVIEW）通知：棒次行 + 前序节点简表 + reject 的 target_stage 合法区间。"""
+    _use_host_managed_driver(turn_runner)
+    agent_task = _make_agent_task(
+        assignee_id=9, reviewer_id=1, status=TaskStatus.REVIEWING,
+        current_owner_id=1, current_stage=1)
+
+    await _run_todo_turn(
+        turn_runner, agent_task,
+        stages=[_stage(0, 9, "首棒", "EXECUTION"), _stage(1, 1, "复核", "REVIEW")],
+        owners=[SimpleNamespace(id=9, name="李哥")],
+    )
+
+    content = await _notice_content(turn_runner)
+    assert "- 当前节点: 第 2 / 2 棒 — 复核（审核）" in content
+    assert "前序节点: 0: 李哥（执行）" in content
+    assert "`target_stage` 取值 `0 .. 0`" in content
+    assert 'action="reject"' in content
+    assert "请直接开始审核" in content
+
+
+@pytest.mark.asyncio
+async def test_notice_survives_stage_chain_failure(turn_runner):
+    """读节点链失败必须降级：照发通知、照跑 turn，只少棒次行。
+
+    通知是唤醒的唯一凭据；为一行展示信息放弃整个回合是本末倒置。
     """
+    _use_host_managed_driver(turn_runner)
+    agent_task = _make_agent_task(assignee_id=1, status=TaskStatus.IN_PROGRESS, current_stage=1)
+
+    await _run_todo_turn(turn_runner, agent_task, stages=RuntimeError("db down"))
+
+    content = await _notice_content(turn_runner)
+    assert "你当前被唤醒以处理以下任务" in content
+    assert "当前节点" not in content
+    assert "前序节点" not in content
+    assert 'action="advance"' in content
+    # 节点链未知 ⇒ 不能替模型断言「这是最后一棒」
+    assert "完成本棒即完成整单" not in content
+    turn_runner._run_turn_loop.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_exec_notice_injects_latest_human_event_not_claim(turn_runner):
+    """执行通知取「最近事件」时必须传 `exclude_claim=True`，跳过认领噪声。"""
     _use_host_managed_driver(turn_runner)
     agent_task = _make_agent_task(assignee_id=1, status=TaskStatus.IN_PROGRESS)
     # actor=OPERATOR(-1) 走 `_resolve_event_actor_name` 的常量分支，不触库
@@ -819,37 +934,21 @@ async def test_exec_notice_injects_latest_human_event_not_claim(turn_runner):
 
     list_events = await _run_todo_turn(turn_runner, agent_task, events=[human_event])
 
-    # 核心检查：参数本身
     assert list_events.await_args.kwargs["exclude_claim"] is True
     assert list_events.await_args.kwargs["limit"] == 1
-    # 端到端可见性：最近事件确实渲染进了通知
-    content = turn_runner._history.append_history_message.await_args.args[0].message.content
+    content = await _notice_content(turn_runner)
     assert "最近事件" in content
     assert "创建人补充：先做 #98" in content
     assert "（Operator）" in content
 
 
 @pytest.mark.asyncio
-async def test_run_task_turn_todo_task_injects_review_notice_for_reviewer_reviewing(turn_runner):
-    """reviewer + REVIEWING ⇒ 注入验收通知并跑 turn。"""
-    _use_host_managed_driver(turn_runner)
-    agent_task = _make_agent_task(assignee_id=9, reviewer_id=1, status=TaskStatus.REVIEWING)
-
-    await _run_todo_turn(turn_runner, agent_task)
-
-    turn_runner._history.append_history_message.assert_awaited_once()
-    content = turn_runner._history.append_history_message.await_args.args[0].message.content
-    assert "你当前被唤醒以处理以下验收任务" in content
-    turn_runner._run_turn_loop.assert_awaited_once()
-
-
-@pytest.mark.asyncio
 async def test_run_task_turn_todo_task_skips_before_native_driver_run(turn_runner):
-    """非 host-managed driver 路径同样受复核门保护（不调用 driver.run_task_turn）。"""
+    """非 host-managed driver 路径同样受门禁保护（不调用 driver.run_task_turn）。"""
     turn_runner.driver = MagicMock()
     turn_runner.driver.host_managed_turn_loop = False
     turn_runner.driver.run_task_turn = AsyncMock()
-    agent_task = _make_agent_task(assignee_id=9, reviewer_id=1, status=TaskStatus.DONE)
+    agent_task = _make_agent_task(assignee_id=1, reviewer_id=1, status=TaskStatus.DONE)
 
     await _run_todo_turn(turn_runner, agent_task)
 

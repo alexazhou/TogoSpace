@@ -3,42 +3,44 @@ import pytest
 from service.agentService.promptRenderer import render_prompt
 
 
-def test_render_todo_task_turn_branches():
-    """测试 todo_task_turn.j2 的条件分支正确渲染。"""
-    # 1. 默认执行人视角（无验收人，无取消权限）
+def test_render_task_turn_single_stage():
+    """task_turn.j2 单棒形态：只有 advance，没有 reject 段。"""
     out = render_prompt(
-        "todo_task_turn.j2",
-        task_id=101,
-        title="测试任务",
-        description="任务描述",
-        status_value="TODO",
-        has_reviewer=False,
-        can_cancel=False,
-        latest_event_block=None,
+        "task_turn.j2",
+        task_id=101, title="测试任务", description="任务描述", status_value="TODO",
+        current_stage=0, total_stages=1, stage_label="李哥", node_type="EXECUTION",
+        node_label="执行", prev_stages=[], is_last_stage=True,
+        can_cancel=False, events=[], max_chars=500,
     )
     assert "- 任务 ID: 101" in out
-    assert "- 若完成，请调用 `update_task` 将状态改为 DONE，并在 `note` 中写明结果。" in out
-    assert "REVIEWING" not in out
+    assert "- 当前节点: 第 1 / 1 棒 — 李哥（执行）" in out
+    assert "完成本棒即完成整单" in out
+    assert 'action="advance"' in out
+    assert 'action="reject"' not in out
     assert "你无权自行取消任务" in out
-    assert "请调用 `update_task` 将状态改为 CANCELLED" not in out
 
-    # 3. 验收任务带多条事件列表循环
-    out3 = render_prompt(
-        "review_task_turn.j2",
-        task_id=202,
-        title="验收多事件",
-        description="描述",
-        status_value="REVIEWING",
-        events=[
-            "- 2026-11-04 10:00: 李哥提交验收",
-            "- 2026-11-04 10:05: 张三追加评论",
-        ],
+
+def test_render_task_turn_multi_stage_with_events():
+    """task_turn.j2 多棒形态：棒次行 + 前序节点 + reject 区间 + 多条事件循环。"""
+    out = render_prompt(
+        "task_turn.j2",
+        task_id=202, title="验收多事件", description="描述", status_value="REVIEWING",
+        current_stage=1, total_stages=2, stage_label="阿张", node_type="REVIEW",
+        node_label="审核", is_last_stage=True,
+        prev_stages=[{"index": 0, "owner_name": "李哥", "node_label": "执行"}],
+        can_cancel=True,
+        events=["- 2026-11-04 10:00: 李哥提交验收", "- 2026-11-04 10:05: 张三追加评论"],
         max_chars=500,
     )
-    assert "最近事件：" in out3
-    assert "- 2026-11-04 10:00: 李哥提交验收" in out3
-    assert "- 2026-11-04 10:05: 张三追加评论" in out3
-    assert "（事件内容超过 500 字会被截断" in out3
+    assert "请直接开始审核" in out
+    assert "- 当前节点: 第 2 / 2 棒 — 阿张（审核）" in out
+    assert "前序节点: 0: 李哥（执行）" in out
+    assert "`target_stage` 取值 `0 .. 0`" in out
+    assert "最近事件：" in out
+    assert "- 2026-11-04 10:00: 李哥提交验收" in out
+    assert "- 2026-11-04 10:05: 张三追加评论" in out
+    assert "（事件内容超过 500 字会被截断" in out
+    assert 'action="cancel"' in out
 
 
 def test_render_turn_begin_and_update():
@@ -84,21 +86,6 @@ def test_render_task_event_line():
         body="",
     )
     assert line2 == "- 创建为 TODO（系统）"
-
-
-def test_render_review_task_turn():
-    """测试 review_task_turn.j2 的渲染。"""
-    out = render_prompt(
-        "review_task_turn.j2",
-        task_id=201,
-        title="验收任务",
-        description="描述",
-        status_value="REVIEWING",
-        latest_event_block=None,
-    )
-    assert "你当前被唤醒以处理以下验收任务" in out
-    assert "若验收通过" in out
-    assert "若验收不通过" in out
 
 
 def test_render_system_prompt_branches():

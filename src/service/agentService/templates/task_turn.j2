@@ -1,0 +1,36 @@
+【任务通知】
+你当前被唤醒以处理以下任务：
+- 任务 ID: {{ task_id }}
+- 标题: {{ title }}
+- 描述: {{ description }}
+- 状态: {{ status_value }}
+{% if stage_label %}
+- 当前节点: 第 {{ current_stage + 1 }} / {{ total_stages }} 棒 — {{ stage_label }}（{{ node_label }}）
+{% endif %}
+{% if prev_stages %}
+- 前序节点: {% for stage in prev_stages %}{{ stage.index }}: {{ stage.owner_name }}（{{ stage.node_label }}）{% if not loop.last %} → {% endif %}{% endfor %}（打回 `target_stage` 可选范围: 0 .. {{ current_stage - 1 }}，默认 0）
+{% endif %}
+{% if events %}
+
+最近事件：
+{% for event in events %}
+{{ event }}
+{% endfor %}
+（事件内容超过 {{ max_chars | default(500) }} 字会被截断，需要完整原文可调 `get_task_event`）
+{% endif %}
+{% if node_type == "REVIEW" %}
+请直接开始审核。
+{% else %}
+请直接开始工作。
+{% endif %}
+- {% if is_last_stage is none %}完成本棒（`advance` 会自动交棒给下一节点，若是最后一棒则结单）{% elif is_last_stage %}完成本棒即完成整单{% else %}完成本棒后交棒给下一节点{% endif %}：请调用 `update_task(task_id={{ task_id }}, action="advance", note="结果说明")`。
+{% if current_stage > 0 %}
+- 审核不通过或需前序返工：请调用 `update_task(task_id={{ task_id }}, action="reject", target_stage=..., note="打回原因")`（`target_stage` 取值 `0 .. {{ current_stage - 1 }}`，默认 `0`）。
+{% endif %}
+- 若需暂缓（本轮无法完成）：请调用 `update_task(task_id={{ task_id }}, action="hold", note="阻塞原因")`。
+{% if can_cancel %}
+- 若需取消：请调用 `update_task(task_id={{ task_id }}, action="cancel", note="取消原因")`。
+{% else %}
+- 你无权自行取消任务：若确实无法继续，请先按上面 `action="hold"` 暂缓并在房间说明原因，请当前持棒人或创建人取消。
+{% endif %}
+- 无论成败，完成后必须调用 `finish_action`。

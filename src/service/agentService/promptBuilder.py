@@ -136,27 +136,39 @@ def build_task_event_line(
     )
 
 
-def build_todo_task_turn_prompt(
+def build_task_turn_prompt(
     task_id: int,
     title: str,
     description: str,
     status_value: str,
-    has_reviewer: bool = False,
+    *,
+    current_stage: int = 0,
+    total_stages: int = 0,
+    stage_label: str = "",
+    node_type: str | None = None,
+    prev_stages: list[dict] | None = None,
     can_cancel: bool = False,
     latest_event: str | list[str] | None = None,
 ) -> str:
-    """构建协作任务（TODO_TASK）turn 的用户提示文本。
+    """构建协作任务（TODO_TASK）turn 的用户提示文本（单棒接力口径，单一模板）。
 
-    status_value == "REVIEWING" 时为验收通知；否则为执行通知，并按是否设有验收人
-    给出互斥的完成方式（有验收人须先 REVIEWING，无验收人直接 DONE）。
+    执行棒与审核棒共用 `task_turn.j2`：正向完成一律 `action="advance"`，
+    「交棒 / 结单」只体现在文案上（`is_last_stage`）；是否出现打回指引只看
+    `current_stage > 0`（首棒无前序节点可打回）。不再有 `has_reviewer` 分支——
+    多段执行链的 `reviewer_id` 本来就是 `None`，按它分支会误导首棒直接结单。
 
     Args:
         task_id: 协作任务 ID。注入通知是为了让 Agent 直接调用 `update_task` /
             `get_task_detail`，不必先 `list_tasks` 反查自己的任务。
-        can_cancel: 收件人是否有权取消该任务。取消权限属于创建人与验收人
-            （`taskService.update_task`），而执行通知的收件人通常两者都不是，
-            故默认 False——不给必然被 `permission_denied` 拒绝的指令。
-        latest_event: 最近事件文本（单条或列表）。传 None 或空时通知里整段不出现「最近事件」。
+        current_stage: 当前棒次（0 起）。由调用方从 `agent_task.current_stage` 取。
+        total_stages: 节点链总长。**0 = 未知**（节点链没读到）：此时不判断「是否最后一棒」，
+            文案改成中性说法——`advance` 本身就知道该交棒还是结单，通知不该替它猜。
+        stage_label: 当前节点的展示名（节点 `name`，空则整行不渲染）。
+        node_type: `"EXECUTION"` / `"REVIEW"`，只用于「执行 / 审核」与收尾措辞。
+        prev_stages: 前序节点简表 `[{"index", "owner_name", "node_label"}]`，空则不渲染。
+        can_cancel: 收件人是否有权取消。判据在 `taskService.can_cancel`（认领后仅当前
+            持棒人、认领前仅创建人），调用方 await 后传入——不给必然被拒的指令。
+        latest_event: 最近事件文本（单条或列表）。传 None 或空时整段不出现「最近事件」。
     """
     if isinstance(latest_event, str):
         events = [latest_event.strip()] if latest_event.strip() else []
@@ -165,19 +177,28 @@ def build_todo_task_turn_prompt(
     else:
         events = []
 
-    context = dict(
+    stage_index = max(0, int(current_stage or 0))
+    stage_total = int(total_stages or 0)
+    # `total_stages == 0` 表示节点链未知：判断不了「是否最后一棒」，交给模板走中性文案。
+    is_last_stage = None if stage_total <= 0 else stage_index >= stage_total - 1
+
+    return render_prompt(
+        "task_turn.j2",
         task_id=task_id,
         title=title,
         description=description,
         status_value=status_value,
-        has_reviewer=has_reviewer,
+        current_stage=stage_index,
+        total_stages=stage_total,
+        stage_label=stage_label,
+        node_type=node_type,
+        node_label="审核" if node_type == "REVIEW" else "执行",
+        prev_stages=prev_stages or [],
+        is_last_stage=is_last_stage,
         can_cancel=can_cancel,
         events=events,
         max_chars=EVENT_CONTENT_MAX_CHARS,
     )
-    if status_value == "REVIEWING":
-        return render_prompt("review_task_turn.j2", **context)
-    return render_prompt("todo_task_turn.j2", **context)
 
 
 async def _build_dept_context(team_id: int, agent_name: str, agent_id: int | None = None) -> list[dict] | str:

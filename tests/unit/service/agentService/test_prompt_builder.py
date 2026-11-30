@@ -88,97 +88,113 @@ def test_build_turn_begin_prompt_yaml_format():
     assert "当前轮到你行动" in result
 
 
-def test_build_todo_task_turn_prompt_for_normal_task():
-    """无验收人：完成路径直接 DONE，不出现 REVIEWING。"""
-    result = promptBuilder.build_todo_task_turn_prompt(_TASK_ID, "写周报", "整理本周进展", "IN_PROGRESS")
+# ─── 任务通知（单棒接力：单一模板 + 动作动词，无 has_reviewer 分支）────────────
+
+
+def test_task_turn_prompt_single_stage_offers_advance_only():
+    """单人任务（1 棒）：完成即结单，只给 advance；没有前序节点就不给 reject 指引。"""
+    result = promptBuilder.build_task_turn_prompt(
+        _TASK_ID, "写周报", "整理本周进展", "TODO",
+        current_stage=0, total_stages=1, stage_label="李哥", node_type="EXECUTION",
+    )
+
     assert "你当前被唤醒以处理以下任务" in result
-    # 任务 ID 必须注入，Agent 才能直接 update_task / get_task_detail，不必先反查
     assert f"- 任务 ID: {_TASK_ID}" in result
+    assert "- 当前节点: 第 1 / 1 棒 — 李哥（执行）" in result
     assert "请直接开始工作" in result
-    assert "验收不通过" not in result
-    assert "ON_HOLD" in result
-    assert "改为 DONE，并在 `note` 中写明结果" in result
+    assert 'action="advance"' in result
+    assert "完成本棒即完成整单" in result
+    assert 'action="reject"' not in result
+    # 旧口径残留必须清零：new_status 流转 / has_reviewer 分支 / 状态字面量 / 旧 result 参数
+    assert "new_status" not in result
+    assert "has_reviewer" not in result
     assert "REVIEWING" not in result
-    # 旧签名 result 参数不得再出现在文案中
     assert "result" not in result
 
 
-def test_build_todo_task_turn_prompt_with_reviewer_requires_reviewing():
-    """有验收人：完成路径须先 REVIEWING，与无验收人文案互斥。"""
-    result = promptBuilder.build_todo_task_turn_prompt(_TASK_ID, "写周报", "整理本周进展", "IN_PROGRESS", has_reviewer=True)
-    assert "你当前被唤醒以处理以下任务" in result
-    assert "请直接开始工作" in result
-    assert "改为 REVIEWING 提交验收" in result
-    # 不得出现「执行人直接 DONE」的无验收人文案
-    assert "将状态改为 DONE，并在 `note` 中写明结果" not in result
-    assert "ON_HOLD" in result
-    assert "result" not in result
+def test_task_turn_prompt_multi_stage_offers_reject_with_target_range():
+    """第 2 棒起：给 reject 指引 + target_stage 合法区间 + 前序节点简表。"""
+    result = promptBuilder.build_task_turn_prompt(
+        _TASK_ID, "验收功能", "检查交付结果", "IN_PROGRESS",
+        current_stage=2, total_stages=4, stage_label="阿张", node_type="REVIEW",
+        prev_stages=[
+            {"index": 0, "owner_name": "李哥", "node_label": "执行"},
+            {"index": 1, "owner_name": "小明", "node_label": "审核"},
+        ],
+    )
+
+    assert "请直接开始审核" in result
+    assert "- 当前节点: 第 3 / 4 棒 — 阿张（审核）" in result
+    assert "前序节点: 0: 李哥（执行） → 1: 小明（审核）" in result
+    assert 'action="reject"' in result
+    assert "`target_stage` 取值 `0 .. 1`" in result
+    # 不是最后一棒 ⇒ 文案说交棒，但动作仍是同一个 advance（不再分 DONE / REVIEWING 两套）
+    assert "完成本棒后交棒给下一节点" in result
 
 
-# ─── 取消权限：只有创建人/验收人能取消（执行人通常两者都不是）─────────────
+def test_task_turn_prompt_hides_stage_lines_when_context_degraded():
+    """节点链读取失败时的降级形态：不出棒次行，但动作指引一条不少。
+
+    调用方（`agentTurnRunner._build_task_stage_context`）异常时传默认值，
+    通知**不得**因为读库失败而缺指令——否则模型只会 finish_action 空转。
+    """
+    result = promptBuilder.build_task_turn_prompt(_TASK_ID, "写周报", "整理进展", "IN_PROGRESS")
+
+    assert "当前节点" not in result
+    assert "前序节点" not in result
+    assert 'action="advance"' in result
+    assert 'action="hold"' in result
+    # 总数未知 ⇒ 不得断言「即完成整单」（多棒任务会被误导成结单），改中性说法
+    assert "完成本棒即完成整单" not in result
+    assert "若是最后一棒则结单" in result
+
+
+def test_task_turn_prompt_has_no_has_reviewer_parameter():
+    """`has_reviewer` 必须从入口签名消失，且旧入口函数不再存在。
+
+    多段执行链（如 `[EXEC(A), EXEC(B)]`）的 `reviewer_id` 恒为 `None`，按它分支
+    会误导首棒直接结单——这条护栏防回潮。
+    """
+    import inspect
+
+    params = inspect.signature(promptBuilder.build_task_turn_prompt).parameters
+    assert "has_reviewer" not in params
+    assert not hasattr(promptBuilder, "build_todo_task_turn_prompt")
+
+
+# ─── 取消权限：认领前归创建人、认领后归当前持棒人（`taskService.can_cancel`）──────
 
 
 def test_task_turn_prompt_without_cancel_permission_has_no_cancel_command():
-    """默认（无取消权限）不得给出「请调用 update_task 改为 CANCELLED」这种必然被拒的指令。
+    """无取消权限时不得给出必然被 `permission_denied` 拒绝的指令。"""
+    result = promptBuilder.build_task_turn_prompt(
+        _TASK_ID, "写周报", "整理进展", "TODO", can_cancel=False)
 
-    执行通知的收件人是执行人，而取消权限属于创建人与验收人
-    （`taskService.update_task` 的 `→CANCELLED` 分支）。照旧文案去调用会拿到
-    `permission_denied`，随后 `finish_action` 又被拒（任务仍非终态），
-    重试耗尽后 Agent 直接被打成 FAILED——所以这条指令必须按权限分支。
-    """
-    result = promptBuilder.build_todo_task_turn_prompt(_TASK_ID, "写周报", "整理进展", "IN_PROGRESS")
-
-    assert "CANCELLED" not in result
+    assert 'action="cancel"' not in result
     assert "你无权自行取消任务" in result
-    # 给出可执行的退路：说明原因只是外部动作，必须落到 ON_HOLD 才能通过 finish_action
-    # （任务仍为 TODO/IN_PROGRESS 时 finish_action 会被拒），否则模型会卡在重试里。
-    assert "将状态改为 ON_HOLD" in result
-    assert "请创建人或验收人取消" in result
+    # 可执行的退路：hold 一定能落库，否则模型会卡在重试里
+    assert 'action="hold"' in result
+    assert "请当前持棒人或创建人取消" in result
 
 
 def test_task_turn_prompt_with_cancel_permission_offers_cancel_command():
-    """自己创建的任务（creator == assignee）才给出取消指令。"""
-    result = promptBuilder.build_todo_task_turn_prompt(
+    """自己创建/自己持棒的任务才给出取消指令（反向检查，防空实现糊过上面那条）。"""
+    result = promptBuilder.build_task_turn_prompt(
         _TASK_ID, "写周报", "整理进展", "IN_PROGRESS", can_cancel=True)
 
-    assert "请调用 `update_task` 将状态改为 CANCELLED" in result
+    assert 'action="cancel"' in result
     assert "你无权自行取消任务" not in result
 
 
 def test_task_turn_prompt_cancel_instruction_is_mutually_exclusive():
     """两种文案互斥：任何组合下都不会同时出现「可取消」与「无权取消」。"""
-    for has_reviewer in (False, True):
-        for can_cancel in (False, True):
-            result = promptBuilder.build_todo_task_turn_prompt(
-                _TASK_ID, "写周报", "整理进展", "IN_PROGRESS",
-                has_reviewer=has_reviewer, can_cancel=can_cancel)
-            has_command = "请调用 `update_task` 将状态改为 CANCELLED" in result
-            has_denial = "你无权自行取消任务" in result
-            assert has_command is can_cancel
-            assert has_denial is (not can_cancel)
-
-
-def test_build_todo_task_turn_prompt_for_review_task():
-    result = promptBuilder.build_todo_task_turn_prompt(_TASK_ID, "验收功能", "检查交付结果", "REVIEWING")
-    assert "你当前被唤醒以处理以下验收任务" in result
-    assert f"- 任务 ID: {_TASK_ID}" in result
-    assert "请直接开始验收" in result
-    assert "验收不通过" in result
-    assert "IN_PROGRESS" in result
-    assert "其他少见情况" in result
-    assert "改为 DONE，并在 `note` 中写明结果" in result
-    assert "并在 `note` 中写明打回原因" in result
-    assert "result" not in result
-    # REVIEWING 的出边只有 DONE / IN_PROGRESS / CANCELLED，不能转 ON_HOLD
-    # （`taskService._VALID_TRANSITIONS`），给出这条指令只会换来 invalid_transition
-    assert "ON_HOLD" not in result
-    assert "CANCELLED" in result
-    # 验收人必然有权取消，故不受 can_cancel 影响
-    assert "你无权自行取消任务" not in result
-    # 验收通知不受 has_reviewer 影响（验收人必然存在）
-    assert result == promptBuilder.build_todo_task_turn_prompt(_TASK_ID, "验收功能", "检查交付结果", "REVIEWING", has_reviewer=True)
-    # 未注入事件时不应出现「最近事件」段
-    assert "最近事件" not in result
+    for can_cancel in (False, True):
+        result = promptBuilder.build_task_turn_prompt(
+            _TASK_ID, "写周报", "整理进展", "IN_PROGRESS", can_cancel=can_cancel)
+        has_command = 'action="cancel"' in result
+        has_denial = "你无权自行取消任务" in result
+        assert has_command is can_cancel
+        assert has_denial is (not can_cancel)
 
 
 # ─── 任务通知注入「最近事件」 ─────────────────────────────────
@@ -187,29 +203,30 @@ def test_build_todo_task_turn_prompt_for_review_task():
 _EVENT_LINE = "- 2026-10-26 02:41:35 REVIEWING→IN_PROGRESS（李哥）：加密逻辑未覆盖空口令用例"
 
 
-def test_task_turn_prompt_without_latest_event_has_no_event_section():
-    """三种通知在未传 latest_event 时都不出现「最近事件」段（向后兼容）。"""
-    without_reviewer = promptBuilder.build_todo_task_turn_prompt(_TASK_ID, "写周报", "整理进展", "IN_PROGRESS")
-    with_reviewer = promptBuilder.build_todo_task_turn_prompt(_TASK_ID, "写周报", "整理进展", "IN_PROGRESS", has_reviewer=True)
-    review = promptBuilder.build_todo_task_turn_prompt(_TASK_ID, "验收功能", "检查交付结果", "REVIEWING")
+def _turn_variants() -> list[dict]:
+    """单棒与多棒两种通知形态（模板合一后文案同源，事件段必须两种都在）。"""
+    return [
+        {"current_stage": 0, "total_stages": 1, "stage_label": "李哥", "node_type": "EXECUTION"},
+        {"current_stage": 1, "total_stages": 2, "stage_label": "阿张", "node_type": "REVIEW",
+         "prev_stages": [{"index": 0, "owner_name": "李哥", "node_label": "执行"}]},
+    ]
 
-    for result in (without_reviewer, with_reviewer, review):
+
+def test_task_turn_prompt_without_latest_event_has_no_event_section():
+    """不传 latest_event 时两种形态都不出现「最近事件」段。"""
+    for kwargs in _turn_variants():
+        result = promptBuilder.build_task_turn_prompt(_TASK_ID, "写周报", "整理进展", "IN_PROGRESS", **kwargs)
         assert "最近事件" not in result
 
 
 def test_task_turn_prompt_with_latest_event_in_all_variants():
-    """三种通知都带上「最近事件」段与事件原文。"""
-    without_reviewer = promptBuilder.build_todo_task_turn_prompt(
-        _TASK_ID, "写周报", "整理进展", "IN_PROGRESS", latest_event=_EVENT_LINE)
-    with_reviewer = promptBuilder.build_todo_task_turn_prompt(
-        _TASK_ID, "写周报", "整理进展", "IN_PROGRESS", has_reviewer=True, latest_event=_EVENT_LINE)
-    review = promptBuilder.build_todo_task_turn_prompt(
-        _TASK_ID, "验收功能", "检查交付结果", "REVIEWING", latest_event=_EVENT_LINE)
+    """两种形态都带上「最近事件」段、事件原文与截断口径提示。"""
+    for kwargs in _turn_variants():
+        result = promptBuilder.build_task_turn_prompt(
+            _TASK_ID, "写周报", "整理进展", "IN_PROGRESS", latest_event=_EVENT_LINE, **kwargs)
 
-    for result in (without_reviewer, with_reviewer, review):
         assert "最近事件：" in result
         assert _EVENT_LINE in result
-        # 截断口径提示（含共享上限值 + 指向 get_task_event）
         assert f"事件内容超过 {EVENT_CONTENT_MAX_CHARS} 字会被截断" in result
         assert "`get_task_event`" in result
         # 段落位置：在状态行之后、行动指引之前
@@ -220,10 +237,12 @@ def test_task_turn_prompt_with_latest_event_in_all_variants():
 def test_task_turn_prompt_blank_latest_event_hides_section():
     """latest_event 为空串 / 空白串时整段不出现（不留空标题）。"""
     for blank in ("", "   ", "\n"):
-        result = promptBuilder.build_todo_task_turn_prompt(_TASK_ID, "写周报", "整理进展", "IN_PROGRESS", latest_event=blank)
+        result = promptBuilder.build_task_turn_prompt(
+            _TASK_ID, "写周报", "整理进展", "IN_PROGRESS", latest_event=blank)
         assert "最近事件" not in result
         assert "get_task_event" not in result
-        assert result == promptBuilder.build_todo_task_turn_prompt(_TASK_ID, "写周报", "整理进展", "IN_PROGRESS")
+        assert result == promptBuilder.build_task_turn_prompt(
+            _TASK_ID, "写周报", "整理进展", "IN_PROGRESS")
 
 
 def test_build_task_event_line_transition_format():
@@ -380,6 +399,8 @@ def test_task_collaboration_guide_referenced_tools_all_exist():
     #   star_limit_exceeded / summary_star_limit_exceeded —— 配额错误码
     param_names = {"new_status", "note", "status", "assignee", "reviewer", "title_keyword",
                    "insert_immediately",
+                   # v3 动作模型与节点链的字段名（不是工具）
+                   "action", "stages", "target_stage",
                    # 长期记忆章节
                    "content", "summary", "title", "star_level", "status", "none",
                    "star_limit_exceeded", "summary_star_limit_exceeded"}
@@ -394,6 +415,23 @@ def test_task_collaboration_guide_referenced_tools_all_exist():
     assert referenced <= registry, f"提示词引用了不存在的工具: {sorted(referenced - registry)}"
     # 护栏有效性自检：带数字的工具名必须能被正则抓到
     assert "list_tasks" in referenced
+
+
+def test_task_collaboration_guide_uses_action_verb_model():
+    """任务工具章节必须写 v3 的三件事：`stages` 简写、`action` 动词模型、`list_tasks` 默认视角。
+
+    这三条是模型唯一的行为依据（工具 schema 只说明参数类型，不说明「什么时候用哪个动词」），
+    缺一条模型就会回去传 `new_status` 或按「有验收人」猜流转。
+    """
+    from service.agentService.promptRenderer import render_prompt
+
+    out = render_prompt("system_prompt.j2")
+    assert "stages=[首棒执行人ID" in out
+    for verb in ("advance", "reject", "hold", "resume", "cancel", "comment"):
+        assert f'action="{verb}"' in out, f"提示词未给出 action=\"{verb}\" 的指引"
+    assert 'view="holding"' in out
+    # 旧的 new_status 流转口径不得复活
+    assert "new_status" not in out
 
 
 @pytest.mark.asyncio
