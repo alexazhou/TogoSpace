@@ -10,7 +10,6 @@ import logging
 from typing import NamedTuple, Optional, Sequence, Union
 
 from constants import (
-    ALLOWED_CLEAR_FIELDS,
     EVENT_CONTENT_MAX_CHARS,
     EVENT_TRUNCATED_SUFFIX,
     MAX_TASK_STAGES,
@@ -38,42 +37,73 @@ logger = logging.getLogger(__name__)
 
 
 # ---------------------------------------------------------------------------
-# 合法状态流转表
+# 「是否已认领」——全仓唯一判定（零 Migrate 口径）
 # ---------------------------------------------------------------------------
 
-_VALID_TRANSITIONS: dict[TaskStatus, set[TaskStatus]] = {
-    TaskStatus.TODO:        {TaskStatus.IN_PROGRESS, TaskStatus.PENDING, TaskStatus.ON_HOLD, TaskStatus.DONE, TaskStatus.CANCELLED},
-    TaskStatus.PENDING:     {TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.ON_HOLD, TaskStatus.CANCELLED},
-    TaskStatus.IN_PROGRESS: {TaskStatus.REVIEWING, TaskStatus.DONE, TaskStatus.ON_HOLD, TaskStatus.CANCELLED},
-    TaskStatus.REVIEWING:   {TaskStatus.DONE, TaskStatus.IN_PROGRESS, TaskStatus.CANCELLED},
-    TaskStatus.ON_HOLD:     {TaskStatus.IN_PROGRESS, TaskStatus.CANCELLED},
-    TaskStatus.DONE:        set(),
-    TaskStatus.CANCELLED:   set(),
-}
+async def _is_claimed(task: GtAgentTask, stages: list) -> bool:
+    """任务是否已被首棒认领（= 曾经真正开工过）。**全仓唯一判定入口**。
 
+    5 处消费点（`can_cancel`、`_apply_stage_update`、`hold` / `resume` / `cancel` 权限裁定、
+    `agentTurnRunner` 注入模板的 `can_cancel`）必须同源调用本函数；任何一处再写
+    `task.status not in (PENDING, TODO)` 都会与这里漂移（那正是 Bug ④ 的成因）。
 
-def is_task_reviewer(task: GtAgentTask, caller_id: int) -> bool:
-    """单一口径判定：caller 是否为该任务的验收人。
+    零 Migrate 口径（设计 §2.2）：`0022` 回填把所有存量行的 `stages[0]` 写成 `ACTIVE`，
+    包括历史 `PENDING / TODO / 创建即 ON_HOLD`。因此**不能**用 `stages[0].stage_status`
+    单独判断，只有最短的那条歧义路径才去查事件表。
 
-    定义 = `reviewer_id` 非空 且 `caller == reviewer_id`。
-    **不再有「creator 隐式接管验收人」的兜底**。
-    """
-    return task.reviewer_id is not None and caller_id == task.reviewer_id
+    1. `PENDING` / `TODO` → `False`：顶层状态直接屏蔽历史 `ACTIVE` 值；
+    2. `IN_PROGRESS` / `REVIEWING`，或有效游标 > 0 → `True`；
+    3. 唯一歧义态 `ON_HOLD` 且游标 == 0：
+       - `stages[0]` 为 `WAITING` → `False`（新建任务认领前搁置，O(1) 命中）；
+       - `stages[0]` 为 `ACTIVE`（认领后搁置 / `0022` 存量创建即搁置）→ 查一次事件表
+         `to_status IN ('IN_PROGRESS', 'REVIEWING')`：存在 → `True`（历史上只有认领/流转
+         才会写这两种 `to_status`）；不存在 → `False`（创建即搁置且从未开工）；
+       - 其余脏值（如 `APPROVED`）或查库异常 → **fail-closed `True`**（宁可限制创建人
+         取消，也绝不放开误删在途任务的权限口子）。
 
-
-def can_cancel(task: GtAgentTask, caller_id: int) -> bool:
-    """单一口径判定：caller 是否有权取消该任务（`update_task` 的 `→CANCELLED` 分支）。
-
-    v3 口径（step1 §3.2.4，取代 v2 的「创建人或验收人」）：
-    - **认领之前**（`PENDING` / `TODO`）：仅创建人；
-    - **认领之后**（`IN_PROGRESS` / `REVIEWING` / `ON_HOLD`）：仅**当前持棒人**
-      （`current_owner_id`）；`current_owner_id` 为空时退化到 `assignee_id`
-      （迁移前的行 / 极端脏数据，宁可判给执行人也不判给「谁都能取消」）。
+    **核心耦合不变量**：「凡 `to_status IN ('IN_PROGRESS', 'REVIEWING')` 的事件，必然代表
+    任务已被认领开工」。因此创建人 `resume` 一张未认领的 `ON_HOLD` 任务时，派生出的
+    `to_status` 必须是 `TODO`（有未完成依赖则 `PENDING`），绝不能写 `IN_PROGRESS`；
+    `reject` 打回 `target_stage=0` 时 `stages[0].stage_status` 必须保持 `ACTIVE`
+    （已开过工，`claimed` 恒为 `True`）。
     """
     if task.status in (TaskStatus.PENDING, TaskStatus.TODO):
+        return False
+    if task.status in (TaskStatus.IN_PROGRESS, TaskStatus.REVIEWING):
+        return True
+    if not stages:
+        return True
+    if _effective_cursor(task, stages) > 0:
+        return True
+    first_stage_status = _stage_field(stages[0], "stage_status")
+    if first_stage_status == StageStatus.WAITING:
+        return False
+    if first_stage_status != StageStatus.ACTIVE:
+        # 脏值（例如 APPROVED）无法证明「没认领过」，按 fail-closed 处理
+        return True
+    try:
+        return await gtAgentTaskEventManager.has_claimed_event(task.id)
+    except Exception:
+        logger.exception(
+            "判定任务是否已认领时查事件表失败，按 fail-closed 视为已认领：task_id=%s", task.id
+        )
+        return True
+
+
+async def can_cancel(task: GtAgentTask, caller_id: int) -> bool:
+    """caller 是否有权取消该任务（`action="cancel"`）—— 与执行侧同源 `_is_claimed`。
+
+    - **认领之前**（含「创建即搁置且从未开工」）：仅创建人；
+    - **认领之后**：仅当前持棒人（`current_owner_id`，缺失时退化到 `assignee_id`）。
+
+    本函数是 **async**：认领判定在歧义态需要查事件表（见 `_is_claimed`）。
+    """
+    if task.status in (TaskStatus.DONE, TaskStatus.CANCELLED):
+        return False
+    stages = await _load_stages(task)
+    if not await _is_claimed(task, stages):
         return caller_id == task.creator_id
-    holder = task.current_owner_id if task.current_owner_id is not None else task.assignee_id
-    return caller_id == holder
+    return caller_id == _holder_of(task, stages)
 
 
 # ---------------------------------------------------------------------------
@@ -151,8 +181,8 @@ def _effective_cursor(task: GtAgentTask, stages: list) -> int:
 
     为什么要纠偏：`current_stage` 是 v3 新增列，迁移会把存量 `REVIEWING` 行回填成
     1，但「直接用 SQL 插入的测试夹具 / 手工修过的行」可能状态已是 `REVIEWING`
-    而游标仍是 0。这种行若按游标推进，会在末节点判定上误报
-    `non_final_stage_cannot_done`（明明只有 1 个审核节点却说过不去）。
+    而游标仍是 0。这种行若按游标推进，会在末节点判定上误判「后面还有节点」
+    （明明只有 1 个审核节点却说过不去）。
     纠偏只在「状态与当前节点类型明显矛盾」时生效，正常路径一律以游标为准。
     """
     if not stages:
@@ -187,12 +217,20 @@ def _review_nodes(stages: list) -> list:
     return [s for s in stages if _stage_field(s, "node_type") == StageNodeType.REVIEW]
 
 
-def _normalize_stage_specs(stages) -> tuple[list[dict], dict | None]:
+def _default_node_type(position: int, first_is_execution: bool) -> StageNodeType:
+    """简写节点的默认类型：`create_task` 的第 1 项是首棒（EXECUTION），其余一律 REVIEW。"""
+    return StageNodeType.EXECUTION if (first_is_execution and position == 1) else StageNodeType.REVIEW
+
+
+def _normalize_stage_specs(stages, *, first_is_execution: bool = False) -> tuple[list[dict], dict | None]:
     """把 `stages` 参数归一成 `[{owner_id, node_type, name}]`；不合法时返回错误回执。
 
     接受两种写法（step1 §5.1）：`{"owner_id": 7, "node_type": "REVIEW", "name": "组长初审"}`
     与简写整数 `7`（等价于 `REVIEW` 节点）。**整数简写默认 REVIEW** 而不是 EXECUTION：
     多级协作的常见目的是「加把关」，默认可删的执行节点等于默认可绕过审核。
+
+    `first_is_execution=True` 只给 `create_task` 用：那里数组第 1 项是首棒，
+    整数/缺省 `node_type` 必须解释成 `EXECUTION`（设计 §2.1 形态 A）。
     """
     if stages is None:
         return [], None
@@ -212,7 +250,8 @@ def _normalize_stage_specs(stages) -> tuple[list[dict], dict | None]:
                 "error_code": "invalid_stages",
             }
         if isinstance(raw, int):
-            normalized.append({"owner_id": raw, "node_type": StageNodeType.REVIEW, "name": ""})
+            default_type = _default_node_type(position, first_is_execution)
+            normalized.append({"owner_id": raw, "node_type": default_type, "name": ""})
             continue
         if isinstance(raw, dict):
             owner_id = raw.get("owner_id")
@@ -223,7 +262,7 @@ def _normalize_stage_specs(stages) -> tuple[list[dict], dict | None]:
                     "error_code": "invalid_stages",
                 }
             raw_type = raw.get("node_type")
-            node_type = StageNodeType.REVIEW if raw_type is None else StageNodeType.value_of(str(raw_type))
+            node_type = _default_node_type(position, first_is_execution) if raw_type is None else StageNodeType.value_of(str(raw_type))
             if node_type is None:
                 return [], {
                     "success": False,
@@ -243,8 +282,7 @@ def _normalize_stage_specs(stages) -> tuple[list[dict], dict | None]:
 async def _validate_stage_owners(team_id: int, creator_id: int, owner_ids: list[int]) -> dict | None:
     """校验后续节点负责人：本团队有效成员且在职（离职者接管节点 = 制造死锁）。
 
-    创建人自己免查（`get_team_agents_by_ids` 不含调用者缓存时的边界，与
-    `_handle_reviewer_change` 的 D4 口径一致）。
+    创建人自己免查（`get_team_agents_by_ids` 不含调用者缓存时的边界）。
     """
     candidates = [oid for oid in dict.fromkeys(owner_ids) if oid != creator_id]
     if not candidates:
@@ -282,6 +320,67 @@ def _compat_reviewer_for(stages: list, cursor: int) -> int | None:
     return review_owners[-1] if review_owners else None
 
 
+def _validate_chain_invariants(chain: list) -> dict | None:
+    """节点链全链不变量（设计 §2.1）：**任何产生/修改链的写库前统一调用**。
+
+    校验两条：
+    1. `len(chain) >= 1` 且 `chain[0].node_type == EXECUTION`（首棒永远是执行节点）；
+    2. 任意相邻 `REVIEW` 节点不得同人（`chain[k] == REVIEW` 时 `owner != chain[k-1].owner`），
+       防止 `remove_stage_index` 删掉中间节点、或 `reassign_stage` 换人后撞成
+       「自己审自己」——那会让审批红线形同虚设。
+
+    返回 `None` 表示通过，否则返回失败回执（`invalid_stages`）。
+    存量兼容：只拦新写与本操作触及的链结构，不追溯未改动的历史任务。
+    """
+    if not chain:
+        return {
+            "success": False,
+            "message": "节点链不能为空：stages 至少包含一个执行节点",
+            "error_code": "invalid_stages",
+        }
+    if _stage_field(chain[0], "node_type") != StageNodeType.EXECUTION:
+        return {
+            "success": False,
+            "message": "首节点必须是执行节点（EXECUTION）；要改首棒负责人请用 reassign_stage",
+            "error_code": "invalid_stages",
+        }
+    for index in range(1, len(chain)):
+        if (
+            _stage_field(chain[index], "node_type") == StageNodeType.REVIEW
+            and _stage_field(chain[index], "owner_id") == _stage_field(chain[index - 1], "owner_id")
+        ):
+            return {
+                "success": False,
+                "message": (
+                    f"节点 {index - 1} 与 {index} 是同一人，且节点 {index} 是审核节点——"
+                    "相邻同人自审没有意义，请换人"
+                ),
+                "error_code": "invalid_stages",
+            }
+    return None
+
+
+async def _unfinished_dependencies(task: GtAgentTask) -> list[int]:
+    """未完成的依赖任务 id（无依赖或全 DONE 时为空列表）。"""
+    if not task.depends_on:
+        return []
+    dep_tasks = await gtAgentTaskManager.get_tasks_by_ids(list(task.depends_on))
+    return [dep.id for dep in dep_tasks if dep.status != TaskStatus.DONE]
+
+
+async def _latest_non_hold_to_status(task_id: int) -> TaskStatus | None:
+    """最近一次「非搁置」流转事件的 `to_status`（用于 `resume` 的存量读时纠偏）。
+
+    只看 `to_status` 非空且不等于 `ON_HOLD` 的最近一条事件；没有则 `None`。
+    """
+    events = await gtAgentTaskEventManager.list_events(task_id, limit=50)
+    for event in events:
+        to_status = getattr(event, "to_status", None)
+        if to_status is not None and to_status != TaskStatus.ON_HOLD:
+            return to_status
+    return None
+
+
 # 单任务写操作互斥（step2 §6.1）：按 task_id 的进程内锁，不同任务互不阻塞。
 # 锁本身不保证跨进程串行，真正的原子性由「持锁 + 单事务」共同兜底。
 _TASK_LOCKS: dict[int, "asyncio.Lock"] = {}
@@ -293,146 +392,6 @@ def _task_lock(task_id: int) -> "asyncio.Lock":
         lock = asyncio.Lock()
         _TASK_LOCKS[task_id] = lock
     return lock
-
-
-def _plan_for_compat_transition(
-    task: GtAgentTask, stages: list, old_status: TaskStatus, target: TaskStatus
-) -> tuple[dict | None, dict | None]:
-    """把 **v2 的状态流转**翻译成 v3 的节点动作（同一事务内一起落库）。
-
-    返回 `(transition_kwargs, error)`。error 非空时不写库，直接回执。
-    v2 形状的任务（单节点 / 单审核节点）在这套映射下与旧行为逐字等价：
-    `TODO→IN_PROGRESS` 就是认领、`IN_PROGRESS→REVIEWING` 就是交棒给审核节点、
-    `REVIEWING→DONE` 就是末节点交棒、`REVIEWING→IN_PROGRESS` 就是打回节点 0。
-    """
-    cursor = _effective_cursor(task, stages)
-    last_index = len(stages) - 1
-    owner_now = _stage_field(stages[cursor], "owner_id") if stages else task.assignee_id
-
-    if target == TaskStatus.IN_PROGRESS and old_status in (TaskStatus.PENDING, TaskStatus.TODO):
-        # 认领：游标不动，节点 0 置 ACTIVE
-        return {
-            "action_type": TaskEventAction.CLAIM,
-            "from_stage": cursor,
-            "to_stage": cursor,
-            "stage_updates": {cursor: StageStatus.ACTIVE},
-            "current_stage": cursor,
-            "current_owner_id": owner_now,
-            "reviewer_id": _compat_reviewer_for(stages, cursor),
-            "sync_reviewer": True,
-        }, None
-
-    if target == TaskStatus.REVIEWING and old_status in (TaskStatus.IN_PROGRESS, TaskStatus.ON_HOLD):
-        next_index = cursor + 1
-        if next_index > last_index:
-            return None, {
-                "success": False,
-                "message": "当前已是最后一个节点，无下一节点可交棒；末节点请直接完成（status=DONE）",
-                "error_code": "non_final_stage_cannot_done",
-            }
-        next_type = _stage_field(stages[next_index], "node_type")
-        if next_type != StageNodeType.REVIEW:
-            return None, {
-                "success": False,
-                "message": (
-                    f"下一节点是执行节点（{next_type.value}），交棒后状态为 IN_PROGRESS；"
-                    "多节点链路请用 workflow_action=\"advance\" 交棒"
-                ),
-                "error_code": "invalid_transition",
-            }
-        return {
-            "action_type": TaskEventAction.ADVANCE,
-            "from_stage": cursor,
-            "to_stage": next_index,
-            "stage_updates": {cursor: StageStatus.APPROVED, next_index: StageStatus.ACTIVE},
-            "current_stage": next_index,
-            "current_owner_id": _stage_field(stages[next_index], "owner_id"),
-            "reviewer_id": _compat_reviewer_for(stages, next_index),
-            "sync_reviewer": True,
-        }, None
-
-    if target == TaskStatus.DONE:
-        if cursor < last_index:
-            return None, {
-                "success": False,
-                "message": (
-                    f"当前在节点 {cursor}，后面还有 {last_index - cursor} 个节点未走完，"
-                    "不能直接置 DONE；请用 workflow_action=\"advance\" 逐级交棒"
-                ),
-                "error_code": "non_final_stage_cannot_done",
-            }
-        updates = {index: StageStatus.APPROVED for index in range(len(stages))}
-        return {
-            "action_type": TaskEventAction.ADVANCE,
-            "from_stage": cursor,
-            "to_stage": cursor,
-            "stage_updates": updates,
-            "current_stage": cursor,
-            "current_owner_id": _stage_field(stages[cursor], "owner_id") if stages else owner_now,
-            "reviewer_id": _compat_reviewer_for(stages, cursor),
-            "sync_reviewer": True,
-        }, None
-
-    if target == TaskStatus.IN_PROGRESS and old_status == TaskStatus.REVIEWING:
-        # v2 的「打回」= v3 的 reject 到节点 0
-        return _plan_for_reject(task, stages, cursor, 0, note_ok=True)
-
-    if target == TaskStatus.ON_HOLD:
-        return {
-            "action_type": TaskEventAction.HOLD,
-            "from_stage": cursor,
-            "to_stage": cursor,
-        }, None
-
-    if target == TaskStatus.IN_PROGRESS and old_status == TaskStatus.ON_HOLD:
-        return {
-            "action_type": TaskEventAction.RESUME,
-            "from_stage": cursor,
-            "to_stage": cursor,
-        }, None
-
-    if target == TaskStatus.CANCELLED:
-        return {
-            "action_type": TaskEventAction.CANCEL,
-            "from_stage": cursor,
-            "to_stage": cursor,
-        }, None
-
-    # 其余组合交给上层既有的「合法流转表」判红，这里不产生节点动作
-    return {}, None
-
-
-def _plan_for_reject(
-    task: GtAgentTask, stages: list, cursor: int, target_stage: int, *, note_ok: bool
-) -> tuple[dict | None, dict | None]:
-    """打回计划：目标节点 ACTIVE，区间 `[t+1 .. k]` 全部重置为 WAITING（防跳过重审）。"""
-    if cursor <= 0:
-        return None, {
-            "success": False,
-            "message": "当前在节点 0，没有前序节点可打回",
-            "error_code": "invalid_reject_target",
-        }
-    if target_stage < 0 or target_stage >= cursor:
-        return None, {
-            "success": False,
-            "message": f"打回目标非法：target_stage={target_stage}，有效范围 0..{cursor - 1}",
-            "error_code": "invalid_reject_target",
-        }
-    updates: dict[int, StageStatus] = {target_stage: StageStatus.ACTIVE}
-    for index in range(target_stage + 1, cursor + 1):
-        updates[index] = StageStatus.WAITING
-    return {
-        "action_type": TaskEventAction.REJECT,
-        "from_stage": cursor,
-        "to_stage": target_stage,
-        "stage_updates": updates,
-        "current_stage": target_stage,
-        "current_owner_id": _stage_field(stages[target_stage], "owner_id"),
-        "reviewer_id": _compat_reviewer_for(stages, target_stage),
-        "sync_reviewer": True,
-    }, None
-
-
 
 
 # 事件时间线摘要默认条数
@@ -537,11 +496,15 @@ def _publish_event_appended(team_id: int, task: GtAgentTask, event) -> None:
     )
 
 
-def _reviewer_label(agent_id: Optional[int], agent_name: Optional[str]) -> str:
-    """验收人的可读标签：`<id>/<名>`；无验收人 ⇒ 「无」；名字查不到只给 ID。"""
-    if agent_id is None:
-        return "无"
-    return f"{agent_id}/{agent_name}" if agent_name else str(agent_id)
+def _publish_task_changed(task: GtAgentTask, old_status_value: str) -> None:
+    """任务主表/节点链变化后广播 `TASK_CHANGED`（Web 列表实时刷新）。
+
+    必须在 `atomic()` 事务块**之外**调用（回滚时不该有推送）。
+    """
+    from service import messageBus as _mb
+    from constants import MessageBusTopic as _MBT
+
+    _mb.publish(_MBT.TASK_CHANGED, task=task, old_status=old_status_value)
 
 
 async def _resolve_display_names(agent_ids: Sequence[Optional[int]]) -> dict[int, str]:
@@ -551,64 +514,6 @@ async def _resolve_display_names(agent_ids: Sequence[Optional[int]]) -> dict[int
         return {}
     agents = await gtAgentManager.get_agents_by_ids(ids)
     return {agent.id: agent.display_name for agent in agents}
-
-
-async def _update_reviewer_with_event(
-    team_id: int,
-    task: GtAgentTask,
-    *,
-    actor_id: int,
-    new_reviewer_id: Optional[int],
-    content: str,
-) -> GtAgentTask:
-    """验收人变更的唯一写入口：**同一事务**内更新主表 `reviewer_id` + 追加一条事件，事务后推送。
-
-    - 事件 `from_status` / `to_status` 均为 NULL（= 评论格），与「评论」靠 `content` 前缀区分；
-      不改事件表结构、不加迁移；
-    - 任一写入失败即整体回滚：不允许出现「验收人改了但时间线没记录」；
-    - 推送放在事务块外（回滚时不会出现「推了但没落库」）。
-    """
-    stages = await _load_stages(task)
-    cursor = _effective_cursor(task, stages)
-    review_indexes = [
-        index for index, stage in enumerate(stages)
-        if _stage_field(stage, "node_type") == StageNodeType.REVIEW
-    ]
-    save_fields: list = [GtAgentTask.reviewer_id]
-
-    async with atomic():
-        task.reviewer_id = new_reviewer_id  # 同步内存态，保证返回体与落库一致
-        if new_reviewer_id is None:
-            # 撤销（#253 S-1）：节点表里的 REVIEW 节点必须一起移除，否则残留节点会让
-            # 执行人后续置 DONE 时被 `non_final_stage_cannot_done` 拦住。
-            # 多级任务已在 `_handle_reviewer_change` 入口拒绝，这里只会是单审核节点。
-            for index in review_indexes:
-                await gtAgentTaskStageManager.delete_stage_and_reindex(task.id, index)
-        elif review_indexes:
-            # 换人：节点 1 的负责人跟着换；若当前正停在审核节点上，持棒人也一起换
-            # （否则新验收人调 DONE/advance/reject 全被拒，待办还挂在旧人名下）。
-            target_index = review_indexes[0]
-            await gtAgentTaskStageManager.update_stage_owner(task.id, target_index, new_reviewer_id)
-            if task.status == TaskStatus.REVIEWING and cursor == target_index:
-                task.current_owner_id = new_reviewer_id
-                save_fields.append(GtAgentTask.current_owner_id)
-        else:
-            # 补设：本来没有审核节点 ⇒ 末尾追加一个 REVIEW 节点（否则提交验收过不去）
-            await gtAgentTaskStageManager.insert_stages_after(
-                task.id,
-                len(stages) - 1,
-                [{"owner_id": new_reviewer_id, "node_type": StageNodeType.REVIEW, "name": ""}],
-            )
-        await gtAgentTaskManager.save_task(task, only=save_fields)
-        event = await gtAgentTaskEventManager.append_event(
-            task.id,
-            actor_id,
-            from_status=None,
-            to_status=None,
-            content=content,
-        )
-    _publish_event_appended(team_id, task, event)
-    return task
 
 
 async def _find_dependency_cycle(
@@ -827,183 +732,6 @@ async def _handle_depends_on_change(
     }
 
 
-async def _handle_reviewer_change(
-    team_id: int,
-    task: GtAgentTask,
-    *,
-    caller_id: int,
-    target: Optional[TaskStatus],
-    reviewer_id: Optional[int],
-    clearing: bool,
-    note: str,
-) -> dict:
-    """`update_task` 的「仅验收人变更」路径（D1-D7）。
-
-    与状态流转**互斥**（D5）：同时给了「非自环的 `new_status`」⇒ 直接拒绝，
-    否则执行人可以在「提交 REVIEWING」的同一次调用里把验收人换成自己人。
-
-    `clearing` 是**归一后**的撤销意图：调用方按
-    `clearing = "reviewer_id" in (clear_fields or ())` 算出，本函数只认这个布尔值，
-    D1–D7 的判断逻辑与 #158 一字不差。
-    """
-    old_status = task.status
-    reason = (note or '').strip()
-
-    # D5：与状态流转不能在同一次调用里做（自环 `new_status` 只是评论意图，不透传到此路径）
-    if target is not None and target != old_status:
-        return {
-            "success": False,
-            "message": (
-                f"修改验收人不能与状态流转（{old_status.value} → {target.value}）在同一次调用里做，"
-                "请分两次调用：先改验收人，再流转状态"
-            ),
-            "error_code": "reviewer_change_must_be_separate",
-        }
-
-    # D3：终态一律不可改（挡住「用改验收人绕过终态收口」的口子）
-    if old_status in (TaskStatus.DONE, TaskStatus.CANCELLED):
-        return {
-            "success": False,
-            "message": f"任务已处于终态（{old_status.value}），不可修改验收人",
-            "error_code": "invalid_transition",
-        }
-
-    # D1：权限裁定。执行人**不能**改（否则执行人可自选验收人，验收门失效）——这条优先于
-    # 「创建人/验收人可改」，即 creator 与 assignee 同一人时也不放行。
-    is_assignee = (caller_id == task.assignee_id)
-    is_reviewer = is_task_reviewer(task, caller_id)
-    is_creator = (caller_id == task.creator_id)
-    if is_assignee:
-        return {
-            "success": False,
-            "message": "执行人（assignee）不能修改验收人，请由创建人或当前验收人操作",
-            "error_code": "permission_denied",
-        }
-    if not (is_creator or is_reviewer):
-        return {
-            "success": False,
-            "message": "只有创建人或当前验收人才能修改验收人",
-            "error_code": "permission_denied",
-        }
-
-    # D2：撤销（设 NULL）只能由创建人操作，且不能发生在 REVIEWING（否则「无人能通过验收」死锁）
-    if clearing:
-        if not is_creator:
-            return {
-                "success": False,
-                "message": "撤销验收人只能由创建人操作；当前验收人只能把验收人交接给别人",
-                "error_code": "permission_denied",
-            }
-        if old_status == TaskStatus.REVIEWING:
-            return {
-                "success": False,
-                "message": "任务处于 REVIEWING，撤销验收人会导致无人能通过验收，请改为把验收人交接给别人",
-                "error_code": "reviewer_required_in_reviewing",
-            }
-
-    # D4：新验收人校验
-    if clearing:
-        new_reviewer_id: Optional[int] = None
-    else:
-        try:
-            new_reviewer_id = int(reviewer_id)  # type: ignore[arg-type]
-        except (TypeError, ValueError):
-            return {"success": False, "message": f"无效的验收人 ID：{reviewer_id}", "error_code": "invalid_reviewer"}
-        if new_reviewer_id == task.assignee_id:
-            return {
-                "success": False,
-                "message": "验收人与执行人是同一人时无需设置验收人，请换一个人",
-                "error_code": "invalid_reviewer",
-            }
-        candidates = await gtAgentManager.get_team_agents_by_ids(team_id, [new_reviewer_id])
-        candidate = next((a for a in candidates if a.id == new_reviewer_id), None)
-        if candidate is None or candidate.team_id != team_id:
-            return {
-                "success": False,
-                "message": f"验收人必须是本团队成员：agent_id={new_reviewer_id} 不存在或不属于当前团队",
-                "error_code": "invalid_reviewer",
-            }
-        # 离职（OFF_BOARD）成员无法验收，设成验收人等于制造「无人能通过验收」的死锁（同 D2 口径）
-        if candidate.employ_status == EmployStatus.OFF_BOARD:
-            return {
-                "success": False,
-                "message": f"验收人必须是在职成员：agent_id={new_reviewer_id} 已离职",
-                "error_code": "invalid_reviewer",
-            }
-
-    # S-1（#253，文档确认口径 ②）：多级任务不走 v2 的 reviewer_id 简写。
-    # 节点数 > 2 或 REVIEW 节点 > 1 时，「唯一审核节点」这个前提不成立：改哪个节点
-    # 无法从 v2 入参推断，硬猜等于替用户改判 ⇒ 拒绝并引导到 reassign_stage。
-    change_stages = await _load_stages(task)
-    if len(change_stages) > 2 or len(_review_nodes(change_stages)) > 1:
-        return {
-            "success": False,
-            "message": (
-                f"该任务是 {len(change_stages)} 节点、{len(_review_nodes(change_stages))} 个审核节点的"
-                "多级链路，不能用 reviewer_id / clear_fields=[\"reviewer_id\"] 改验收人；"
-                "请用 reassign_stage={\"stage_index\": <节点序号>, \"owner_id\": <成员>} 指定具体审核节点"
-            ),
-            "error_code": "reviewer_change_requires_reassign_stage",
-        }
-
-    # D4：与当前验收人相同 ⇒ 无变化，不写无意义事件
-    if new_reviewer_id == task.reviewer_id:
-        return {
-            "success": True,
-            "action": "reviewer_unchanged",
-            "old_reviewer_id": task.reviewer_id,
-            "new_reviewer_id": new_reviewer_id,
-            "reviewer_name": None,
-            "message": "验收人未变化（与当前一致），未写入事件",
-        }
-
-    old_reviewer_id = task.reviewer_id
-    names = await _resolve_display_names([old_reviewer_id, new_reviewer_id])
-    old_label = _reviewer_label(old_reviewer_id, names.get(old_reviewer_id) if old_reviewer_id else None)
-    new_label = _reviewer_label(new_reviewer_id, names.get(new_reviewer_id) if new_reviewer_id else None)
-
-    # D6：事件文案必须以「验收人变更/撤销」开头，让人在时间线上一眼能认出来
-    verb = "验收人撤销" if new_reviewer_id is None else "验收人变更"
-    content = f"{verb}：{old_label} → {new_label}"
-    if reason:
-        content += f"（原由：{reason}）"
-
-    updated = await _update_reviewer_with_event(
-        team_id,
-        task,
-        actor_id=caller_id,
-        new_reviewer_id=new_reviewer_id,
-        content=content,
-    )
-    logger.info(
-        f"任务验收人变更：task_id={task.id}, {old_reviewer_id} → {new_reviewer_id}, caller={caller_id}"
-    )
-
-    # D7：事务外推「任务变更」（列表刷新；时间线由 _update_reviewer_with_event 内推 TASK_EVENT_APPENDED）
-    from service import messageBus as _mb
-    from constants import MessageBusTopic as _MBT
-    _mb.publish(_MBT.TASK_CHANGED, task=updated, old_status=old_status.value)
-
-    from playhouse.shortcuts import model_to_dict
-    message = f"验收人已{'撤销' if new_reviewer_id is None else '更新'}：{old_label} → {new_label}"
-    if new_reviewer_id is None:
-        message += "。提醒：撤销验收人后执行人可直接把任务置为 DONE（不再需要验收），请自行承担该后果。"
-    else:
-        message += "。请自行用 send_chat_msg 通知新的验收人（本工具不会自动唤醒对方）。"
-    if target is not None:
-        message += "（本次 new_status 与当前状态相同，未写评论事件；note 已作为变更原由记入时间线。）"
-
-    return {
-        "success": True,
-        "action": "reviewer_updated",
-        "old_reviewer_id": old_reviewer_id,
-        "new_reviewer_id": new_reviewer_id,
-        "reviewer_name": names.get(new_reviewer_id) if new_reviewer_id else None,
-        "task": model_to_dict(updated, recurse=False),
-        "message": message,
-    }
-
-
 async def _transition_with_event(
     team_id: int,
     task: GtAgentTask,
@@ -1097,153 +825,123 @@ async def auto_progress_dependents(team_id: int, completed_task_id: int) -> list
 
 
 async def claim_task(caller_id: int, task_id: int) -> dict:
-    """认领置位（D5=(a)）：执行人开启执行回合时，系统**在同一事务**内把 `TODO → IN_PROGRESS`。
+    """认领置位：执行人开启执行回合时，系统在**同一事务**内把首棒节点置为 `ACTIVE`。
 
-    - 仅当 `status == TODO` 且 `caller_id == assignee_id` 时置位；否则幂等跳过（返回 `action="skipped"`）；
-    - 写一条系统流转事件（`actor_id = SpecialAgent.SYSTEM`），`from_status = TODO`、`to_status = IN_PROGRESS`；
-    - **不触发唤醒 / 通知**；仅推送 `TASK_EVENT_APPENDED`。
+    唯一真值（设计 §4.1）：`status == TODO` 且 `current_owner_id == caller_id`
+    才置位；否则幂等跳过（返回 `action="skipped"`）。`PENDING` 不在此处理——依赖
+    未满足时不该被调度唤醒，真到了该开工的时刻依赖已推进为 `TODO`。
+
+    写一条系统流转事件（`actor_id = SpecialAgent.SYSTEM`），不触发唤醒/通知，
+    仅推送 `TASK_EVENT_APPENDED`。
     """
     task = await gtAgentTaskManager.get_task(task_id)
-    if task is None or task.status != TaskStatus.TODO or task.assignee_id != caller_id:
+    if task is None or task.status != TaskStatus.TODO or task.current_owner_id != caller_id:
         return {"success": True, "action": "skipped"}
 
-    cursor = task.current_stage or 0
+    stages = await _load_stages(task)
+    cursor = _effective_cursor(task, stages)
+    target_status = _resolve_status_for_stage(_stage_field(stages[cursor], "node_type"))
     await _transition_with_event(
         task.team_id,
         task,
         actor_id=SpecialAgent.SYSTEM.value,
         from_status=TaskStatus.TODO,
-        to_status=TaskStatus.IN_PROGRESS,
-        content="执行人认领，系统自动置为 IN_PROGRESS",
+        to_status=target_status,
+        content="执行人认领，系统自动置位",
         action_type=TaskEventAction.CLAIM,
         from_stage=cursor,
         to_stage=cursor,
         stage_updates={cursor: StageStatus.ACTIVE},
+        current_stage=cursor,
+        current_owner_id=caller_id,
     )
-    logger.info(f"认领置位：task_id={task_id} TODO → IN_PROGRESS（assignee={caller_id}）")
+    logger.info(f"认领置位：task_id={task_id} TODO → {target_status.value}（holder={caller_id}）")
     return {"success": True, "action": "claimed"}
 
-
-# ---------------------------------------------------------------------------
-# 公开接口
-# ---------------------------------------------------------------------------
 
 async def create_task(
     team_id: int,
     creator_id: int,
     title: str,
-    assignee_id: int,
+    stages,
     description: str = '',
-    reviewer_id: Optional[int] = None,
-    stages: Optional[list] = None,
     priority: str = 'NORMAL',
     parent_id: Optional[int] = None,
     depends_on: Optional[list[int]] = None,
     room_id: Optional[int] = None,
-    status: Optional[str] = None,
+    hold_on_create: bool = False,
     note: str = '',
 ) -> dict:
-    """创建协作任务。
+    """创建协作任务（形态 A：**一条 `stages` 数组表达全链**，无 `assignee_id`/`reviewer_id`）。
 
-    `status` 可在创建时显式指定初始状态，只接受 `ON_HOLD` 和 `TODO`：
-    - `ON_HOLD`：创建即搁置，优先于依赖推导；
-    - `TODO`：与省略等价，由系统按依赖自动判断（无未完成依赖为 TODO，有则为 PENDING）。
-    `note` 写入创建事件；创建即搁置时即「当前搁置原因」。
+    `stages`（必填）：`[首棒, 后续棒...]`，每项为 `owner_id` 整数或
+    `{owner_id, node_type?, name?}`。
+    - 第 1 项恒为 `EXECUTION`（整数/缺省类型都解释成执行节点），`owner_id` 必须是创建人
+      本人或其直接/间接下属（`assignee_not_allowed`）；
+    - 后续项整数/缺省类型 = `REVIEW`，显式传 `EXECUTION` 即多段执行接力；
+    - 全链落库前统一过 `_validate_chain_invariants`（首节点 EXECUTION、相邻 REVIEW 不同人）。
 
-    v3 节点链（step1 §5.1）：
-    - 只传 `assignee_id` ⇒ 单节点 `[EXECUTION(assignee)]`，行为与 v2 完全一致；
-    - 传 `reviewer_id` ⇒ `[EXECUTION(assignee), REVIEW(reviewer)]`，等价 v2 单审核任务；
-    - 传 `stages` ⇒ `[EXECUTION(assignee)] + stages`，每项 `{owner_id, node_type?, name?}`
-      或简写为 `owner_id` 整数（默认 `REVIEW`）。**与 `reviewer_id` 互斥**。
-    节点 0 恒为 `EXECUTION(assignee_id)`，不接受由 `stages` 重新指定。
+    **新建节点一律 `WAITING`**（设计 §2.2 细节修正）：`claim` 或从 `TODO` 直接 `advance`
+    时才置 `ACTIVE`/`APPROVED`。这样 `WAITING/ACTIVE/APPROVED` 的语义在全生命周期自洽，
+    也让「创建即搁置且从未认领」与「认领后搁置」在节点表上可区分（配合 `_is_claimed`）。
 
-    Returns:
-        dict with keys: success, task_id (on success) or message (on failure)
+    `hold_on_create=True` 创建即 `ON_HOLD`（`note` 即搁置原因），优先于依赖推导；
+    否则按 `depends_on` 推导 `PENDING`（有未完成依赖）或 `TODO`。
     """
-    priority_enum = TaskPriority.value_of(priority.upper())
+    priority_enum = TaskPriority.value_of(str(priority).upper())
     if priority_enum is None:
-        return toolResult.failure(f"无效的优先级：{priority}，有效值为 HIGH / NORMAL / LOW", toolResult.INVALID_TOOL_ARGS)
+        return toolResult.failure(
+            f"无效的优先级：{priority}，有效值为 HIGH / NORMAL / LOW", toolResult.INVALID_TOOL_ARGS
+        )
 
-    if stages is not None and reviewer_id is not None:
-        return {
-            "success": False,
-            "message": "stages 与 reviewer_id 不能同时传：单级审核用 reviewer_id，多级节点链用 stages",
-            "error_code": "ambiguous_task_stages",
-        }
-
-    # 归一 stage 简写（整数 = REVIEW 节点）并校验节点数上限
-    extra_stages, stage_error = _normalize_stage_specs(stages)
+    specs, stage_error = _normalize_stage_specs(stages, first_is_execution=True)
     if stage_error is not None:
         return stage_error
-    if len(extra_stages) + 1 > MAX_TASK_STAGES:
+    if not specs:
         return {
             "success": False,
-            "message": f"节点数超过上限：最多 {MAX_TASK_STAGES} 个节点（当前 {len(extra_stages) + 1} 个）",
+            "message": "stages 不能为空：至少给出首棒执行人（stages=[agent_id]）",
+            "error_code": "invalid_stages",
+        }
+    if len(specs) > MAX_TASK_STAGES:
+        return {
+            "success": False,
+            "message": f"节点数超过上限：最多 {MAX_TASK_STAGES} 个节点（当前 {len(specs)} 个）",
             "error_code": "too_many_stages",
         }
 
-    # 显式初始状态只接受 ON_HOLD / TODO：PENDING 及在途状态由系统推导，不接受显式指定，
-    # 否则可以绕过「有未完成依赖时初始状态为 PENDING」的约束。
-    explicit_on_hold: bool = False
-    if status is not None:
-        explicit_status: Optional[TaskStatus] = TaskStatus.value_of(status)
-        if explicit_status not in (TaskStatus.ON_HOLD, TaskStatus.TODO):
-            return {
-                "success": False,
-                "message": f"无效的初始状态：{status}，创建任务时只支持 TODO / ON_HOLD（省略则按依赖推导 TODO / PENDING）",
-            }
-        explicit_on_hold = explicit_status == TaskStatus.ON_HOLD
-
-    # 执行人与验收人不能是同一人
-    if reviewer_id is not None and assignee_id == reviewer_id:
-        return {"success": False, "message": "验收人与执行人是同一人时无需设置验收人，请去掉 reviewer_id 参数", "error_code": "invalid_reviewer"}
-
-    # 验证 assignee 权限
-    if assignee_id != creator_id:
+    first_owner = specs[0]["owner_id"]
+    if first_owner != creator_id:
         subordinates = await deptService.get_sub_agent_ids(team_id, creator_id)
-        if assignee_id not in subordinates:
+        if first_owner not in subordinates:
             return {
                 "success": False,
-                "message": f"无权将任务分配给 agent_id={assignee_id}，只能分配给自己或直接/间接下属",
+                "message": f"无权将首棒分配给 agent_id={first_owner}，只能分配给自己或直接/间接下属",
                 "error_code": "assignee_not_allowed",
             }
-
-    # v3：后续节点的 owner 必须是本团队有效成员（step2 §5.1）
-    owner_error = await _validate_stage_owners(team_id, creator_id, [s["owner_id"] for s in extra_stages])
+    owner_error = await _validate_stage_owners(
+        team_id, creator_id, [spec["owner_id"] for spec in specs]
+    )
     if owner_error is not None:
         return owner_error
 
-    # 组装节点链：节点 0 恒为 EXECUTION(assignee)
-    chain: list[dict] = [{
-        "node_type": StageNodeType.EXECUTION,
-        "owner_id": assignee_id,
-        "name": "",
-        "stage_status": StageStatus.ACTIVE,
-    }]
-    for spec in extra_stages:
-        chain.append({
+    chain: list[dict] = [
+        {
             "node_type": spec["node_type"],
             "owner_id": spec["owner_id"],
             "name": spec["name"],
             "stage_status": StageStatus.WAITING,
-        })
-    if reviewer_id is not None:
-        chain.append({
-            "node_type": StageNodeType.REVIEW,
-            "owner_id": reviewer_id,
-            "name": "",
-            "stage_status": StageStatus.WAITING,
-        })
+        }
+        for spec in specs
+    ]
+    chain_error = _validate_chain_invariants(chain)
+    if chain_error is not None:
+        return chain_error
 
-    # v2 兼容列 `reviewer_id` 同步口径：取**最后一个** REVIEW 节点负责人
-    # （v2 里 reviewer_id 表示「最终验收人」，与多级场景下的语义最接近）；
-    # 无 REVIEW 节点 ⇒ None，此时执行人可以走「无验收人」路径直接 DONE。
-    review_owners = [c["owner_id"] for c in chain if c["node_type"] == StageNodeType.REVIEW]
-    compat_reviewer_id = review_owners[-1] if review_owners else None
+    compat_reviewer_id = _compat_reviewer_for(chain, 0)
 
-    # 验证并解析依赖
     dep_ids: list[int] = list(depends_on or [])
-    initial_status = TaskStatus.ON_HOLD if explicit_on_hold else TaskStatus.TODO
+    initial_status = TaskStatus.ON_HOLD if hold_on_create else TaskStatus.TODO
     if dep_ids:
         dep_tasks = await gtAgentTaskManager.get_tasks_by_ids(dep_ids)
         found_ids = {t.id for t in dep_tasks}
@@ -1253,14 +951,14 @@ async def create_task(
         wrong_team = [t.id for t in dep_tasks if t.team_id != team_id]
         if wrong_team:
             return toolResult.failure(f"依赖任务不属于当前团队：{wrong_team}", toolResult.PERMISSION_DENIED)
-        if not explicit_on_hold and any(t.status != TaskStatus.DONE for t in dep_tasks):
+        if not hold_on_create and any(t.status != TaskStatus.DONE for t in dep_tasks):
             initial_status = TaskStatus.PENDING
 
     task = GtAgentTask(
         team_id=team_id,
         title=title,
         description=description,
-        assignee_id=assignee_id,
+        assignee_id=first_owner,
         creator_id=creator_id,
         reviewer_id=compat_reviewer_id,
         status=initial_status,
@@ -1269,7 +967,7 @@ async def create_task(
         depends_on=dep_ids,
         room_id=room_id,
         current_stage=0,
-        current_owner_id=assignee_id,
+        current_owner_id=first_owner,
     )
     async with atomic():
         await gtAgentTaskManager.save_task(task, force_insert=True)
@@ -1285,11 +983,10 @@ async def create_task(
             to_stage=0,
         )
     logger.info(
-        f"任务创建：task_id={task.id}, title={title!r}, assignee={assignee_id}, "
+        f"任务创建：task_id={task.id}, title={title!r}, first_owner={first_owner}, "
         f"status={initial_status.value}, stages={len(chain)}"
     )
 
-    # 广播任务创建事件（列表刷新）+ 事件追加（时间线实时）
     from service import messageBus as _mb
     from constants import MessageBusTopic as _MBT
     _mb.publish(_MBT.TASK_CREATED, task=task)
@@ -1303,7 +1000,37 @@ async def create_task(
     }
 
 
-async def _apply_workflow_action(
+#: `update_task` 接受的显式动作（Agent 只传动词，目标状态由引擎算）
+TASK_ACTIONS: tuple[str, ...] = ("claim", "advance", "reject", "hold", "resume", "cancel", "comment")
+
+
+def _action_message(action: str, old_status: TaskStatus, new_status: TaskStatus, plan: dict, holder: int) -> str:
+    """动作回执文案（单一出口，避免每个分支各写一套措辞）。"""
+    if action == "claim":
+        return f"已认领：{old_status.value} → {new_status.value}，当前持棒人 agent_id={holder}"
+    if action == "advance":
+        if new_status == TaskStatus.DONE:
+            return f"任务已完成（末节点交棒）：{old_status.value} → DONE"
+        return (
+            f"已交棒：节点 {plan['from_stage']} → {plan['to_stage']}，"
+            f"当前持棒人 agent_id={holder}，状态={new_status.value}"
+        )
+    if action == "reject":
+        return (
+            f"已打回：节点 {plan['from_stage']} → {plan['to_stage']}，"
+            f"当前持棒人 agent_id={holder}，状态={new_status.value}"
+            "（后续节点已重置为 WAITING，必须逐级重新推进）"
+        )
+    if action == "hold":
+        return f"任务已搁置：{old_status.value} → ON_HOLD"
+    if action == "resume":
+        return f"任务已恢复：ON_HOLD → {new_status.value}，当前持棒人 agent_id={holder}"
+    if action == "cancel":
+        return f"任务已取消：{old_status.value} → CANCELLED"
+    return f"任务状态已更新：{old_status.value} → {new_status.value}"
+
+
+async def _apply_task_action(
     team_id: int,
     task: GtAgentTask,
     stages: list,
@@ -1313,54 +1040,132 @@ async def _apply_workflow_action(
     target_stage: Optional[int],
     note: str,
 ) -> dict:
-    """v3 交棒（`advance`）/ 打回（`reject`）：**仅当前持棒人**可执行。
+    """动作驱动状态机（设计 §2.2）：`claim / advance / reject / hold / resume / cancel / comment`。
 
-    - `advance`：当前节点 APPROVED；有下一节点则交棒（状态按下一节点类型映射），
-      已是末节点则整单 `DONE`（所有节点 APPROVED，并触发下游依赖自动推进）；
-    - `reject`：`target_stage` 必须是 `0 .. current_stage - 1`（缺省 0），
-      区间 `[t+1 .. k]` 全部重置为 `WAITING`（防跳过重审），`note` 必填。
+    Agent 不再传 `new_status`，目标状态由这里**唯一计算**（公理 2：顶层状态是只读投影）。
+    每个分支只做三件事：前置状态检查 → 权限（`_is_claimed` 同源）→ 生成计划；
+    写库统一走 `_transition_with_event`（单事务 + 一条事件），推送放在事务外。
     """
     from playhouse.shortcuts import model_to_dict
 
     old_status = task.status
     cursor = _effective_cursor(task, stages)
     last_index = len(stages) - 1
+    holder = _holder_of(task, stages)
+    claimed = await _is_claimed(task, stages)
+    reason = (note or "").strip()
 
-    # S-2（#253，原为待讨论、按建议方案实现）：交棒/打回必须走与 v2 状态流转同一套
-    # 状态前置条件。否则 PENDING（依赖未满足）与 ON_HOLD（搁置中）都能绕过闸门直接被
-    # 推进到 REVIEWING/DONE —— 依赖机制与搁置语义形同虚设。
-    if old_status == TaskStatus.ON_HOLD:
+    if action not in TASK_ACTIONS:
         return {
             "success": False,
-            "message": "任务处于搁置（ON_HOLD），请先恢复为 IN_PROGRESS 再交棒/打回",
-            "error_code": "task_on_hold",
-        }
-    if old_status == TaskStatus.PENDING:
-        if task.depends_on:
-            dep_tasks = await gtAgentTaskManager.get_tasks_by_ids(task.depends_on)
-            unfinished = [dep.id for dep in dep_tasks if dep.status != TaskStatus.DONE]
-            if unfinished:
-                return {
-                    "success": False,
-                    "message": f"存在未完成的依赖任务，无法交棒/打回：{unfinished}",
-                    "error_code": "dependency_not_met",
-                }
-        # 依赖已就绪但仍是 PENDING：文档给了「可允许推进 / 要求先流转」两选一，
-        # 这里取更保守的一支 —— 先流转（认领）再推进，与 v2 `claim` 语义一致。
-        return {
-            "success": False,
-            "message": "任务仍是 PENDING（依赖已就绪但尚未认领），请先流转为 IN_PROGRESS 再交棒",
-            "error_code": "task_not_started",
+            "message": f"无效的 action：{action}；有效值为 {' / '.join(TASK_ACTIONS)}",
+            "error_code": "invalid_task_action",
         }
 
-    if not _is_holder(task, stages, caller_id):
+    if old_status in (TaskStatus.DONE, TaskStatus.CANCELLED) and action != "comment":
         return {
             "success": False,
-            "message": f"只有当前持棒人（agent_id={_holder_of(task, stages)}）才能交棒/打回",
-            "error_code": "not_current_stage_owner",
+            "message": f"任务已处于终态（{old_status.value}），不可再流转（仅可评论）",
+            "error_code": "task_already_terminal",
         }
 
-    if action == "advance":
+    if action == "comment":
+        if not reason:
+            return {
+                "success": False,
+                "message": "追加评论时必须填写 note（评论内容不能为空）",
+                "error_code": "empty_note",
+            }
+        event = await gtAgentTaskEventManager.append_event(
+            task.id, caller_id, from_status=None, to_status=None, content=note,
+        )
+        logger.info(f"任务评论：task_id={task.id}, caller={caller_id}")
+        _publish_event_appended(team_id, task, event)
+        message = "已追加评论（任务状态未变更）"
+        if old_status in (TaskStatus.DONE, TaskStatus.CANCELLED):
+            message += (
+                f"；提醒：该任务已是终态（{old_status.value}），评论已记录，但不要在这张单上继续投入。"
+                "确实还有要处理的事项，请新建任务单（create_task）或汇报主管，由主管判断是否开新单。"
+            )
+        return {
+            "success": True,
+            "action": "commented",
+            "task": model_to_dict(task, recurse=False),
+            "comment": _serialize_event(event),
+            "message": message,
+        }
+
+    if action == "claim":
+        if old_status == TaskStatus.ON_HOLD:
+            return {
+                "success": False,
+                "message": "任务处于搁置（ON_HOLD），请先 action=\"resume\" 再认领",
+                "error_code": "invalid_task_action",
+            }
+        if old_status not in (TaskStatus.TODO, TaskStatus.PENDING):
+            return {
+                "success": False,
+                "message": f"任务当前状态（{old_status.value}）不能认领：只有 TODO（或依赖已全 DONE 的 PENDING）可认领",
+                "error_code": "invalid_task_action",
+            }
+        unfinished = await _unfinished_dependencies(task)
+        if unfinished:
+            return {
+                "success": False,
+                "message": f"存在未完成的依赖任务，无法开始：{unfinished}",
+                "error_code": "dependency_not_met",
+            }
+        if caller_id != holder:
+            return {
+                "success": False,
+                "message": f"只有首棒负责人（agent_id={holder}）才能认领",
+                "error_code": "not_current_stage_owner",
+            }
+        new_status = _resolve_status_for_stage(_stage_field(stages[cursor], "node_type"))
+        plan: dict = {
+            "action_type": TaskEventAction.CLAIM,
+            "from_stage": cursor,
+            "to_stage": cursor,
+            "stage_updates": {cursor: StageStatus.ACTIVE},
+            "current_stage": cursor,
+            "current_owner_id": _stage_field(stages[cursor], "owner_id"),
+            "reviewer_id": _compat_reviewer_for(stages, cursor),
+            "sync_reviewer": True,
+        }
+
+    elif action == "advance":
+        if old_status == TaskStatus.ON_HOLD:
+            return {
+                "success": False,
+                "message": "任务处于搁置（ON_HOLD），请先 action=\"resume\" 再交棒",
+                "error_code": "task_on_hold",
+            }
+        if old_status not in (TaskStatus.TODO, TaskStatus.PENDING, TaskStatus.IN_PROGRESS, TaskStatus.REVIEWING):
+            return {
+                "success": False,
+                "message": f"任务当前状态（{old_status.value}）不能交棒",
+                "error_code": "invalid_task_action",
+            }
+        unfinished = await _unfinished_dependencies(task)
+        if unfinished:
+            return {
+                "success": False,
+                "message": f"存在未完成的依赖任务，无法交棒：{unfinished}",
+                "error_code": "dependency_not_met",
+            }
+        if old_status == TaskStatus.PENDING:
+            # PENDING 只允许 claim（设计 §2.2 动作表）；依赖已就绪时也该显式认领一次
+            return {
+                "success": False,
+                "message": "任务仍是 PENDING（依赖已就绪但尚未认领），请先 action=\"claim\" 再交棒",
+                "error_code": "invalid_task_action",
+            }
+        if caller_id != holder:
+            return {
+                "success": False,
+                "message": f"只有当前持棒人（agent_id={holder}）才能交棒",
+                "error_code": "not_current_stage_owner",
+            }
         if cursor >= last_index:
             plan = {
                 "action_type": TaskEventAction.ADVANCE,
@@ -1374,30 +1179,187 @@ async def _apply_workflow_action(
             }
             new_status = TaskStatus.DONE
         else:
+            next_index = cursor + 1
             plan = {
                 "action_type": TaskEventAction.ADVANCE,
                 "from_stage": cursor,
-                "to_stage": cursor + 1,
-                "stage_updates": {cursor: StageStatus.APPROVED, cursor + 1: StageStatus.ACTIVE},
-                "current_stage": cursor + 1,
-                "current_owner_id": _stage_field(stages[cursor + 1], "owner_id"),
-                "reviewer_id": _compat_reviewer_for(stages, cursor + 1),
+                "to_stage": next_index,
+                "stage_updates": {cursor: StageStatus.APPROVED, next_index: StageStatus.ACTIVE},
+                "current_stage": next_index,
+                "current_owner_id": _stage_field(stages[next_index], "owner_id"),
+                "reviewer_id": _compat_reviewer_for(stages, next_index),
                 "sync_reviewer": True,
             }
-            new_status = _resolve_status_for_stage(_stage_field(stages[cursor + 1], "node_type"))
+            new_status = _resolve_status_for_stage(_stage_field(stages[next_index], "node_type"))
+
     elif action == "reject":
-        if not (note or '').strip():
+        if old_status == TaskStatus.ON_HOLD:
+            return {
+                "success": False,
+                "message": "任务处于搁置（ON_HOLD），请先 action=\"resume\" 再打回",
+                "error_code": "task_on_hold",
+            }
+        if old_status not in (TaskStatus.IN_PROGRESS, TaskStatus.REVIEWING):
+            return {
+                "success": False,
+                "message": f"任务当前状态（{old_status.value}）不能打回：只有在途（IN_PROGRESS / REVIEWING）才能打回",
+                "error_code": "invalid_task_action",
+            }
+        if caller_id != holder:
+            return {
+                "success": False,
+                "message": f"只有当前持棒人（agent_id={holder}）才能打回",
+                "error_code": "not_current_stage_owner",
+            }
+        if not reason:
             return {
                 "success": False,
                 "message": "打回（reject）必须填写 note 说明原因，便于被打回的人知道要改什么",
                 "error_code": "reject_note_required",
             }
-        plan, error = _plan_for_reject(task, stages, cursor, 0 if target_stage is None else target_stage, note_ok=True)
-        if error is not None:
-            return error
-        new_status = _resolve_status_for_stage(_stage_field(stages[plan["to_stage"]], "node_type"))
-    else:  # pragma: no cover - 调用方已校验
-        return {"success": False, "message": f"不支持的 workflow_action：{action}", "error_code": "invalid_workflow_action"}
+        if cursor <= 0:
+            return {
+                "success": False,
+                "message": "当前已是最前节点（节点 0），没有前序节点可打回",
+                "error_code": "invalid_reject_target",
+            }
+        target = 0 if target_stage is None else target_stage
+        if isinstance(target, bool) or not isinstance(target, int) or target < 0 or target >= cursor:
+            return {
+                "success": False,
+                "message": f"打回目标非法：target_stage={target_stage}，有效范围 0..{cursor - 1}",
+                "error_code": "invalid_reject_target",
+            }
+        updates: dict[int, StageStatus] = {target: StageStatus.ACTIVE}
+        for index in range(target + 1, cursor + 1):
+            updates[index] = StageStatus.WAITING
+        plan = {
+            "action_type": TaskEventAction.REJECT,
+            "from_stage": cursor,
+            "to_stage": target,
+            "stage_updates": updates,
+            "current_stage": target,
+            "current_owner_id": _stage_field(stages[target], "owner_id"),
+            "reviewer_id": _compat_reviewer_for(stages, target),
+            "sync_reviewer": True,
+        }
+        new_status = _resolve_status_for_stage(_stage_field(stages[target], "node_type"))
+
+    elif action == "hold":
+        if old_status == TaskStatus.ON_HOLD:
+            return {
+                "success": False,
+                "message": "任务已处于搁置（ON_HOLD），无需重复搁置",
+                "error_code": "invalid_task_action",
+            }
+        if old_status in (TaskStatus.DONE, TaskStatus.CANCELLED):
+            return {
+                "success": False,
+                "message": f"任务已处于终态（{old_status.value}），不可搁置",
+                "error_code": "task_already_terminal",
+            }
+        if claimed:
+            if caller_id != holder:
+                return {
+                    "success": False,
+                    "message": f"任务已被认领，只有当前持棒人（agent_id={holder}）才能搁置",
+                    "error_code": "not_current_stage_owner",
+                }
+        elif caller_id not in (task.creator_id, holder):
+            return {
+                "success": False,
+                "message": "任务尚未认领，只有创建人或首棒负责人才能搁置",
+                "error_code": "permission_denied",
+            }
+        plan = {
+            "action_type": TaskEventAction.HOLD,
+            "from_stage": cursor,
+            "to_stage": cursor,
+        }
+        new_status = TaskStatus.ON_HOLD
+
+    elif action == "resume":
+        if old_status != TaskStatus.ON_HOLD:
+            return {
+                "success": False,
+                "message": f"只有搁置（ON_HOLD）的任务才能恢复；当前状态 {old_status.value}",
+                "error_code": "invalid_task_action",
+            }
+        if claimed:
+            if caller_id != holder:
+                return {
+                    "success": False,
+                    "message": f"任务已被认领，只有当前持棒人（agent_id={holder}）才能恢复",
+                    "error_code": "not_current_stage_owner",
+                }
+        elif caller_id not in (task.creator_id, holder):
+            return {
+                "success": False,
+                "message": "任务尚未认领，只有创建人或首棒负责人才能恢复",
+                "error_code": "permission_denied",
+            }
+        unfinished = await _unfinished_dependencies(task)
+        resume_cursor = cursor
+        if unfinished:
+            # 有未完成依赖 ⇒ 回到 PENDING，绝不写成 IN_PROGRESS（见 `_is_claimed` 不变量）
+            new_status = TaskStatus.PENDING
+        elif not claimed:
+            # 从未开工 ⇒ 回到 TODO（认领权仍在首棒手里）
+            new_status = TaskStatus.TODO
+        else:
+            # 存量读时纠偏（0022 回填的 `current_stage=0`）：把游标拨回首个审核节点，
+            # 精确还原 REVIEWING，否则审核人恢复后会被当成执行人。
+            if cursor == 0 and _stage_field(stages[0], "node_type") == StageNodeType.EXECUTION:
+                review_indexes = [
+                    index for index, stage in enumerate(stages)
+                    if _stage_field(stage, "node_type") == StageNodeType.REVIEW
+                ]
+                if review_indexes and await _latest_non_hold_to_status(task.id) == TaskStatus.REVIEWING:
+                    resume_cursor = review_indexes[0]
+                    logger.warning(
+                        "resume 读时纠偏：task_id=%s 的 current_stage=%s 与历史 REVIEWING 不符，纠偏为 %s",
+                        task.id, cursor, resume_cursor,
+                    )
+            new_status = _resolve_status_for_stage(_stage_field(stages[resume_cursor], "node_type"))
+        plan = {
+            "action_type": TaskEventAction.RESUME,
+            "from_stage": cursor,
+            "to_stage": resume_cursor,
+            "current_stage": resume_cursor,
+            "current_owner_id": _stage_field(stages[resume_cursor], "owner_id"),
+            "reviewer_id": _compat_reviewer_for(stages, resume_cursor),
+            "sync_reviewer": True,
+        }
+
+    else:  # cancel
+        if claimed:
+            if caller_id != holder:
+                if caller_id == task.creator_id:
+                    return {
+                        "success": False,
+                        "message": (
+                            f"任务已被认领，创建人不能直接取消；只有当前持棒人（agent_id={holder}）有权取消。"
+                            "请用 send_chat_msg 请持棒人处理"
+                        ),
+                        "error_code": "creator_cannot_cancel_after_claim",
+                    }
+                return {
+                    "success": False,
+                    "message": f"任务已被认领，只有当前持棒人（agent_id={holder}）才能取消",
+                    "error_code": "not_current_stage_owner",
+                }
+        elif caller_id != task.creator_id:
+            return {
+                "success": False,
+                "message": "任务尚未认领，只有创建人才能取消",
+                "error_code": "permission_denied",
+            }
+        plan = {
+            "action_type": TaskEventAction.CANCEL,
+            "from_stage": cursor,
+            "to_stage": cursor,
+        }
+        new_status = TaskStatus.CANCELLED
 
     updated = await _transition_with_event(
         team_id,
@@ -1409,8 +1371,7 @@ async def _apply_workflow_action(
         **plan,
     )
     logger.info(
-        f"任务{'交棒' if action == 'advance' else '打回'}：task_id={task.id}, "
-        f"stage {plan['from_stage']} → {plan['to_stage']}, caller={caller_id}"
+        f"任务动作 {action}：task_id={task.id}, {old_status.value} → {new_status.value}, caller={caller_id}"
     )
 
     from service import messageBus as _mb
@@ -1423,28 +1384,21 @@ async def _apply_workflow_action(
         except Exception:
             logger.exception(f"依赖满足自动推进失败（不影响本次流转）：task_id={task.id}")
 
-    names = await _resolve_display_names(
-        [_stage_field(s, "owner_id") for s in stages]
-    )
-    if new_status == TaskStatus.DONE:
-        message = f"任务已完成（末节点交棒）：{old_status.value} → DONE"
-    elif action == "advance":
-        message = (
-            f"已交棒：节点 {plan['from_stage']} → {plan['to_stage']}，"
-            f"当前持棒人 agent_id={plan['current_owner_id']}，状态={new_status.value}"
-        )
-    else:
-        message = (
-            f"已打回：节点 {plan['from_stage']} → {plan['to_stage']}，"
-            f"当前持棒人 agent_id={plan['current_owner_id']}，状态={new_status.value}"
-            "（后续节点已重置为 WAITING，必须逐级重新推进）"
-        )
+    stages_after = await gtAgentTaskStageManager.get_stages_by_task(task.id)
+    names = await _resolve_display_names([_stage_field(s, "owner_id") for s in stages_after])
     return {
         "success": True,
-        "action": "advanced" if action == "advance" else "rejected",
+        "action": {
+            "claim": "claimed",
+            "advance": "advanced",
+            "reject": "rejected",
+            "hold": "held",
+            "resume": "resumed",
+            "cancel": "cancelled",
+        }[action],
         "task": model_to_dict(updated, recurse=False),
-        "stages": _stages_payload(stages, names),
-        "message": message,
+        "stages": _stages_payload(stages_after, names),
+        "message": _action_message(action, old_status, new_status, plan, _holder_of(updated, stages_after)),
     }
 
 
@@ -1459,34 +1413,36 @@ async def _apply_stage_update(
     reassign_stage: Optional[dict],
     note: str,
 ) -> dict:
-    """v3 节点链调整：`append_stages` / `remove_stage_index` / `reassign_stage`。
+    """节点链编排：`append_stages` / `remove_stage_index` / `reassign_stage`（三者互斥）。
 
-    权限（step1 §3.2.5 + §3.3）：
-    - 认领前（`PENDING`/`TODO`）：**创建人**可自由增删改未开始的节点（节点 0 除外）；
-    - 认领后：**当前持棒人**可增删**未开始的 `EXECUTION`** 节点；`REVIEW` 节点
-      **任何情况都不可删除**（防绕过红线），只允许后置加签与换人。
+    权限（设计 §3.2，全部以 `_is_claimed` 同源判定「是否已认领」）：
+    - **认领前**：创建人可编排 `1..N-1` 任意节点（含删掉建错的 `REVIEW`）；
+    - **认领后**：`append` / `remove` 仅当前持棒人；`reassign` 允许当前持棒人或创建人；
+      `REVIEW` 节点认领后只允许创建人换人（持棒人换后续审批人 = 篡改审批人，红线）。
+    三个分支写库前统一过 `_validate_chain_invariants(target_chain)`，事务**外**统一补发
+    `TASK_CHANGED`（Web 列表实时刷新需要它，事件追加推送 `_publish_event_appended` 不够）。
     """
     from playhouse.shortcuts import model_to_dict
 
     cursor = _effective_cursor(task, stages)
     last_index = len(stages) - 1
-    claimed = task.status not in (TaskStatus.PENDING, TaskStatus.TODO)
+    claimed = await _is_claimed(task, stages)
     is_creator = caller_id == task.creator_id
     is_holder = _is_holder(task, stages, caller_id)
-    if claimed and not is_holder:
-        return {
-            "success": False,
-            "message": f"只有当前持棒人（agent_id={_holder_of(task, stages)}）才能调整节点链",
-            "error_code": "not_current_stage_owner",
-        }
-    if not claimed and not is_creator:
-        return {
-            "success": False,
-            "message": "任务尚未认领，只有创建人可以增删改节点",
-            "error_code": "permission_denied",
-        }
 
     if append_stages is not None:
+        if claimed and not is_holder:
+            return {
+                "success": False,
+                "message": f"任务已被认领，只有当前持棒人（agent_id={_holder_of(task, stages)}）才能追加节点",
+                "error_code": "not_current_stage_owner",
+            }
+        if not claimed and not is_creator:
+            return {
+                "success": False,
+                "message": "任务尚未认领，只有创建人可以追加节点",
+                "error_code": "permission_denied",
+            }
         specs, error = _normalize_stage_specs(append_stages)
         if error is not None:
             return error
@@ -1501,24 +1457,41 @@ async def _apply_stage_update(
         owner_error = await _validate_stage_owners(team_id, task.creator_id, [s["owner_id"] for s in specs])
         if owner_error is not None:
             return owner_error
-        # S-3（#253，原为待讨论、按建议方案实现）：多步写库必须在**同一事务**内。
-        # gtAgentTaskStageManager 的既有约定是「本模块不开事务，假定调用方已在事务内」，
-        # 这三条分支此前都没包 atomic ⇒ 某步失败会留下「节点表已改、主表快照没改、
-        # 事件没记」的部分写入。推送仍放在事务块外（回滚时不该有推送）。
+        # 防「隔位加签自审」：非创建人不能把 REVIEW 节点加到自己或首棒负责人名下，
+        # 否则 `[EXEC(A), REVIEW(B), REVIEW(A)]` 会绕过相邻同人校验，让执行人变成终审。
+        if not is_creator:
+            first_owner = _stage_field(stages[0], "owner_id")
+            for spec in specs:
+                if spec["node_type"] == StageNodeType.REVIEW and spec["owner_id"] in (caller_id, first_owner):
+                    return {
+                        "success": False,
+                        "message": (
+                            f"非创建人追加审核节点时，负责人不能是自己（agent_id={caller_id}）"
+                            f"或首棒负责人（agent_id={first_owner}）：这等于让自己审自己。"
+                            "需要换人请找创建人处理"
+                        ),
+                        "error_code": "invalid_stages",
+                    }
+        virtual_chain = list(stages) + [
+            {"owner_id": spec["owner_id"], "node_type": spec["node_type"], "name": spec["name"]}
+            for spec in specs
+        ]
+        chain_error = _validate_chain_invariants(virtual_chain)
+        if chain_error is not None:
+            return chain_error
+
         async with atomic():
             new_stages = await gtAgentTaskStageManager.insert_stages_after(task.id, last_index, specs)
-            # S-4（#253，确认口径 ①）：后置加签可能新增 REVIEW 节点，v2 兼容列必须同步，
-            # 否则执行人按 v2 习惯提交 REVIEWING 会被 `no_reviewer` 误拒。
             task.reviewer_id = _compat_reviewer_for(new_stages, cursor)
             await gtAgentTaskManager.save_task(task, only=[GtAgentTask.reviewer_id])
-            action_type = TaskEventAction.STAGE_ADD
             event = await gtAgentTaskEventManager.append_event(
                 task.id, caller_id,
                 from_status=task.status, to_status=task.status,
                 content=note or f"追加 {len(specs)} 个节点",
-                action_type=action_type, from_stage=cursor, to_stage=last_index + 1,
+                action_type=TaskEventAction.STAGE_ADD, from_stage=cursor, to_stage=last_index + 1,
             )
         _publish_event_appended(team_id, task, event)
+        _publish_task_changed(task, task.status.value)
         names = await _resolve_display_names([_stage_field(s, "owner_id") for s in new_stages])
         return {
             "success": True,
@@ -1529,6 +1502,18 @@ async def _apply_stage_update(
         }
 
     if remove_stage_index is not None:
+        if claimed and not is_holder:
+            return {
+                "success": False,
+                "message": f"任务已被认领，只有当前持棒人（agent_id={_holder_of(task, stages)}）才能删除节点",
+                "error_code": "not_current_stage_owner",
+            }
+        if not claimed and not is_creator:
+            return {
+                "success": False,
+                "message": "任务尚未认领，只有创建人可以删除节点",
+                "error_code": "permission_denied",
+            }
         if not isinstance(remove_stage_index, int) or isinstance(remove_stage_index, bool):
             return {"success": False, "message": "remove_stage_index 必须是整数", "error_code": "invalid_stages"}
         if remove_stage_index < 0 or remove_stage_index > last_index:
@@ -1537,19 +1522,17 @@ async def _apply_stage_update(
                 "message": f"remove_stage_index 越界：{remove_stage_index}，有效范围 0..{last_index}",
                 "error_code": "invalid_stages",
             }
-        if remove_stage_index <= cursor:
+        if remove_stage_index == 0 or remove_stage_index <= cursor:
             return {
                 "success": False,
                 "message": (
-                    f"不能删除已过或当前节点（stage_index={remove_stage_index}，当前游标 {cursor}）；"
-                    "执行人换人请用 reassign_stage"
+                    f"不能删除节点 0 或已过节点（stage_index={remove_stage_index}，当前游标 {cursor}）；"
+                    "首棒换人请用 reassign_stage"
                 ),
                 "error_code": "cannot_remove_active_or_past_stage",
             }
         target_node_type = _stage_field(stages[remove_stage_index], "node_type")
-        # REVIEW 节点红线（step1 §3.2.5）：**认领之后任何人均不可删除**。
-        # 认领之前创建人仍可自由编排（step1 §3.3 权限矩阵：「删除 REVIEW 节点」一行
-        # 只有「仅认领前允许」这一格是放行的），否则建错流程就永久无法纠正。
+        # REVIEW 红线：**认领之后任何人均不可删除**（认领前创建人仍可纠正建错的流程）。
         if target_node_type == StageNodeType.REVIEW and claimed:
             return {
                 "success": False,
@@ -1559,17 +1542,17 @@ async def _apply_stage_update(
                 ),
                 "error_code": "cannot_remove_review_stage",
             }
-        if not claimed and remove_stage_index == 0:
-            return {
-                "success": False,
-                "message": "节点 0 是任务主执行人，不能整节点删除；要换人请用 reassign_stage",
-                "error_code": "cannot_remove_active_or_past_stage",
-            }
+        remaining_preview = [
+            stage for index, stage in enumerate(stages) if index != remove_stage_index
+        ]
+        chain_error = _validate_chain_invariants(remaining_preview)
+        if chain_error is not None:
+            return chain_error
+
         async with atomic():
             await gtAgentTaskStageManager.delete_stage_and_reindex(task.id, remove_stage_index)
             remaining = await gtAgentTaskStageManager.get_stages_by_task(task.id)
-            reviewer_id = _compat_reviewer_for(remaining, cursor)
-            task.reviewer_id = reviewer_id
+            task.reviewer_id = _compat_reviewer_for(remaining, cursor)
             await gtAgentTaskManager.save_task(task, only=[GtAgentTask.reviewer_id])
             event = await gtAgentTaskEventManager.append_event(
                 task.id, caller_id,
@@ -1579,6 +1562,7 @@ async def _apply_stage_update(
                 from_stage=remove_stage_index, to_stage=remove_stage_index,
             )
         _publish_event_appended(team_id, task, event)
+        _publish_task_changed(task, task.status.value)
         names = await _resolve_display_names([_stage_field(s, "owner_id") for s in remaining])
         return {
             "success": True,
@@ -1588,7 +1572,21 @@ async def _apply_stage_update(
             "message": f"已删除节点 {remove_stage_index}，当前共 {len(remaining)} 个节点",
         }
 
-    # reassign_stage
+    # ---- reassign_stage ----
+    if claimed and not (is_holder or is_creator):
+        return {
+            "success": False,
+            "message": (
+                f"只有当前持棒人（agent_id={_holder_of(task, stages)}）或创建人才能更换节点负责人"
+            ),
+            "error_code": "not_current_stage_owner",
+        }
+    if not claimed and not is_creator:
+        return {
+            "success": False,
+            "message": "任务尚未认领，只有创建人可以更换节点负责人",
+            "error_code": "permission_denied",
+        }
     if not isinstance(reassign_stage, dict):
         return {"success": False, "message": "reassign_stage 必须是 {stage_index, owner_id} 对象", "error_code": "invalid_stages"}
     raw_index = reassign_stage.get("stage_index")
@@ -1606,30 +1604,57 @@ async def _apply_stage_update(
     if raw_index < cursor:
         return {
             "success": False,
-            "message": f"不能更换已完成节点的负责人（stage_index={raw_index} 已 APPROVED）",
+            "message": f"不能更换已完成节点的负责人（stage_index={raw_index} 已通过）",
             "error_code": "cannot_reassign_past_stage",
         }
     owner_error = await _validate_stage_owners(team_id, task.creator_id, [raw_owner])
     if owner_error is not None:
         return owner_error
+    # 首棒换人同样要过「自己或下属」闸门（否则可把首棒塞给任意人，绕过创建时的限制）
+    if raw_index == 0 and raw_owner != task.creator_id:
+        subordinates = await deptService.get_sub_agent_ids(team_id, task.creator_id)
+        if raw_owner not in subordinates:
+            return {
+                "success": False,
+                "message": (
+                    f"首棒负责人必须是创建人本人或其直接/间接下属：agent_id={raw_owner} 不满足"
+                ),
+                "error_code": "assignee_not_allowed",
+            }
+    # 防「执行人偷换审批人」：非创建人的持棒人只能换自己当前持棒节点或后续 EXECUTION 节点
+    if not is_creator and raw_index > cursor and _stage_field(stages[raw_index], "node_type") == StageNodeType.REVIEW:
+        return {
+            "success": False,
+            "message": (
+                f"无权更换后续审核节点（stage_index={raw_index}）的负责人：只有创建人可以改，"
+                "否则执行人可在交棒前把审批人换成自己人"
+            ),
+            "error_code": "cannot_reassign_review_stage",
+        }
     old_owner = _stage_field(stages[raw_index], "owner_id")
+    virtual_chain = [
+        (
+            {"owner_id": raw_owner, "node_type": _stage_field(stage, "node_type"), "name": _stage_field(stage, "name", "")}
+            if index == raw_index else stage
+        )
+        for index, stage in enumerate(stages)
+    ]
+    chain_error = _validate_chain_invariants(virtual_chain)
+    if chain_error is not None:
+        return chain_error
+
     async with atomic():
         await gtAgentTaskStageManager.update_stage_owner(task.id, raw_index, raw_owner)
         stages_after = await gtAgentTaskStageManager.get_stages_by_task(task.id)
+        save_fields: list = [GtAgentTask.reviewer_id]
+        task.reviewer_id = _compat_reviewer_for(stages_after, cursor)
         if raw_index == cursor:
             task.current_owner_id = raw_owner
-            await gtAgentTaskManager.save_task(task, only=[GtAgentTask.current_owner_id])
-        reviewer_id = _compat_reviewer_for(stages_after, cursor)
-        task.reviewer_id = reviewer_id
-        # S-4（#253，确认口径 ②）：节点 0 是任务主执行人，换人必须同步 v2 兼容列
-        # `assignee_id`，否则新负责人 claim_task 被拒、按 assignee 的查询仍归属旧人。
+            save_fields.append(GtAgentTask.current_owner_id)
         if raw_index == 0:
             task.assignee_id = raw_owner
-            await gtAgentTaskManager.save_task(
-                task, only=[GtAgentTask.reviewer_id, GtAgentTask.assignee_id]
-            )
-        else:
-            await gtAgentTaskManager.save_task(task, only=[GtAgentTask.reviewer_id])
+            save_fields.append(GtAgentTask.assignee_id)
+        await gtAgentTaskManager.save_task(task, only=save_fields)
         event = await gtAgentTaskEventManager.append_event(
             task.id, caller_id,
             from_status=task.status, to_status=task.status,
@@ -1638,6 +1663,7 @@ async def _apply_stage_update(
             from_stage=raw_index, to_stage=raw_index,
         )
     _publish_event_appended(team_id, task, event)
+    _publish_task_changed(task, task.status.value)
     names = await _resolve_display_names([_stage_field(s, "owner_id") for s in stages_after] + [old_owner])
     message = f"节点 {raw_index} 负责人已更换：{old_owner} → {raw_owner}"
     if raw_index == cursor:
@@ -1655,22 +1681,19 @@ async def update_task(
     team_id: int,
     caller_id: int,
     task_id: int,
-    new_status: Optional[str] = None,
+    action: Optional[str] = None,
     note: str = '',
-    reviewer_id: Optional[int] = None,
-    clear_fields: Optional[Sequence[str]] = None,
-    workflow_action: Optional[str] = None,
     target_stage: Optional[int] = None,
     append_stages: Optional[list] = None,
     remove_stage_index: Optional[int] = None,
     reassign_stage: Optional[dict] = None,
     depends_on: Optional[Sequence[int]] = None,
 ) -> dict:
-    """更新协作任务：流转状态 / 交棒打回 / 调整节点链 / 追加评论 / 改验收人 / 改依赖。
+    """更新协作任务：动作流转 / 节点链编排 / 依赖变更 / 评论（**一次只做一件事**）。
 
-    五类意图只能出现一类，同时给多个返回 `ambiguous_task_update`——一次调用里既交棒又换人，事后查不出到底发生了什么。`depends_on` 的三态是 `None` 不改、`[]` 清空、`[1, 2]` 整体替换。
-
-    v3 的 `workflow_action=advance/reject`、`append_stages`、`remove_stage_index`（`REVIEW` 节点禁删）、`reassign_stage` 按 step1 §5.2；写操作按 `task_id` 加进程内互斥锁，锁内单事务。
+    Agent 只传意图（`action` 动词或某个编排参数），目标状态由引擎算（设计 §2.2）。
+    五类主操作严格互斥——同一次调用里既交棒又换人，时间线上无法审计是哪一步生效，
+    一律 `ambiguous_task_update`。`depends_on` 三态是 `None` 不改、`[]` 清空、`[1,2]` 整体替换。
     """
     lock = _task_lock(task_id)
     async with lock:
@@ -1678,11 +1701,8 @@ async def update_task(
             team_id,
             caller_id,
             task_id,
-            new_status=new_status,
+            action=action,
             note=note,
-            reviewer_id=reviewer_id,
-            clear_fields=clear_fields,
-            workflow_action=workflow_action,
             target_stage=target_stage,
             append_stages=append_stages,
             remove_stage_index=remove_stage_index,
@@ -1696,79 +1716,64 @@ async def _update_task_impl(
     caller_id: int,
     task_id: int,
     *,
-    new_status: Optional[str] = None,
+    action: Optional[str] = None,
     note: str = '',
-    reviewer_id: Optional[int] = None,
-    clear_fields: Optional[Sequence[str]] = None,
-    workflow_action: Optional[str] = None,
     target_stage: Optional[int] = None,
     append_stages: Optional[list] = None,
     remove_stage_index: Optional[int] = None,
     reassign_stage: Optional[dict] = None,
     depends_on: Optional[Sequence[int]] = None,
 ) -> dict:
-    """`update_task` 的实现体（已持有任务锁）。"""
-    # 先校验状态字符串（非法状态不应触达 DB）
-
-    target: Optional[TaskStatus] = None
-    if new_status is not None:
-        target = TaskStatus.value_of(str(new_status).upper())
-        if target is None:
-            return {"success": False, "message": f"无效的状态：{new_status}"}
-
-    # ---- clear_fields 类型收口 + 归一 + 白名单校验 ----
-    # ① 类型收口必须在归一之前：否则非可迭代值抛未捕获 `TypeError`
-    #    （`5` ⇒ "'int' object is not iterable"），绕过 `TogoException` 通道，
-    #    模型拿到的是 Python 堆栈措辞而不是错误码。
-    # ② 更危险的是 `dict`：可迭代 ⇒ 拿到 keys ⇒ 若 key 恰为 "reviewer_id" 会**静默撤销**，
-    #    属"输入形态错但意图被猜对"的静默取一边，正是 draft §4.3.2 要避免的。
-    # ③ `bytes` 也在这里挡掉：它会逐字节迭代成 114/101/118…（把 ASCII 码当字段名报给模型）。
-    # 口径：接受 `str`（裸字符串兼容，同 `list_tasks.status`）或元素全为 `str` 的
-    # `list`/`tuple`；其余一律 `invalid_clear_field`（复用同一码，不新增）。
-    if isinstance(clear_fields, str):
-        clear_field_names = [clear_fields]
-    elif isinstance(clear_fields, (list, tuple)) and all(isinstance(f, str) for f in clear_fields):
-        clear_field_names = list(clear_fields)
-    elif clear_fields is None:
-        clear_field_names = []
-    else:
+    """`update_task` 的实现体（已持有任务锁）：意图归一 → 终态门 → 分发。"""
+    action_value = (action or '').strip().lower() or None
+    if action_value is not None and action_value not in TASK_ACTIONS:
         return {
             "success": False,
-            "message": (
-                f"clear_fields 必须是字段名数组（当前可用："
-                f"{' / '.join(sorted(ALLOWED_CLEAR_FIELDS))}），收到的是 {type(clear_fields).__name__}"
-            ),
-            "error_code": "invalid_clear_field",
+            "message": f"无效的 action：{action}；有效值为 {' / '.join(TASK_ACTIONS)}",
+            "error_code": "invalid_task_action",
         }
-    # 去重保序（预防性：白名单目前只有 1 个成员，扩到多成员时才可能"同一字段处理两次"）
-    clear_field_names = list(dict.fromkeys(clear_field_names))
-    invalid_fields = [f for f in clear_field_names if f not in ALLOWED_CLEAR_FIELDS]
-    if invalid_fields:
+
+    node_ops = {
+        "append_stages": append_stages is not None,
+        "remove_stage_index": remove_stage_index is not None,
+        "reassign_stage": reassign_stage is not None,
+    }
+    has_node_op = any(node_ops.values())
+    # `depends_on is not None` 才算意图：`if depends_on` 会把「显式传 [] 清空」当成未提供
+    has_depends_change = depends_on is not None
+    has_note = bool((note or '').strip())
+
+    if action_value is None and not has_node_op and not has_depends_change and not has_note:
         return {
             "success": False,
             "message": (
-                f"不支持清除的字段：{'、'.join(str(f) for f in invalid_fields)}；"
-                f"当前可清除的字段只有 {' / '.join(sorted(ALLOWED_CLEAR_FIELDS))}"
+                "没有可执行的更新：请给出 action（claim/advance/reject/hold/resume/cancel/comment）、"
+                "节点编排参数（append_stages / remove_stage_index / reassign_stage）、"
+                "依赖变更（depends_on）或评论内容（note）"
             ),
-            "error_code": "invalid_clear_field",
+            "error_code": "no_update_action",
         }
-    # 空数组归一成「未提供」：上面 `list(... or ())` 已把 None / [] 都变成空列表，
-    # 所以这里只按「集合是否含 reviewer_id」判断 —— 不存在"空数组当成功"的分支。
-    # ⚠️ 判定必须用 `in`（等价 `bool()`），**不能**写成 `clear_fields is not None`：
-    # 那样 `clear_fields=[]` 会静默进撤销分支，破坏「空数组=未提供」。
-    clearing = "reviewer_id" in clear_field_names
 
-    # 两个参数都省略 ⇒ 老路径（流转 / 评论），行为完全不变
-    wants_reviewer_change = reviewer_id is not None or clearing
+    if target_stage is not None and action_value != "reject":
+        return {
+            "success": False,
+            "message": "target_stage 只能与 action=\"reject\" 一起使用",
+            "error_code": "invalid_target_stage",
+        }
 
-    if reviewer_id is not None and clearing:
+    given = [name for name, present in node_ops.items() if present]
+    if action_value is not None:
+        given.insert(0, f"action={action_value}")
+    if has_depends_change:
+        given.append("依赖变更 depends_on")
+    if len(given) > 1:
         return {
             "success": False,
             "message": (
-                "reviewer_id 与 clear_fields 不能同时给：改人用 reviewer_id，"
-                '撤销用 clear_fields=["reviewer_id"]'
+                f"一次调用只能做一件事，当前同时给了：{'、'.join(given)}；"
+                "请拆成多次调用（例：先 action=\"advance\"，再 reassign_stage）"
             ),
-            "error_code": "ambiguous_reviewer_change",
+            "error_code": "ambiguous_task_update",
         }
 
     task = await gtAgentTaskManager.get_task(task_id)
@@ -1778,79 +1783,32 @@ async def _update_task_impl(
         return toolResult.failure("任务不属于当前团队", toolResult.PERMISSION_DENIED)
 
     old_status = task.status
-
-    # ---- v3 意图归一与互斥（step2 §4.2「非法动作组合」）----
-    # 四类意图只能出现一类：状态流转（非自环 new_status）、workflow_action、
-    # 节点链调整、验收人变更。同时给多个时一律拒绝：一个调用里既交棒又换人，
-    # 时间线上无法审计是哪一步生效。
-    flow_action = (workflow_action or '').strip().lower() or None
-    if flow_action is not None and flow_action not in ('advance', 'reject'):
-        return {
-            "success": False,
-            "message": f"无效的 workflow_action：{workflow_action}，有效值为 advance / reject",
-            "error_code": "invalid_workflow_action",
-        }
-    has_node_op = any(x is not None for x in (append_stages, remove_stage_index, reassign_stage))
-    transition_intent = target is not None and target != old_status
-    # 依赖变更：`depends_on is not None` 才算意图 —— **不能**写 `if depends_on`，
-    # 那样「显式传 [] 清空依赖」会被当成「未提供」而静默不生效。
-    has_depends_change = depends_on is not None
-    intents = {
-        "状态流转 new_status": transition_intent,
-        "workflow_action": flow_action is not None,
-        "节点链调整": has_node_op,
-        "验收人变更": wants_reviewer_change,
-        "依赖变更 depends_on": has_depends_change,
-    }
-    given = [name for name, present in intents.items() if present]
-    # 例外：**只有**「状态流转 + 验收人变更」这一对时，沿用 v2 的专用错误码与文案
-    # （`reviewer_change_must_be_separate`，历史用例与文档都按它对齐），
-    # 由 `_handle_reviewer_change` 的 D5 分支给出，比笼统的 ambiguous_task_update 更可解释。
-    only_reviewer_and_transition = set(given) == {"状态流转 new_status", "验收人变更"}
-    if len(given) > 1 and not only_reviewer_and_transition:
-        return {
-            "success": False,
-            "message": (
-                f"一次调用只能做一件事，当前同时给了：{'、'.join(given)}；"
-                "请拆成多次调用（例：先 workflow_action=\"advance\"，再 reassign_stage）"
-            ),
-            "error_code": "ambiguous_task_update",
-        }
-
-    # 终态只允许评论（step2 §4.2 第一道门）。
-    # 依赖变更也在这里拦：已交付任务的依赖关系不允许事后篡改（会改变「当时为什么能开始」的
-    # 事实），与交棒/打回/节点调整同等对待，错误码沿用 `task_already_terminal` 保持一致口径。
-    if old_status in (TaskStatus.DONE, TaskStatus.CANCELLED) and (
-        flow_action is not None or has_node_op or has_depends_change
-    ):
-        # 依赖变更给独立错误码（`task_depends_on_terminal`），既有 `task_already_terminal`
-        # 一字不改 —— 后者是线上调用方已在解析的码，不允许重命名/挪语义。
+    if old_status in (TaskStatus.DONE, TaskStatus.CANCELLED):
         if has_depends_change:
+            # 依赖变更给独立错误码（`task_depends_on_terminal`），既有 `task_already_terminal` 不动
             return {
                 "success": False,
                 "message": f"任务已处于终态（{old_status.value}），不可修改依赖（仅可追加评论）",
                 "error_code": "task_depends_on_terminal",
             }
-        return {
-            "success": False,
-            "message": f"任务已处于终态（{old_status.value}），不可再交棒/打回/调整节点（仅可追加评论）",
-            "error_code": "task_already_terminal",
-        }
+        if has_node_op or (action_value is not None and action_value != "comment"):
+            return {
+                "success": False,
+                "message": f"任务已处于终态（{old_status.value}），不可再流转/调整节点（仅可追加评论）",
+                "error_code": "task_already_terminal",
+            }
 
-    stages = await _load_stages(task) if (flow_action is not None or has_node_op) else []
-
-    if flow_action is not None:
-        return await _apply_workflow_action(
+    if has_depends_change:
+        return await _handle_depends_on_change(
             team_id,
             task,
-            stages,
             caller_id=caller_id,
-            action=flow_action,
-            target_stage=target_stage,
+            depends_on=depends_on,  # type: ignore[arg-type]
             note=note,
         )
 
     if has_node_op:
+        stages = await _load_stages(task)
         return await _apply_stage_update(
             team_id,
             task,
@@ -1862,200 +1820,16 @@ async def _update_task_impl(
             note=note,
         )
 
-    # ---- 验收人变更分支（必须先于评论分支：省略 new_status 时否则会落到「note 必填的评论」）----
-    if wants_reviewer_change:
-        return await _handle_reviewer_change(
-            team_id,
-            task,
-            caller_id=caller_id,
-            target=target,
-            reviewer_id=reviewer_id,
-            clearing=clearing,
-            note=note,
-        )
-
-    # ---- 依赖变更分支（同样必须先于评论分支）----
-    if has_depends_change:
-        return await _handle_depends_on_change(
-            team_id,
-            task,
-            caller_id=caller_id,
-            depends_on=depends_on,  # type: ignore[arg-type]
-            note=note,
-        )
-
-    # ---- 评论分支：省略 new_status，或 new_status == 当前状态（自环归评论，不建自环边）----
-    if target is None or target == old_status:
-        if not (note or '').strip():
-            return {
-                "success": False,
-                "message": "追加评论时必须填写 note（评论内容不能为空）",
-                "error_code": "empty_note",
-            }
-        event = await gtAgentTaskEventManager.append_event(
-            task_id,
-            caller_id,
-            from_status=None,
-            to_status=None,
-            content=note,
-        )
-        logger.info(f"任务评论：task_id={task_id}, caller={caller_id}")
-        # 评论不改主表，但要推送让已打开的时间线即时可见
-        _publish_event_appended(team_id, task, event)
-
-        from playhouse.shortcuts import model_to_dict
-        message = "已追加评论（任务状态未变更）"
-        if old_status in (TaskStatus.DONE, TaskStatus.CANCELLED):
-            message += (
-                f"；提醒：该任务已是终态（{old_status.value}），评论已记录，但不要在这张单上继续投入。"
-                "确实还有要处理的事项，请新建任务单（create_task）或汇报主管，由主管判断是否开新单。"
-            )
-        return {
-            "success": True,
-            "action": "commented",
-            "task": model_to_dict(task, recurse=False),
-            "comment": _serialize_event(event),
-            "message": message,
-        }
-
-    # ---- 流转分支：target 非空且 ≠ 当前状态 ----
-    # 终态（DONE/CANCELLED）不可流转（评论分支已在上方处理）
-    if old_status in (TaskStatus.DONE, TaskStatus.CANCELLED):
-        return {
-            "success": False,
-            "message": f"任务已处于终态（{old_status.value}），不可再变更状态（仅可追加评论）",
-            "error_code": "invalid_transition",
-        }
-
-    is_assignee = (caller_id == task.assignee_id)
-    is_reviewer = is_task_reviewer(task, caller_id)
-    is_creator  = (caller_id == task.creator_id)
-
-    # v3：「谁拿棒谁说话」——推进类动作一律按**当前持棒人**裁定。
-    # v2 形状的任务（单节点 / 单审核节点）下与旧口径逐字等价：节点 0 持棒人 =
-    # assignee，节点 1 持棒人 = reviewer。故既有用例的权限结论不变。
-    transition_stages = await _load_stages(task)
-    holder_id = _holder_of(task, transition_stages)
-
-    # 权限校验（按顺序命中、先匹配先裁定）
-    if target == TaskStatus.REVIEWING:
-        if caller_id != holder_id:
-            return {"success": False, "message": "只有执行人（当前持棒人）才能提交验收", "error_code": "permission_denied"}
-    elif target == TaskStatus.DONE and old_status == TaskStatus.REVIEWING:
-        if caller_id != holder_id:
-            return {"success": False, "message": "只有验收人（当前持棒人）才能通过验收", "error_code": "permission_denied"}
-    elif target == TaskStatus.IN_PROGRESS and old_status == TaskStatus.REVIEWING:
-        if caller_id != holder_id:
-            return {"success": False, "message": "只有验收人（当前持棒人）才能打回任务", "error_code": "permission_denied"}
-    elif target == TaskStatus.CANCELLED:
-        # v3（step1 §3.2.4）：认领前仅创建人；认领后仅当前持棒人（创建人不再可直接取消）
-        if not can_cancel(task, caller_id):
-            if old_status in (TaskStatus.PENDING, TaskStatus.TODO):
-                return {
-                    "success": False,
-                    "message": "任务尚未认领，只有创建人才能取消任务",
-                    "error_code": "permission_denied",
-                }
-            return {
-                "success": False,
-                "message": (
-                    f"任务已被认领，创建人不能直接取消；只有当前持棒人（agent_id={holder_id}）有权取消。"
-                    "请用 send_chat_msg 请持棒人处理"
-                ),
-                "error_code": "creator_cannot_cancel_after_claim",
-            }
-    else:
-        if caller_id != holder_id:
-            return {"success": False, "message": "只有执行人（当前持棒人）才能更新任务状态", "error_code": "permission_denied"}
-
-    # 状态流转合法性（终态 DONE/CANCELLED 出边为空 ⇒ 任何流转在此被拒）
-    if target not in _VALID_TRANSITIONS.get(old_status, set()):
-        return {
-            "success": False,
-            "message": f"不允许的状态流转：{old_status.value} → {target.value}",
-            "error_code": "invalid_transition",
-        }
-
-    # 收紧：IN_PROGRESS → REVIEWING 仅在设有验收人时允许
-    if (
-        target == TaskStatus.REVIEWING
-        and old_status == TaskStatus.IN_PROGRESS
-        and task.reviewer_id is None
-    ):
-        return {
-            "success": False,
-            "message": "该任务未设验收人，无需提交验收，请直接完成（status=DONE）",
-            "error_code": "no_reviewer",
-        }
-
-    # 依赖检查
-    if old_status == TaskStatus.PENDING and target == TaskStatus.IN_PROGRESS:
-        if task.depends_on:
-            dep_tasks = await gtAgentTaskManager.get_tasks_by_ids(task.depends_on)
-            unfinished = [t.id for t in dep_tasks if t.status != TaskStatus.DONE]
-            if unfinished:
-                return {
-                    "success": False,
-                    "message": f"存在未完成的依赖任务，无法开始：{unfinished}",
-                    "error_code": "dependency_not_met",
-                }
-
-    # 设有验收人时，禁止绕过验收直接 → DONE（仅允许 REVIEWING → DONE）。
-    # S-6（#253，原为待讨论、按建议方案实现）：`reviewer_id` 只是「最后一个 REVIEW 节点
-    # 负责人」的兼容快照；当游标已在**末节点**（例如 [EXEC, REVIEW, EXEC] 停在节点 2）时，
-    # 后面没有任何待审节点，再拦就是误拒。故本闸门只在「后面还有节点」时生效，
-    # 与 `_plan_for_compat_transition` 的末节点判定对齐。
-    done_cursor = _effective_cursor(task, transition_stages)
-    done_last_index = len(transition_stages) - 1
-    if (
-        target == TaskStatus.DONE
-        and old_status != TaskStatus.REVIEWING
-        and task.reviewer_id is not None
-        and done_cursor < done_last_index
-    ):
-        return {
-            "success": False,
-            "message": "该任务设有验收人，请先提交验收（status=REVIEWING），由验收人审核后完成",
-            "error_code": "review_required",
-        }
-
-    # 执行更新：同一事务内更新主表状态（+ v3 游标/节点局部状态）+ 追加一条流转事件，事务后推送
-    # v3：v2 的状态流转在同一事务里同步节点链（映射见 `_plan_for_compat_transition`）
-    transition_plan, plan_error = _plan_for_compat_transition(
-        task, transition_stages, old_status, target
-    )
-    if plan_error is not None:
-        return plan_error
-    updated = await _transition_with_event(
+    stages = await _load_stages(task)
+    return await _apply_task_action(
         team_id,
         task,
-        actor_id=caller_id,
-        from_status=old_status,
-        to_status=target,
-        content=note,
-        **(transition_plan or {}),
+        stages,
+        caller_id=caller_id,
+        action=action_value or "comment",
+        target_stage=target_stage,
+        note=note,
     )
-    logger.info(f"任务状态变更：task_id={task_id}, {old_status.value} → {target.value}, caller={caller_id}")
-
-    # 广播任务状态变更事件（列表刷新；时间线由 TASK_EVENT_APPENDED 推送）
-    from service import messageBus as _mb
-    from constants import MessageBusTopic as _MBT
-    _mb.publish(_MBT.TASK_CHANGED, task=updated, old_status=old_status.value)
-
-    # 依赖满足自动推进（事务后触发；系统操作，不唤醒 / 不通知）
-    if target == TaskStatus.DONE:
-        try:
-            await auto_progress_dependents(team_id, task_id)
-        except Exception:
-            logger.exception(f"依赖满足自动推进失败（不影响本次流转）：task_id={task_id}")
-
-    from playhouse.shortcuts import model_to_dict
-    return {
-        "success": True,
-        "action": "transitioned",
-        "task": model_to_dict(updated, recurse=False),
-        "message": f"任务状态已更新：{old_status.value} → {target.value}",
-    }
 
 
 async def get_task(
@@ -2240,15 +2014,15 @@ async def resolve_visible_agent_ids(team_id: int, caller_id: Optional[int]) -> O
 async def _resolve_task_agent_names(tasks: list[GtAgentTask]) -> dict[int, str]:
     """批量解析任务列表里出现的 Agent 展示名：`{agent_id: display_name}`。
 
-    **一次** `get_agents_by_ids` 查完所有 `assignee_id` / `reviewer_id`（带缓存的批量
-    接口），不做逐条查询——列表接口按条查 Agent 是典型 N+1，20 条任务会多打 40 次库。
+    **一次** `get_agents_by_ids` 查完所有 `assignee_id` / `reviewer_id` / `current_owner_id`
+    （带缓存的批量接口），不做逐条查询——列表接口按条查 Agent 是典型 N+1。
     查不到（Agent 已删除）的 ID 不在返回值里，由 `_task_to_dict_with_actor_names`
-    统一回退 `Agent#<id>`（与 `agentTurnRunner._resolve_event_actor_name` 同口径）。
+    统一回退 `Agent#<id>`。
     """
     agent_ids: list[int] = []
     seen: set[int] = set()
     for task in tasks:
-        for agent_id in (task.assignee_id, task.reviewer_id):
+        for agent_id in (task.assignee_id, task.reviewer_id, task.current_owner_id):
             if agent_id is not None and agent_id not in seen:
                 seen.add(agent_id)
                 agent_ids.append(agent_id)
@@ -2261,16 +2035,17 @@ async def _resolve_task_agent_names(tasks: list[GtAgentTask]) -> dict[int, str]:
 def _task_to_dict_with_actor_names(
     task: GtAgentTask, agent_names: dict[int, str]
 ) -> dict:
-    """任务 ORM 对象 → dict，并补 `assignee_name` / `reviewer_name`（展示名）。
+    """任务 ORM → dict，并补 `assignee_name` / `reviewer_name` / `current_owner_name`。
 
     只**追加**字段，已有字段的名字与语义原样保留（Web 列表接口也走这条链路）。
-    `assignee_id` / `reviewer_id` 为 `None` 时对应 name 给 `None`——不给 `Agent#None`；
-    Agent 已被删除时回退 `Agent#<id>`（见 `_resolve_task_agent_names`）。
+    `assignee_id` / `reviewer_id` 是**只读派生快照**（`stages[0].owner_id` /
+    `_compat_reviewer_for`），不参与任何业务判断；`current_owner_name` 与
+    `get_task_detail` 同口径（设计 §3.3 返回项字段补齐）。
     """
     from playhouse.shortcuts import model_to_dict
 
     data = model_to_dict(task, recurse=False)
-    for role in ("assignee", "reviewer"):
+    for role in ("assignee", "reviewer", "current_owner"):
         agent_id = getattr(task, f"{role}_id", None)
         if agent_id is None:
             data[f"{role}_name"] = None
@@ -2279,47 +2054,60 @@ def _task_to_dict_with_actor_names(
     return data
 
 
+#: `list_tasks` 的四种视角（`view=None` 是 Web 团队页专用：不加视角过滤）
+TASK_VIEWS: tuple[str, ...] = ("holding", "upcoming", "participated", "team")
+
+
 async def list_tasks(
     team_id: int,
-    assignee_id: Optional[int] = None,
-    reviewer_id: Optional[int] = None,
+    view: Optional[str] = None,
+    owner_id: Optional[int] = None,
     status: Optional[Union[str, Sequence[str]]] = None,
     open_only: bool = False,
     limit: int = 20,
-    scope: Optional[str] = None,
     caller_id: Optional[int] = None,
     title_keyword: Optional[str] = None,
     order: str = gtAgentTaskManager.ORDER_PRIORITY_FIRST,
-    mine: bool = False,
-    include_upcoming: bool = False,
 ) -> dict:
-    """查询协作任务列表：返回 `tasks`、`count`（本页条数）、`total`（符合条件的总数，跨页）。
+    """查询协作任务列表，返回 `tasks` / `count`（本页条数）/ `total`（跨页总数）。
 
-    `total > count` 才表示被 `limit` 截断。`status` 列表里混进非法值要整体报错并列出全部非法项，静默丢弃会让调用方拿到看起来正常、其实被悄悄缩小的结果集；部门树缺失时 `scope="team"` 退化为只看自己，并显式带上 `scope_degraded=True`，否则调用方会以为拿到了全团队数据。
+    **`view=None` 是 Web 团队页（`TeamTasksHandler`）的专用内部契约**：不加任何视角过滤、
+    查全团队，此时 `caller_id=None`。服务层**不得**把 `view=None` 默认成 `"holding"`——
+    那会让 `TeamTasksHandler` 因为 `caller_id=None` 直接报 `missing_target`（HTTP 500）。
+    Agent 侧的智能默认（省略 `view` ⇒ `holding`，`--kw` ⇒ `team`）放在
+    `funcToolService.tools.list_tasks` 里做（设计 §3.3 严格分层）。
 
-    `order` 默认 `ORDER_PRIORITY_FIRST`（Web 列表接口依赖它），`title_keyword` 的空串与纯空白要拦掉（`LIKE '%%'` 会匹配全部），无管理视角又没给精确过滤器时返回 `scope_not_permitted`。
+    `view` 四种视角（目标成员 `target_id = owner_id if owner_id is not None else caller_id`）：
+    - `holding`：`current_owner_id == target_id`（此刻棒在我手上）；
+    - `upcoming`：`holding` **OR** 后续 `stage_index > 0` 的 `WAITING` 节点负责人是我；
+    - `participated`：创建人 / 当前持棒 / 任意节点负责人命中 target（修复旧 `scope="self"`
+      漏掉中间节点的缺陷）；
+    - `team`：按 `resolve_visible_scope` 的全团队或「我 + 下属」范围做 `participated` 过滤；
+      Root Leader 不传 `owner_id` 时看全团队；普通成员无精确过滤条件时 `scope_not_permitted`。
+
+    `status` 列表里混进非法值整体报错并列出全部非法项（静默丢弃会让调用方拿到被悄悄
+    缩小的结果集）。`total > count` 才表示被 `limit` 截断。
     """
-    if scope not in (None, 'self', 'team'):
+    if view is not None:
+        normalized_view = str(view).strip().lower() or None
+    else:
+        normalized_view = None
+    if normalized_view is not None and normalized_view not in TASK_VIEWS:
         return {
             "success": False,
-            "message": f"无效的 scope：{scope}，有效值为 self / team",
-            "error_code": "invalid_scope",
+            "message": f"无效的 view：{view}，有效值为 {' / '.join(TASK_VIEWS)}",
+            "error_code": "invalid_view",
         }
 
-    # `status` 兼容裸字符串：native / tsp 驱动不做 schema 校验，模型可能按老习惯传
-    # 单值。先归一成列表再解析，否则 `for s in "TODO"` 会逐字符迭代成 T/O/D/O，
-    # 报出一个假的「非法状态 T」。
+    # `status` 兼容裸字符串：native / tsp 驱动不做 schema 校验，模型可能按老习惯传单值。
     single_value = isinstance(status, str)
     if isinstance(status, str):
         status = [status]
-    # 归一后不该再是 str，下面直接迭代 `status`。用 assert 钉住这条不变量，
-    # 而不是再写一个 `if not isinstance(status, str)` 的恒真分支（那曾是不可达死代码，
-    # 且分支里的失败返回漏了 error_code）。
     assert not isinstance(status, str), "status 归一后不应仍是 str"
 
     status_enum: Optional[TaskStatus] = None
-    status_enum_list: list[TaskStatus] | None = None
-    exclude_statuses: list[TaskStatus] | None = None
+    status_enum_list: Optional[list[TaskStatus]] = None
+    exclude_statuses: Optional[list[TaskStatus]] = None
     if status is not None:
         parsed: list[TaskStatus] = []
         invalid: list[str] = []
@@ -2343,82 +2131,77 @@ async def list_tasks(
                 "error_code": "invalid_status",
             }
         if single_value:
-            # 单值仍走 `==`（DAL 的 `status_enum` 分支）：既有 SQL 与
-            # `assert_awaited_once_with(status=TaskStatus.X, ...)` 断言口径不变。
             status_enum = parsed[0]
         else:
             status_enum_list = parsed
     elif open_only:
         exclude_statuses = [TaskStatus.DONE, TaskStatus.CANCELLED]
 
-    # 标题关键字走 SQL 子串匹配；空串归一成 None（`LIKE '%%'` 会匹配全部，
-    # 当成过滤条件等于静默取消过滤）。
     title_keyword = (title_keyword or "").strip() or None
 
-    # v3「待办视图」：只看接力棒当前在我手上的任务（`include_upcoming=True` 时并把
-    # 「后续节点有我但还没轮到我」的在途任务一并列出）。
-    # **默认不启用**：v2 的 Web 列表 / 既有 Agent 调用都依赖「不传过滤项 = 看全团队」，
-    # 把默认改成持棒人视图会静默改变既有调用方看到的数据（比多一个参数危险得多）。
-    holder_filter_id: Optional[int] = None
-    upcoming_task_ids: list[int] | None = None
-    if mine:
-        if caller_id is None:
-            return {
-                "success": False,
-                "message": "mine=True 需要调用者身份（caller_id 不可得）",
-                "error_code": "missing_target",
-            }
-        if include_upcoming:
-            upcoming_task_ids = await gtAgentTaskStageManager.get_task_ids_by_upcoming_owner(caller_id)
-        holder_filter_id = caller_id
-    elif include_upcoming:
-        return {
-            "success": False,
-            "message": "include_upcoming 只能与 mine=True 一起用（它表示「除当前待办外，再包含即将轮到我」）",
-            "error_code": "invalid_filter_combo",
-        }
-
-    visible_agent_ids: Optional[list[int]] = None
+    target_id = owner_id if owner_id is not None else caller_id
+    current_owner_filter: Optional[int] = None
+    upcoming_task_ids: Optional[list[int]] = None
+    participated_ids: Optional[list[int]] = None
+    stage_task_ids: Optional[list[int]] = None
     scope_degraded = False
-    if scope == 'self':
-        if caller_id is None:
+
+    if normalized_view in ("holding", "upcoming", "participated"):
+        if target_id is None:
             return {
                 "success": False,
-                "message": "无法确定调用者身份，scope=\"self\" 需要 caller_id",
+                "message": f"view=\"{normalized_view}\" 需要 owner_id 或调用者身份（caller_id 不可得）",
                 "error_code": "missing_target",
             }
-        visible_agent_ids = [caller_id]
-    elif scope == 'team':
+        current_owner_filter = target_id
+        if normalized_view == "upcoming":
+            upcoming_task_ids = await gtAgentTaskStageManager.get_task_ids_by_upcoming_owner(target_id)
+        elif normalized_view == "participated":
+            participated_ids = [target_id]
+            stage_task_ids = await gtAgentTaskStageManager.get_task_ids_by_stage_owner(target_id)
+    elif normalized_view == "team":
         visible_scope = await resolve_visible_scope(team_id, caller_id)
         visible_agent_ids = visible_scope.agent_ids
         scope_degraded = visible_scope.degraded
-        if visible_agent_ids is not None and not visible_agent_ids:
-            if assignee_id is None and reviewer_id is None and title_keyword is None:
+        if visible_agent_ids is None:
+            # Root Leader：全团队；若显式给了 owner_id，再按该成员 participated 收窄
+            if owner_id is not None:
+                participated_ids = [owner_id]
+                stage_task_ids = await gtAgentTaskStageManager.get_task_ids_by_stage_owner(owner_id)
+        elif not visible_agent_ids:
+            if owner_id is None and title_keyword is None:
                 return {
                     "success": False,
-                    "message": "当前身份没有管理视角，无法用 scope=\"team\" 查看全团队任务；请改为指定 assignee 或 reviewer",
+                    "message": (
+                        "当前身份没有管理视角，无法用 view=\"team\" 查看全团队任务；"
+                        "请改为指定 owner_id 或 title_keyword"
+                    ),
                     "error_code": "scope_not_permitted",
                 }
-            # 有精确过滤器：忽略 scope，按过滤器查（不报错）
-            visible_agent_ids = None
+            if owner_id is not None:
+                participated_ids = [owner_id]
+                stage_task_ids = await gtAgentTaskStageManager.get_task_ids_by_stage_owner(owner_id)
+        else:
+            scoped_ids = visible_agent_ids
+            if scope_degraded:
+                # 团队暂无部门树 ⇒ 退化为「只看自己」的 participated 视图（显式告知调用方）
+                scoped_ids = [caller_id] if caller_id is not None else []
+            if owner_id is not None:
+                scoped_ids = [owner_id]
+            participated_ids = list(scoped_ids)
+            stage_task_ids = await gtAgentTaskStageManager.get_task_ids_by_stage_owner(scoped_ids)
 
-    # `list` 与 `count` 必须共用同一份过滤条件（`total` 与列表口径一致）
     filters: dict = dict(
-        team_id=team_id,
-        assignee_id=assignee_id,
-        reviewer_id=reviewer_id,
         status=status_enum_list if status_enum_list is not None else status_enum,
         exclude_statuses=exclude_statuses,
-        agent_ids=visible_agent_ids,
+        title_keyword=title_keyword,
+        current_owner_id=current_owner_filter,
+        upcoming_task_ids=upcoming_task_ids,
+        participated_ids=participated_ids,
+        stage_task_ids=stage_task_ids,
     )
-    if holder_filter_id is not None:
-        filters["current_owner_id"] = holder_filter_id
-    if upcoming_task_ids:
-        filters["upcoming_task_ids"] = upcoming_task_ids
-    if title_keyword is not None:
-        filters["title_keyword"] = title_keyword
-    tasks = await gtAgentTaskManager.list_tasks(**filters, limit=limit, order=order)
-    total = await gtAgentTaskManager.count_tasks(**filters)
+    tasks = await gtAgentTaskManager.list_tasks(team_id, **filters, limit=limit, order=order)
+    total = await gtAgentTaskManager.count_tasks(team_id, **filters)
     agent_names = await _resolve_task_agent_names(tasks)
     result = {
         "success": True,
@@ -2429,11 +2212,11 @@ async def list_tasks(
         "total": total,
         "limit": limit,
     }
-    if mine:
-        result["holder_view"] = True
-        if include_upcoming:
-            result["include_upcoming"] = True
+    if normalized_view is not None:
+        result["view"] = normalized_view
     if scope_degraded:
         result["scope_degraded"] = True
-        result["message"] = "团队暂无部门层级数据，scope=\"team\" 已降级为「只看与我相关的任务」，结果不代表全团队"
+        result["message"] = (
+            "团队暂无部门层级数据，view=\"team\" 已降级为「只看与我相关的任务」，结果不代表全团队"
+        )
     return result

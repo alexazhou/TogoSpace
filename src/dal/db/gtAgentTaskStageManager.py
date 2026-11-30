@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import datetime
+from typing import Sequence
 
 import peewee
 
@@ -193,9 +194,11 @@ async def delete_stage_and_reindex(task_id: int, stage_index: int) -> None:
 
 
 async def get_task_ids_by_upcoming_owner(owner_id: int) -> list[int]:
-    """「后续节点包含我」的任务 id 列表：`owner_id` 且 `stage_status='WAITING'`。
+    """「后续节点包含我」的任务 id 列表：`owner_id`、`WAITING` 且 **`stage_index > 0`**。
 
-    配合主表 `current_owner_id == me` 做 OR 合并，服务 `list_tasks(include_upcoming=True)`。
+    必须限定 `stage_index > 0`（设计 §3.3）：新建任务未认领时 `stages[0]` 也是 `WAITING`，
+    但节点 0 的负责人本来就是 `current_owner_id`，再加进来只会把「现在就该我干」的任务
+    伪装成「即将轮到我」。配合主表 `current_owner_id == me` 做 OR 合并（`view="upcoming"`）。
     """
     rows = await (
         GtAgentTaskStage
@@ -203,10 +206,31 @@ async def get_task_ids_by_upcoming_owner(owner_id: int) -> list[int]:
         .where(
             (GtAgentTaskStage.owner_id == owner_id)
             & (GtAgentTaskStage.stage_status == StageStatus.WAITING)
+            & (GtAgentTaskStage.stage_index > 0)
         )
         .aio_execute()
     )
     # 保持稳定顺序（去重后升序），便于断言与分页可复现
+    return sorted({row.task_id for row in rows})
+
+
+async def get_task_ids_by_stage_owner(owner_id: int | Sequence[int]) -> list[int]:
+    """任意节点 `owner_id` 命中的任务 id 列表（去重升序）。
+
+    支撑 `list_tasks(view="participated")` 与部门主管的 `view="team"`：旧的
+    `(assignee_id IN ids) | (reviewer_id IN ids)` 会漏掉「我在中间节点接棒」的任务，
+    这条查询才是「我参与过」的完整口径。空入参直接返回 `[]`（不生成恒假 `IN ()`）。
+    """
+    ids = [owner_id] if isinstance(owner_id, int) else list(owner_id)
+    ids = [int(i) for i in dict.fromkeys(ids)]
+    if not ids:
+        return []
+    rows = await (
+        GtAgentTaskStage
+        .select(GtAgentTaskStage.task_id)
+        .where(GtAgentTaskStage.owner_id.in_(ids))  # type: ignore[attr-defined]
+        .aio_execute()
+    )
     return sorted({row.task_id for row in rows})
 
 

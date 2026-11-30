@@ -66,6 +66,32 @@ async def append_event(
     return event
 
 
+async def has_claimed_event(task_id: int) -> bool:
+    """该任务是否存在「已认领」事件：`to_status IN ('IN_PROGRESS', 'REVIEWING')`。
+
+    用途（设计 §2.2）：`_is_claimed` 在唯一歧义态 `ON_HOLD & current_stage == 0 &
+    stages[0] == ACTIVE` 时需要区分「认领后搁置」与「0022 存量回填的创建即搁置」。
+    只查 `to_status`、不查 `action_type`：`0022` 之前的历史事件 `action_type` 为 NULL，
+    而「持有棒流转」必然写过这两种 `to_status`——这是零 Migrate 方案能成立的事实基础。
+    走 `task_id` 索引 + `LIMIT 1`，O(1) 代价。
+    """
+    row = await (
+        GtAgentTaskEvent
+        .select(GtAgentTaskEvent.id)
+        .where(
+            (GtAgentTaskEvent.task_id == task_id)
+            & (
+                GtAgentTaskEvent.to_status.in_(  # type: ignore[attr-defined]
+                    [TaskStatus.IN_PROGRESS.name, TaskStatus.REVIEWING.name]
+                )
+            )
+        )
+        .limit(1)
+        .aio_first()
+    )
+    return row is not None
+
+
 async def list_events(
     task_id: int,
     *,

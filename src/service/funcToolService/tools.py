@@ -8,7 +8,7 @@ from zoneinfo import ZoneInfo
 from constants import (
     AgentClearField, ALLOWED_AGENT_CLEAR_FIELDS, ALLOWED_DEPT_CLEAR_FIELDS, ALLOWED_ROOM_CLEAR_FIELDS,
     AgentStatus, ScheduleJobType, CONTAINER_SELF_MOUNT_PATH, CONTAINER_SHARED_MOUNT_PATH,
-    ClearField, DeptClearField, DriverType, EmployStatus, ExecEnv, RoleTemplateType, RoomClearField,
+    DeptClearField, DriverType, EmployStatus, ExecEnv, RoleTemplateType, RoomClearField,
     RoomState, RoomType, SpecialAgent, TaskStatus, ToolVisibility,
 )
 from exception import TogoException
@@ -2618,40 +2618,42 @@ async def finish_action(_context: ToolCallContext = None, confirm_no_need_talk: 
         agent_task_id = _context.schedule_job.task_data.get("agent_task_id")
         agent_task = await gtAgentTaskManager.get_task(agent_task_id) if agent_task_id else None
         if agent_task is not None:
-            is_assignee = agent_task.assignee_id == _context.agent_id
-            is_reviewer = taskService.is_task_reviewer(agent_task, _context.agent_id)
-
-            if is_assignee and agent_task.status in (TaskStatus.TODO, TaskStatus.IN_PROGRESS):
-                logger.warning(f"finish_action 被拒绝，协作任务仍为 {agent_task.status.value}: agent_id={_context.agent_id}, agent_task_id={agent_task_id}")
-                # 取消权限单一口径见 `taskService.can_cancel`（创建人或验收人）。
-                # 执行人通常两者都不是，给它「改为 CANCELLED」只会换来 permission_denied；
-                # 随后 finish_action 再被拒 → 重试耗尽 → Agent FAILED。
-                # 两句文案复用 `prompts.py` 的常量，**不在这里另抄一份**——多处拷贝分叉正是本次缺陷的成因。
+            # 单一真值（设计 §4.2）：接力棒是否仍在本 Agent 手上且未处理。
+            # 旧的 is_assignee / is_reviewer 双分支在多段执行链（[EXEC(A), EXEC(B)]）上
+            # 认不出 B，在交棒后又会把 A 认成还要干活的人。
+            still_holding = (
+                agent_task.current_owner_id == _context.agent_id
+                and agent_task.status in (TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REVIEWING)
+            )
+            if still_holding:
+                logger.warning(
+                    f"finish_action 被拒绝，接力棒仍在本 Agent 手上: agent_id={_context.agent_id}, "
+                    f"agent_task_id={agent_task_id}, status={agent_task.status.value}"
+                )
+                # 取消权限与执行侧同源（`taskService.can_cancel` 内部走 `_is_claimed`）：
+                # 给一条必然被拒的指令 → 重试耗尽 → Agent FAILED（#187 现场）。
                 cancel_instruction = (
-                    TODO_TASK_CANCEL_INSTRUCTION if taskService.can_cancel(agent_task, _context.agent_id)
+                    TODO_TASK_CANCEL_INSTRUCTION
+                    if await taskService.can_cancel(agent_task, _context.agent_id)
                     else TODO_TASK_NO_CANCEL_INSTRUCTION
                 )
+                current_stage = agent_task.current_stage or 0
+                reject_hint = ""
+                if current_stage > 0:
+                    reject_hint = (
+                        f"- 审核不通过 / 需要前序返工：调用 `update_task(task_id={agent_task.id}, "
+                        f'action="reject", target_stage=0, note="打回原因")`'
+                        f"（target_stage 可选范围 0 .. {current_stage - 1}）。\n"
+                    )
                 return {
                     "success": False,
                     "message": f"""\
-finish 失败，你负责执行的任务【{agent_task.title}】状态仍为 {agent_task.status.value}，尚未处理完毕。
+finish 失败，接力棒当前仍在你手上：任务【{agent_task.title}】状态为 {agent_task.status.value}，尚未处理完毕。
 
-请先完成任务处理：
-- 若已完成，请调用 `update_task` 将状态改为 REVIEWING（有验收人时）或 DONE，并在 `note` 中写明结果。
-- 若需暂缓（本轮无法完成），请调用 `update_task` 将状态改为 ON_HOLD。
+请先处理本棒：
+- 完成本棒产出 / 审核通过：调用 `update_task(task_id={agent_task.id}, action="advance", note="结果说明")`；若当前已是最后一个节点，这一步会直接完成整单。
+{reject_hint}- 若需暂缓（外部阻塞，本轮无法完成）：调用 `update_task(task_id={agent_task.id}, action="hold", note="阻塞原因")`。
 {cancel_instruction}
-完成后再调用 finish_action。""",
-                }
-            elif is_reviewer and agent_task.status == TaskStatus.REVIEWING:
-                logger.warning(f"finish_action 被拒绝，协作任务待验收: agent_id={_context.agent_id}, agent_task_id={agent_task_id}")
-                return {
-                    "success": False,
-                    "message": f"""\
-finish 失败，你负责验收的任务【{agent_task.title}】依然为 reviewing状态，未完成审核。
-
-请先完成验收：
-- 验收通过：请调用 `update_task` 将状态改为 DONE。
-- 打回重做：请调用 `update_task` 将状态改为 IN_PROGRESS。
 完成后再调用 finish_action。""",
                 }
         logger.info(f"Agent 结束协作任务行动: agent_id={_context.agent_id}")
@@ -2705,32 +2707,28 @@ finish 失败，你本次行动中，未在收到消息的房间【{room_name}�
 )
 async def create_task(
     title: str,
-    assignee_id: int,
+    stages: list[dict | int],
     description: str = '',
-    reviewer_id: Optional[int] = None,
-    stages: Optional[list[dict | int]] = None,
     priority: Literal["HIGH", "NORMAL", "LOW"] = "NORMAL",
     parent_id: Optional[int] = None,
     depends_on: Optional[list[int]] = None,
     room_id: Optional[int] = None,
-    status: Optional[Literal["TODO", "ON_HOLD"]] = None,
+    hold_on_create: bool = False,
     note: str = '',
     _context: Optional[ToolCallContext] = None,
 ) -> dict:
-    """创建协作任务（**不会唤醒执行人**，需另发 send_chat_msg 通知对方）。
+    """创建协作任务（**不会唤醒首棒执行人**，需另发 send_chat_msg 通知对方）。
 
     Args:
         title: 任务标题
-        assignee_id: 执行人 Agent ID（只能是自己或自己的直接/间接下属）
+        stages: 有序工作流节点链 `[首棒, 后续棒...]`（必填）：每项为 `owner_id` 整数或 {"owner_id": int, "node_type": "EXECUTION"|"REVIEW", "name": "节点名"}。**第 1 项必为执行节点**，负责人只能是自己或自己的直接/间接下属；后续项的整数简写默认是**审核节点**，显式传 "EXECUTION" 即多段执行接力。例：stages=[7] 单人执行；stages=[7, 9] 执行+审核；stages=[{"owner_id": 7, "name": "后端"}, {"owner_id": 8, "node_type": "EXECUTION", "name": "前端联调"}, {"owner_id": 9, "name": "测试验收"}]。每个节点负责人必须是本团队在职成员。
         description: 任务描述，含上下文、约束和交付标准
-        reviewer_id: 完成时若需要他人验收，则设置验收人 Agent ID，不填则无需验收流程；不能与 assignee_id 相同（同一人无需设置验收）
-        stages: 多级工作流节点列表（**与 reviewer_id 互斥**）：每项为 {"owner_id": int, "node_type": "REVIEW"|"EXECUTION", "name": "组长初审"}，也可简写为 owner_id 整数（默认为 REVIEW 审核节点）。节点 0 恒为执行人（assignee_id），无需在 stages 里重复。例：stages=[{"name":"组长初审","owner_id":7},{"name":"总监终审","owner_id":9}] ⇒ 节点链 [执行 → 组长初审 → 总监终审]。每个节点负责人必须是本团队在职成员。
         priority: 优先级，HIGH / NORMAL / LOW，默认 NORMAL
         parent_id: 父任务 ID，用于任务树拆解。除了 Operator 直接下达的任务，其他任务应按拆解关系设置父任务 ID，使所有任务能形成以 Operator 任务为根的任务树
         depends_on: 依赖的任务 ID 列表。非空且其中任一尚未 DONE 时，新任务初始状态为 PENDING（依赖全部 DONE 后自动转 TODO）；为空则初始状态为 TODO
         room_id: 关联房间 ID，便于溯源
-        status: 指定初始状态，可选 TODO / ON_HOLD。ON_HOLD 表示创建即搁置（优先于依赖推导）；TODO 与省略等价，由系统按 depends_on 自动判断（有未完成依赖为 PENDING，否则 TODO）
-        note: 创建说明，写入创建事件；status=ON_HOLD 时作为「当前搁置原因」
+        hold_on_create: 创建即搁置：true 时任务初始状态为 ON_HOLD（note 即搁置原因），优先于依赖推导；恢复（action="resume"）时按依赖与认领情况回到 PENDING / TODO
+        note: 创建说明，写入创建事件；hold_on_create=true 时作为「当前搁置原因」
     """
     import service.taskService as taskService
 
@@ -2742,19 +2740,16 @@ async def create_task(
         team_id=team_id,
         creator_id=_context.agent_id,  # type: ignore[union-attr]
         title=title,
-        assignee_id=assignee_id,
-        description=description,
-        reviewer_id=reviewer_id,
         stages=stages,
+        description=description,
         priority=priority,
         parent_id=parent_id,
         depends_on=[int(x) for x in (depends_on or [])],
         room_id=room_id,
-        status=status,
+        hold_on_create=hold_on_create,
         note=note,
     )
-    # 建单**不会**唤醒执行人（设计 §2.2）：提示归工具自己，不再由 console 的
-    # `success_hint` 钩子追加 —— 直调工具与命令行两条入口说同一句话。
+    # 建单**不会**唤醒执行人：提示归工具自己，直调工具与 console 两条入口说同一句话。
     if isinstance(result, dict) and result.get("success"):
         hint = "建单不会自动唤醒执行人：请另发 send_chat_msg 通知对方（本命令不会替你通知）。"
         result = dict(result)
@@ -2769,21 +2764,16 @@ async def create_task(
     console=(
         ConsoleCommand("task", "update", payload=True, args=(
             Arg(Target("task_id", type=int), positional=True, required=True),
-            Arg(Target("new_status"), alias="status"),
-            Arg(Target("clear_fields"), alias="remove-field"),
-            Arg(Target("workflow_action"), alias="action"),
+            Arg(Target("action")),
         )),
     ),
 )
 async def update_task(
     task_id: int,
-    new_status: Optional[
-        Literal["TODO", "PENDING", "IN_PROGRESS", "ON_HOLD", "REVIEWING", "DONE", "CANCELLED"]
+    action: Optional[
+        Literal["claim", "advance", "reject", "hold", "resume", "cancel", "comment"]
     ] = None,
     note: str = '',
-    reviewer_id: Optional[int] = None,
-    clear_fields: Optional[list[ClearField]] = None,
-    workflow_action: Optional[Literal["advance", "reject"]] = None,
     target_stage: Optional[int] = None,
     append_stages: Optional[list[dict | int]] = None,
     remove_stage_index: Optional[int] = None,
@@ -2791,24 +2781,20 @@ async def update_task(
     depends_on: Optional[list[int]] = None,
     _context: Optional[ToolCallContext] = None,
 ) -> dict:
-    """更新协作任务：交棒/打回、调整工作流节点、追加评论、修改验收人，或修改依赖（任何团队成员都可以追加评论）。
+    """更新协作任务：按动作动词流转（交棒/打回/搁置/恢复/取消/评论），或编排节点链与依赖（任何团队成员都可以评论）。
 
-    **一次调用只能做一件事**：状态流转（new_status）、workflow_action、节点调整
-    （append_stages / remove_stage_index / reassign_stage）、验收人变更、依赖变更，
-    五类同时给会被拒绝。
+    **一次调用只能做一件事**：动作（action）、追加节点（append_stages）、删除节点（remove_stage_index）、
+    节点换人（reassign_stage）、依赖变更（depends_on）互斥，同时给多个会被拒绝。
 
     Args:
         task_id: 任务 ID
-        new_status: 目标状态，可选 TODO、PENDING、IN_PROGRESS、ON_HOLD、REVIEWING、DONE、CANCELLED；省略或等于当前状态表示追加评论。权限：提交验收（→REVIEWING）只能由执行人发起，且任务须设有验收人；通过或打回验收（REVIEWING→DONE、REVIEWING→IN_PROGRESS）只能由验收人操作；取消（→CANCELLED）只能由验收人或创建人操作；其余流转只能由执行人操作。终态 DONE、CANCELLED 不可流转，只能追加评论；设有验收人的任务不能绕过验收直接到 DONE；依赖任务未全部 DONE 时 PENDING 不能转为 IN_PROGRESS。
-        note: 本次流转的说明；追加评论时必填，作为评论正文。修改验收人时作为变更原由写入时间线（可选）。
-        reviewer_id: 把验收人设为该团队成员（写时间线一条「验收人变更：旧 → 新」）。只有任务创建人或当前验收人可以操作，执行人不能操作；不能设成执行人自己；与当前验收人相同时不写事件。省略表示不改验收人。**不能与状态流转（非自环的 new_status）在同一次调用里做**。
-        workflow_action: 工作流动作（v3 单棒接力）。advance=交棒给下一节点（已是末节点则任务 DONE）；reject=打回任意前序节点（必须同时给 note 说明原因）。只有**当前持棒人**（接力棒现在在谁手上，见 get_task_detail 的 current_owner_id）可以执行。纯顺序推进类任务（只有 1 个节点，或当前在最后一个节点）用 new_status=DONE 等价；其余请优先用本参数，它不需要你猜状态。
-        target_stage: reject 的目标节点序号（0 .. current_stage-1），省略时默认打回节点 0。只能与 workflow_action="reject" 一起用。
-        append_stages: 后置加签：在当前节点链末尾追加节点，格式同 create_task 的 stages。认领后只能由当前持棒人追加（REVIEW 节点允许加签，这是唯一「增加把关」的合法途径）。
-        remove_stage_index: 删除未开始的节点序号。**REVIEW 节点任何情况都不可删除**（防绕过审批红线）；认领后才能删未开始的 EXECUTION 节点，只有当前持棒人可删；不能删当前或已通过的节点。节点 0（执行人）不可删除，换人请用 reassign_stage。
-        reassign_stage: 节点换人：{"stage_index": 1, "owner_id": 9}。用于「当前/后续未完成节点交接换人」，新负责人必须是本团队在职成员。
-        clear_fields: 要清除（置空）的字段名列表，白名单当前仅 "reviewer_id"。clear_fields=["reviewer_id"] 表示撤销验收人（置空）：只有任务创建人可以操作，任务处于 REVIEWING 时不允许（会导致无人能通过验收），不能与状态流转或 reviewer_id 同时给。传空数组 [] 视为「未提供」，不会撤销任何字段（注意这与 list_tasks 的 status=[] 语义相反：status=[] 是「过滤条件写了个空的」，意图不明故报错；clear_fields=[] 是「没要清任何字段」，意图明确故等价省略）。白名单之外的字段名会被拒绝并返回 error_code="invalid_clear_field"。
-        depends_on: 修改任务依赖（**三态，务必区分**）：①**省略本参数 = 不改依赖**；②**显式传 [] = 清空依赖**；③传 [1, 2] = 整体替换为新依赖列表（不是增量追加）。只有**任务创建人**能改。拒绝条件（错误码全部 `task_depends_on_*` 前缀）：目标任务不存在/不属于本团队（task_depends_on_invalid_target）、成环（task_depends_on_cycle，自依赖与直接环、间接环合并成同一码，具体是哪种写在 message 里：`self` 或 `#a -> #b -> #a`）、任务已 DONE/CANCELLED（task_depends_on_terminal）、非创建人（task_depends_on_not_creator）、形态非法（task_depends_on_invalid_input：只接受任务 ID 数组，`"12"` / `[true]` 这类会被拒，不会被猜成 1、2 号任务）。状态联动：依赖全部完成或已清空且任务为 PENDING ⇒ 自动转 TODO；给 TODO 任务加未完成依赖 ⇒ 回到 PENDING；已 IN_PROGRESS/REVIEWING 的任务**状态不变**（时间线会记录「当前存在未完成依赖」）。时间线写一条「依赖变更：旧 → 新（原由）」事件。不能与状态流转/节点调整/验收人变更同一次调用。
+        action: 动作动词（传意图即可，目标状态由引擎计算）：claim=认领首棒（TODO→在途）；advance=完成本棒并交棒（末节点则整单 DONE）；reject=打回前序节点（需 note）；hold=搁置；resume=恢复（搁置前未认领则回 TODO）；cancel=取消；comment=追加评论。除 claim/comment 外均只有**当前持棒人**（见 get_task_detail 的 current_owner_id）可执行；取消在未认领时仅创建人、认领后仅持棒人。
+        note: 说明：advance 写结果、reject 必填原因、hold 写阻塞原因、comment 为评论正文。
+        target_stage: 仅配合 action="reject"：打回目标节点序号，合法范围 0 .. current_stage-1，省略默认 0。
+        append_stages: 后置加签：在节点链末尾追加节点，格式同 create_task 的 stages（整数简写默认审核节点）。认领后只有当前持棒人可加；非创建人不能把审核节点加到自己或首棒负责人名下（防自审）。
+        remove_stage_index: 删除未开始的节点序号。节点 0 与已过节点不可删；认领后 REVIEW 节点一律不可删（防绕过审批）。
+        reassign_stage: 节点换人：{"stage_index": 1, "owner_id": 9}。只能改当前或后续节点；首棒新负责人须是自己或下属；非创建人的持棒人不能改后续审核节点的负责人。
+        depends_on: 修改任务依赖（**三态，务必区分**）：①**省略本参数 = 不改依赖**；②**显式传 [] = 清空依赖**；③传 [1, 2] = 整体替换为新依赖列表（不是增量追加）。只有**任务创建人**能改。拒绝条件（错误码全部 `task_depends_on_*` 前缀）：目标任务不存在/不属于本团队（task_depends_on_invalid_target）、成环（task_depends_on_cycle）、任务已 DONE/CANCELLED（task_depends_on_terminal）、非创建人（task_depends_on_not_creator）、形态非法（task_depends_on_invalid_input）。状态联动：依赖全部完成或已清空且任务为 PENDING ⇒ 自动转 TODO；给 TODO 任务加未完成依赖 ⇒ 回到 PENDING；已 IN_PROGRESS/REVIEWING 的任务状态不变。
     """
     import service.taskService as taskService
 
@@ -2816,30 +2802,17 @@ async def update_task(
     if not ok:
         return toolResult.failure("无法获取团队上下文", toolResult.MISSING_CONTEXT)
 
-    # 「什么都没给」必须显式拒绝（#187 裁定①的附加硬要求：不许静默成功）。
-    # P0 之前这条判定在 console 层（`_effective_action_names`），console 收敛成纯转发后
-    # 由工具自己兜——否则一次空调用会被服务层报成 `empty_note`（文案在讲「追加评论必须
-    # 填 note」，而调用方其实什么都没给，会把人往错误方向带）。
-    # 判定看**是否真的构成变更**，不看参数个数：`note=''` / `note='   '` 不写任何事件。
+    # 「什么都没给」显式拒绝（不许静默成功）：判定看**是否构成变更**，不看参数个数。
     # `depends_on` 例外：显式 `[]` 是「清空依赖」，属于真实变更，所以只判 `is None`。
-    given = (
-        new_status,
-        note,
-        reviewer_id,
-        clear_fields,
-        workflow_action,
-        target_stage,
-        append_stages,
-        remove_stage_index,
-        reassign_stage,
-    )
+    given = (action, note, target_stage, append_stages, remove_stage_index, reassign_stage)
     if all(_is_blank_update_value(value) for value in given) and depends_on is None:
         return {
             "success": False,
             "error_code": "no_update_action",
             "message": (
-                "update_task 没有可执行的动作：请至少给出一个要改的字段"
-                "（或用 depends_on=[] 显式清空依赖）。"
+                "update_task 没有可执行的动作：请给出 action（claim/advance/reject/hold/resume/cancel/comment）、"
+                "节点编排参数（append_stages / remove_stage_index / reassign_stage）、"
+                "依赖变更（depends_on），或评论内容（note）。"
             ),
         }
 
@@ -2847,11 +2820,8 @@ async def update_task(
         team_id=team_id,
         caller_id=_context.agent_id,  # type: ignore[union-attr]
         task_id=task_id,
-        new_status=new_status,
+        action=action,
         note=note,
-        reviewer_id=reviewer_id,
-        clear_fields=clear_fields,
-        workflow_action=workflow_action,
         target_stage=target_stage,
         append_stages=append_stages,
         remove_stage_index=remove_stage_index,
@@ -2944,32 +2914,25 @@ async def list_task_events(
     ),
 )
 async def list_tasks(
-    assignee: Optional[int] = None,
-    reviewer: Optional[int] = None,
-    scope: Optional[Literal["self", "team"]] = None,
+    view: Optional[Literal["holding", "upcoming", "participated", "team"]] = None,
+    owner_id: Optional[int] = None,
     status: Optional[
         list[Literal["TODO", "PENDING", "IN_PROGRESS", "ON_HOLD", "REVIEWING", "DONE", "CANCELLED"]]
     ] = None,
     title_keyword: Optional[str] = None,
     open_only: bool = True,
     limit: Optional[int] = None,
-    mine: bool = False,
-    include_upcoming: bool = False,
     _context: Optional[ToolCallContext] = None,
 ) -> dict:
-    """查询协作任务列表。assignee / reviewer / scope / title_keyword / mine 至少传其一；返回按最新在前，total > count 表示被截断。
-    每个任务含 assignee_name / reviewer_name，无需再查 Agent 名字。
+    """查询协作任务列表。默认看「当前持棒待办」；返回按最新在前，total > count 表示被截断；每项含 assignee_name / reviewer_name / current_owner_name。
 
     Args:
-        assignee: 按执行人 Agent ID 过滤
-        reviewer: 按验收人 Agent ID 过滤
-        scope: self=与我相关的任务；team=我可见范围内的任务
-        title_keyword: 按任务标题搜（子串匹配）：如 "登录" 能命中标题含「登录」的任务；大小写不敏感，匹配不到时返回空列表
+        view: 视角（省略时：无 owner_id 且给了 title_keyword ⇒ team，其余 ⇒ holding）：holding=此刻接力棒在我手上的任务；upcoming=我的待办 + 后续节点即将轮到我；participated=我参与过的（创建 / 当前持棒 / 任意节点负责人）；team=我管理范围内的任务（Root Leader 看全团队）。
+        owner_id: 查看指定成员的任务（默认调用者本人）；与 view 组合使用。
         status: 按状态过滤，传状态数组（如 ["TODO","DONE"]）。有效值（大写）TODO / PENDING / IN_PROGRESS / ON_HOLD / REVIEWING / DONE / CANCELLED；数组含非法值时整单报错并列出非法项（不静默丢弃）；指定时 open_only 不生效
+        title_keyword: 按任务标题搜（子串匹配）：如 "登录" 能命中标题含「登录」的任务；大小写不敏感，匹配不到时返回空列表
         open_only: 只返回未完结任务（排除 DONE / CANCELLED），默认 True
         limit: 本次返回条数，默认 20，取值 1-50，超出范围按边界收敛（实际生效值在返回体 limit 字段回显）
-        mine: 「我的待办」视图（v3 推荐写法）：只返回**接力棒当前正轮到我处理**的任务（current_owner_id = 我）。多级工作流下这比 scope="self" 更精确——scope="self" 返回「我参与任一节点」的全部任务，mine=True 只返回现在该我说话的。
-        include_upcoming: 配合 mine=True：除当前待办外，再包含「后续节点有我但还没轮到」的在途任务（提前预知要接手的活）。单独使用会报 invalid_filter_combo。
     """
     import service.taskService as taskService
 
@@ -2980,39 +2943,25 @@ async def list_tasks(
     # 纯空白关键字不算过滤条件：`LIKE '%%'` 会匹配全部任务，等于静默取消过滤。
     title_keyword = (title_keyword or "").strip() or None
 
-    # 过滤项全缺时在**函数内**补 `scope="self"`（设计 §2.2）：这是「我的待办」这个
-    # 最常用口径，但补完必须显式说明（`auto_filled_filters` + message）——静默改口径
-    # 会让模型以为拿到的是全团队列表，比直接报错更贵。
-    auto_filled: dict[str, Any] = {}
-    if assignee is None and reviewer is None and scope is None and title_keyword is None and not mine:
-        scope = "self"
-        auto_filled["scope"] = "self"
+    # 智能默认**只在工具层**做（设计 §3.3 严格分层）：服务层 `view=None` 是 Web 团队页
+    # 的「全团队」内部契约，绝不能默认成 holding（`TeamTasksHandler` 会因 caller_id=None
+    # 直接报 missing_target）。
+    effective_view = view
+    if effective_view is None:
+        effective_view = "team" if (title_keyword is not None and owner_id is None) else "holding"
 
-    result = await taskService.list_tasks(
+    return await taskService.list_tasks(
         team_id=team_id,
-        assignee_id=assignee,
-        reviewer_id=reviewer,
+        view=effective_view,
+        owner_id=owner_id,
         status=status,
         title_keyword=title_keyword,
         # Agent 侧要「最新在前」，与 Web 列表的优先级排序区分开（DAL 默认值不变）。
         order=gtAgentTaskManager.ORDER_ID_DESC,
         open_only=open_only,
         limit=_clamp_list_tasks_limit(limit),
-        scope=scope,
         caller_id=_context.agent_id if _context is not None else None,
-        mine=mine,
-        include_upcoming=include_upcoming,
     )
-    if auto_filled and isinstance(result, dict):
-        described = "、".join(f"--{name} {value}" for name, value in auto_filled.items())
-        note = (
-            f"过滤项（--assignee / --reviewer / --scope / --kw）全缺，已自动补 {described}；"
-            "其它过滤条件（如 --status）照旧生效，只列与我相关的任务。"
-        )
-        result = dict(result)
-        result["auto_filled_filters"] = dict(auto_filled)
-        result["message"] = f"{result.get('message')}；{note}" if result.get("message") else note
-    return result
 
 
 @tool(visibility=ToolVisibility.TOOL_ONLY)

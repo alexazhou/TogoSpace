@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 from typing import Any, NoReturn, Optional, Sequence
 
-from constants import ALLOWED_CLEAR_FIELDS, ToolVisibility
+from constants import ToolVisibility
 from exception import ForwardToolCall
 from service.roomService import ToolCallContext
 from toolResult import error_result
@@ -79,13 +79,6 @@ def _build_help_summary(specs: Optional[tuple[registry.ResolvedCommand, ...]] = 
     return "\n".join(lines)
 
 
-#: `--remove-field` 可清除字段清单的**占位符**（#187 裁定③a）。
-#:
-#: 不让 help 文案手抄一份字段名：`taskService` 里曾残留一份手写副本遮蔽了派生常量，
-#: 扩 `ClearField` 对运行时毫无影响，而变异自证照样「红」——红错了理由（#181 现场）。
-_CLEAR_FIELDS_PLACEHOLDER = "{ALLOWED_CLEAR_FIELDS}"
-
-
 #: 这张表只放「命令级事实」：参数清单与用法行里推不出来的那些。
 #:
 #: 算不算重复，以渲染出来的 help 文本为准，不看两句话意思是否接近：把已经渲染出来的内容再写一遍，help 里同一件事就出现两次；反过来删表里已有的条目，`test_console_meta` / `test_console_usability_pack` 会变红。全局规则（重复选项、CSV / JSON 等价）的正本在 `_build_help_summary`，这里不重复。
@@ -150,22 +143,20 @@ _HELP_OVERLAY: dict[str, tuple[str, ...]] = {
     "task ls": (
         "只列未完结任务（要含已完结请用 --status 显式列出，如 --status DONE,CANCELLED）。",
         "状态：TODO / PENDING / IN_PROGRESS / ON_HOLD / REVIEWING / DONE / CANCELLED",
-        "过滤项 --assignee / --reviewer / --scope / --kw 全缺时由 list_tasks 自身补 --scope self"
-        "（只查我的待办）并在返回体 auto_filled_filters 里说明；要查全团队请显式给 --scope team。",
+        "省略 --view 时默认 holding（只看此刻接力棒在我手上的任务）；给了 --kw 且没给 --owner-id"
+        "时默认 team；要显式指定用 --view holding / upcoming / participated / team。",
     ),
     "task create": (
         "建单不会自动唤醒执行人：建完请另发 send_chat_msg 通知对方（返回体 hint 字段会再提醒一次）。",
-        "必填 --title / --assignee-id；其余可选。数组/对象型参数（--depends-on）"
-        "建议用 --from payload 传，避免引号被 shell 拆坏。",
+        "必填 --title / --stages；--stages 是节点链，首棒只能是调用者自己或下属，"
+        "后续整数简写默认审核节点。复杂节点链（带 name / node_type）建议用 --from payload 传 JSON，"
+        "避免引号被 shell 拆坏。",
     ),
     "task update": (
-        "撤销验收人用 --remove-field reviewer_id。",
-        "可清除的字段：" + _CLEAR_FIELDS_PLACEHOLDER + "（白名单外的字段会被拒绝并列出候选）。",
-        "⚠️ 数组型选项可重复出现（按出现顺序聚合、去重保序）："
-        "--remove-field a --remove-field b 等价于 --remove-field a,b；"
-        "标量选项重复出现会报 duplicate_option，布尔开关重复无副作用。",
         "不传 note 不会清空已有 note（参数默认空串，不会覆盖）。",
-        "既没有配置输入也没有 --remove-field 时返回 no_update_action（不许静默成功）。",
+        "没有任何动作、编排参数、依赖变更或评论内容时返回 no_update_action（不许静默成功）。",
+        "一次调用只能做一件事：--action 与 --append-stages / --remove-stage-index / "
+        "--reassign-stage / --depends-on 互斥，同时给会被拒绝。",
     ),
     # 「会中断当前行动」是必然性表述（`ToolSpec.self_interrupt`）；工具 docstring 写的是
     # 「可能中断团队内正在执行的任务」，两处措辞不一致属既有事实，本单只报不改（改
@@ -175,13 +166,12 @@ _HELP_OVERLAY: dict[str, tuple[str, ...]] = {
 
 
 def _render_help(text: str) -> str:
-    """占位符在**返回前**替换成当刻的 `ALLOWED_CLEAR_FIELDS`（#187 裁定③a）。
+    """help 文本出口（保留为单点，便于将来统一做占位符替换 / 后处理）。
 
-    候选字段集合因此永远跟着常量走，扩枚举后 help 自动更新，不会退化成快照。
-    模块级 `ALLOWED_CLEAR_FIELDS` 这个名字必须保留：`test_console_task` 用
-    monkeypatch 替换它来验证「候选集合真的源自该常量」。
+    历史上这里替换 `--remove-field` 的字段占位符；`task update` 去掉 `clear_fields`
+    后已经没有需要运行时注入的占位符，故直接返回原文。
     """
-    return text.replace(_CLEAR_FIELDS_PLACEHOLDER, " / ".join(sorted(ALLOWED_CLEAR_FIELDS)))
+    return text
 
 
 def _tool_description(cmd: registry.ResolvedCommand) -> str:

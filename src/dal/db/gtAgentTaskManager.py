@@ -68,42 +68,35 @@ async def get_task(task_id: int) -> GtAgentTask | None:
 
 def _filtered_task_query(
     team_id: int,
-    assignee_id: int | None = None,
-    reviewer_id: int | None = None,
+    *,
     status: TaskStatus | list[TaskStatus] | None = None,
     exclude_statuses: list[TaskStatus] | None = None,
-    agent_ids: list[int] | None = None,
     title_keyword: str | None = None,
     current_owner_id: int | None = None,
     upcoming_task_ids: list[int] | None = None,
+    participated_ids: list[int] | None = None,
+    stage_task_ids: list[int] | None = None,
 ):
-    """构造任务过滤条件（`list_tasks` 与 `count_tasks` **共用同一 where 构造**，
+    """构造任务过滤条件（`list_tasks` 与 `count_tasks` **共用同一 where 构造**）。
 
-    保证「本页列表」与「跨页总数」永远按同一口径筛选，不会两处走偏）。
+    保证「本页列表」与「跨页总数」永远按同一口径筛选，不会两处走偏。
 
-    `agent_ids` 是「可见 Agent 集合」过滤：命中集内**任一**身份即可，
-    即 `assignee_id ∈ agent_ids` **OR** `reviewer_id ∈ agent_ids` ——
-    主管必须能看到「自己作为验收人」的任务，只按 assignee 过滤会漏。
-    与 `assignee_id` / `reviewer_id` 的精确过滤是 **AND** 关系（两者只会在
-    「调用方已给出明确过滤目标」以外的场景出现，同时传属于收紧而非放宽）。
+    `participated_ids` 是 v3 的「参与过」过滤（取代旧的 `agent_ids`）：
+
+        `creator_id ∈ ids` OR `current_owner_id ∈ ids` OR `id ∈ stage_task_ids`
+
+    旧口径 `(assignee_id IN ids) | (reviewer_id IN ids)` 有两个硬伤：中间执行/审核节点的
+    负责人被完全漏掉（多段接力链上 B 既不是 assignee 也不是 reviewer），以及任务交棒后
+    仍按旧 assignee 命中。`stage_task_ids` 由调用方用
+    `gtAgentTaskStageManager.get_task_ids_by_stage_owner` 算好传进来，DAL 不做跨表子查询。
+
+    `current_owner_id` 是「当前持棒人」精确过滤；`upcoming_task_ids` 是「后续节点
+    WAITING 且负责人是我」的任务 id，二者同时给出时取 **OR**（`view="upcoming"`）。
 
     `status` 接受**单值或列表**：列表走 `IN`（任一命中），单值仍走 `==`。
-    单值路径刻意不合并成单元素列表，避免既有 SQL 与断言口径被无谓改动。
-
-    `title_keyword` 按**任务标题**做子串匹配（`LIKE '%kw%'`，SQLite 下 ASCII 大小写
-    不敏感）。空串由调用方拦掉：`LIKE '%%'` 会匹配全部任务，等于静默取消过滤。
-    peewee 的 `contains` 会自动转义 `%` / `_` / `\\`，关键字按字面匹配。
+    `title_keyword` 按任务标题子串匹配，空串由调用方拦掉（`LIKE '%%'` 会匹配全部）。
     """
     query = GtAgentTask.select().where(GtAgentTask.team_id == team_id)
-    if assignee_id is not None:
-        query = query.where(GtAgentTask.assignee_id == assignee_id)
-    if reviewer_id is not None:
-        query = query.where(GtAgentTask.reviewer_id == reviewer_id)
-    if agent_ids is not None:
-        query = query.where(
-            (GtAgentTask.assignee_id.in_(agent_ids))
-            | (GtAgentTask.reviewer_id.in_(agent_ids))
-        )
     if isinstance(status, list):
         if status:  # 空列表不能进 IN（peewee 会生成恒假条件，语义上也应由调用方拦掉）
             query = query.where(GtAgentTask.status.in_(status))
@@ -113,10 +106,21 @@ def _filtered_task_query(
         query = query.where(GtAgentTask.status.not_in(exclude_statuses))
     if title_keyword is not None:
         query = query.where(GtAgentTask.title.contains(title_keyword))
-    # v3：接力棒当前在谁手上（`list_tasks` 的「待办视图」口径）
+
+    if participated_ids is not None:
+        # 空集合 = 什么都没参与 ⇒ 恒假条件（不能用 `id.in_([])`，peewee 的 IN () 行为由
+        # 方言决定，显式写 `False` 更明确）
+        condition = peewee.SQL("0 = 1") if not participated_ids else (
+            (GtAgentTask.creator_id.in_(participated_ids))
+            | (GtAgentTask.current_owner_id.in_(participated_ids))
+        )
+        if stage_task_ids:
+            condition = condition | (GtAgentTask.id.in_(stage_task_ids))
+        query = query.where(condition)
+
     if current_owner_id is not None:
         if upcoming_task_ids:
-            # include_upcoming=True：当前持棒 **OR** 后续节点包含我（WAITING 节点）
+            # view="upcoming"：当前持棒 **OR** 后续节点包含我（WAITING 节点）
             query = query.where(
                 (GtAgentTask.current_owner_id == current_owner_id)
                 | (GtAgentTask.id.in_(upcoming_task_ids))
@@ -150,36 +154,32 @@ def _task_ordering(order: str) -> tuple:
 
 async def list_tasks(
     team_id: int,
-    assignee_id: int | None = None,
-    reviewer_id: int | None = None,
+    *,
     status: TaskStatus | list[TaskStatus] | None = None,
     exclude_statuses: list[TaskStatus] | None = None,
     limit: int = 20,
-    agent_ids: list[int] | None = None,
     title_keyword: str | None = None,
     order: str = ORDER_PRIORITY_FIRST,
     current_owner_id: int | None = None,
     upcoming_task_ids: list[int] | None = None,
+    participated_ids: list[int] | None = None,
+    stage_task_ids: list[int] | None = None,
 ) -> list[GtAgentTask]:
-    """按条件查询任务列表。
+    """按条件查询任务列表（过滤口径见 `_filtered_task_query`）。
 
     `order` 决定排序，**默认值与新增该参数前完全一致**——`taskService.list_tasks`
-    同时被 Web 列表接口（`agentController.py` 的 Agent / Team 任务列表）使用，
-    改默认值会静默翻掉前端顺序，所以其他顺序只能由调用方显式要求：
-    - `ORDER_PRIORITY_FIRST`（默认）：`priority desc, id asc`（HIGH → NORMAL → LOW）；
-    - `ORDER_ID_DESC`：`id desc`（按创建顺序最新在前）；
-    - `ORDER_UPDATED_DESC`：`updated_at desc, id desc`（最近修改在前，Agent 任务卡列表用）。
-    传其他值一律 `ValueError`，不做静默兜底（写错排序不该看起来正常）。
-
-    `agent_ids` 非空时只返回「assignee 或 reviewer 落在集合内」的任务；
-    `None` 表示不加该过滤（行为与新增该参数前完全一致）。
-    `status` 可传单值或列表（列表 = 任一命中）。
-    `title_keyword` 按任务标题子串匹配，`None` 表示不按标题过滤。
+    同时被 Web 列表接口使用，改默认值会静默翻掉前端顺序。
     """
     query = (
         _filtered_task_query(
-            team_id, assignee_id, reviewer_id, status, exclude_statuses, agent_ids, title_keyword,
-            current_owner_id, upcoming_task_ids,
+            team_id,
+            status=status,
+            exclude_statuses=exclude_statuses,
+            title_keyword=title_keyword,
+            current_owner_id=current_owner_id,
+            upcoming_task_ids=upcoming_task_ids,
+            participated_ids=participated_ids,
+            stage_task_ids=stage_task_ids,
         )
         .order_by(*_task_ordering(order))
         .limit(limit)
@@ -189,19 +189,25 @@ async def list_tasks(
 
 async def count_tasks(
     team_id: int,
-    assignee_id: int | None = None,
-    reviewer_id: int | None = None,
+    *,
     status: TaskStatus | list[TaskStatus] | None = None,
     exclude_statuses: list[TaskStatus] | None = None,
-    agent_ids: list[int] | None = None,
     title_keyword: str | None = None,
     current_owner_id: int | None = None,
     upcoming_task_ids: list[int] | None = None,
+    participated_ids: list[int] | None = None,
+    stage_task_ids: list[int] | None = None,
 ) -> int:
     """统计符合条件的任务**总数**（跨页；不受 `limit` 影响，与 `list_tasks` 同一过滤口径）。"""
     return await _filtered_task_query(
-        team_id, assignee_id, reviewer_id, status, exclude_statuses, agent_ids, title_keyword,
-        current_owner_id, upcoming_task_ids,
+        team_id,
+        status=status,
+        exclude_statuses=exclude_statuses,
+        title_keyword=title_keyword,
+        current_owner_id=current_owner_id,
+        upcoming_task_ids=upcoming_task_ids,
+        participated_ids=participated_ids,
+        stage_task_ids=stage_task_ids,
     ).aio_count()
 
 
@@ -228,48 +234,23 @@ async def get_tasks_by_ids(task_ids: list[int]) -> list[GtAgentTask]:
 
 
 async def get_first_active_task(agent_id: int) -> GtAgentTask | None:
-    """获取 Agent 最早的待处理任务（按 ID 升序）。
+    """获取 Agent 当前持棒的最早任务（按 ID 升序）；没有则 None。
 
-    口径（#253 S-5 收紧）：
-    - `TODO`：还没认领，按 v2 的 `assignee_id` 判定；
-    - `IN_PROGRESS` / `REVIEWING`（在途）：**以 `current_owner_id` 为唯一真值** ——
-      多级链上「棒」可能已经不在 assignee/reviewer 手里了；
-    - 仅当 `current_owner_id IS NULL`（v3 之前的历史行，防御性分支）才退化到 v2 的
-      `assignee_id` / `reviewer_id` 两列。
-
-    原缺陷：把 v2 的 `(assignee_id=我 & status IN [TODO, IN_PROGRESS])` 与
-    `current_owner_id=我` 直接 `OR` 起来 —— 多级 EXECUTION 链 `[EXEC(A), EXEC(B), …]`
-    棒已传到 B（`status=IN_PROGRESS, current_owner_id=B, assignee_id=A`）时，
-    A 仍会被命中并拿到一个「幽灵待办」被调度唤醒。
+    唯一真值（设计 §4.1）：`current_owner_id == agent_id AND status IN (TODO, IN_PROGRESS,
+    REVIEWING)`。**不再**把 v2 的 `assignee_id` 并进来——多段执行链 `[EXEC(A), EXEC(B)]`
+    棒已交到 B 时，A 的 `assignee_id` 仍等于自己，旧 `OR` 写法会给 A 造出一个「幽灵待办」
+    并被调度唤醒（这正是多执行节点跳过回合 Bug 的一半成因）。
     """
     return await (
         GtAgentTask
         .select()
         .where(
-            # TODO：未认领，按 v2 的 assignee 口径
-            (
-                (GtAgentTask.assignee_id == agent_id) &
-                (GtAgentTask.status == TaskStatus.TODO)
-            ) |
-            # 在途：当前持棒人是唯一真值（多级链上 A 已交棒给 B 后，A 不该再被唤醒）
-            (
-                (GtAgentTask.current_owner_id == agent_id) &
-                (GtAgentTask.status.in_([TaskStatus.IN_PROGRESS, TaskStatus.REVIEWING]))  # type: ignore[attr-defined]
-            ) |
-            # 兼容退化：仅当游标列为空（历史行）时才看 v2 两列
-            (
-                (GtAgentTask.current_owner_id.is_null()) &
-                (
-                    (
-                        (GtAgentTask.assignee_id == agent_id) &
-                        (GtAgentTask.status == TaskStatus.IN_PROGRESS)
-                    ) |
-                    (
-                        (GtAgentTask.reviewer_id == agent_id) &
-                        (GtAgentTask.status == TaskStatus.REVIEWING)
-                    )
+            (GtAgentTask.current_owner_id == agent_id)
+            & (
+                GtAgentTask.status.in_(  # type: ignore[attr-defined]
+                    [TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REVIEWING]
                 )
-            ),
+            )
         )
         .order_by(GtAgentTask.id.asc())  # type: ignore[attr-defined]
         .aio_first()
