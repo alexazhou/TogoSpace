@@ -1318,9 +1318,9 @@ class TestConsoleTool(_ConsoleViaRegistry, ServiceTestCase):
         assert saved is not None and saved.responsibility == "cc6 改过", "冲突时不能写库"
 
     async def test_cc6_alias_conflict_uses_normalized_real_name(self):
-        """别名 `--remove-field` 与 JSON 真名 `clear_fields` 按归一后的真名判冲突。"""
+        """kebab 形态 `--depends-on` 与 JSON 真名 `depends_on` 按归一后的真名判冲突。"""
         result = await self._call(
-            "task update 1 --remove-field reviewer_id '{\"clear_fields\":[\"reviewer_id\"]}'",
+            "task update 1 --depends-on 2 '{\"depends_on\":[3]}'",
             _context=self._ctx(),
         )
         assert result["success"] is False

@@ -68,11 +68,11 @@ NON_OPTIONAL_BUT_DEFAULTED: list[tuple[str, str]] = [
     ("create_task", "description"),
     ("create_task", "priority"),
     ("create_task", "note"),
+    # #417：创建即搁置（取代 `status="ON_HOLD"`），`bool=False` 且有默认值
+    ("create_task", "hold_on_create"),
     ("update_task", "note"),
     ("get_task_detail", "event_limit"),
     ("list_task_events", "limit"),
-    ("list_tasks", "include_upcoming"),
-    ("list_tasks", "mine"),
     ("list_tasks", "open_only"),
     ("memory_list", "include_archived"),
     ("memory_search", "limit"),
@@ -131,10 +131,7 @@ OPTIONAL_WITH_DEFAULT: list[tuple[str, str]] = [
     ("create_container", "note"),
     ("create_task", "depends_on"),
     ("create_task", "parent_id"),
-    ("create_task", "reviewer_id"),
     ("create_task", "room_id"),
-    ("create_task", "stages"),
-    ("create_task", "status"),
     ("delete_container", "container_id"),
     ("delete_container", "record_id"),
     ("delete_dept", "dept_id"),
@@ -150,12 +147,12 @@ OPTIONAL_WITH_DEFAULT: list[tuple[str, str]] = [
     ("get_time", "timezone"),
     ("list_role_templates", "keywords"),
     ("list_task_events", "before_id"),
-    ("list_tasks", "assignee"),
     ("list_tasks", "limit"),
-    ("list_tasks", "reviewer"),
-    ("list_tasks", "scope"),
+    # #417：`view` / `owner_id` 取代 `assignee` / `reviewer` / `scope` / `mine` / `include_upcoming`
+    ("list_tasks", "owner_id"),
     ("list_tasks", "status"),
     ("list_tasks", "title_keyword"),
+    ("list_tasks", "view"),
     # #202：`mcp_call` 的 3 个 `Optional[...] = None` 参数（`action` 有默认值但注解
     # 不含 None，属另一张表）。
     #
@@ -220,16 +217,15 @@ OPTIONAL_WITH_DEFAULT: list[tuple[str, str]] = [
     ("update_room", "max_rounds"),
     ("update_room", "member_names"),
     ("update_room", "name"),
+    # #417：`action` 动词取代 `new_status` / `workflow_action`；`reviewer_id` /
+    # `clear_fields` 随 v2 验收人兼容层一起删除（改审核人走 `reassign_stage`）。
+    ("update_task", "action"),
     ("update_task", "append_stages"),
-    ("update_task", "clear_fields"),
     # #298：`depends_on: Optional[list[int]] = None`（省略=不改；`[]`=清空）
     ("update_task", "depends_on"),
-    ("update_task", "new_status"),
     ("update_task", "reassign_stage"),
     ("update_task", "remove_stage_index"),
-    ("update_task", "reviewer_id"),
     ("update_task", "target_stage"),
-    ("update_task", "workflow_action"),
     # #224→#273：MCP 注册表四工具的 Optional + None 默认参数（kind/note/overwrite 等
     # 「有默认值但注解不含 None」的进 NON_OPTIONAL_BUT_DEFAULTED 另一张表）。
     ("save_mcp_server", "name"),
@@ -556,11 +552,16 @@ def test_field_lists_match_signatures() -> None:
         assert has_none is expected, (tool_name, param_name, hints[param_name])
 
     # #315 P0（变化 a）：删掉 4 个 `overwrite`（字段已删）⇒ 26 → 22。
-    assert len(NON_OPTIONAL_BUT_DEFAULTED) == 22
+    # #417：-2（`list_tasks.include_upcoming` / `list_tasks.mine` 随 v2 兼容层删除）
+    #       +1（`create_task.hold_on_create` 取代 `status="ON_HOLD"`）⇒ 22 → 21。
+    assert len(NON_OPTIONAL_BUT_DEFAULTED) == 21
     # #314：88 - 3（`mcp_call` 的 args/extra/tool）+ 6（`openapi_call` / `graphql_call`
     # 各 3 个同名字段）= 91。
     # #315 P0（变化 a）：`save_*` 拆分后 Optional+默认参数 91 → 99。
-    assert len(OPTIONAL_WITH_DEFAULT) == 99
+    # #417：-10（`create_task.reviewer_id/stages/status`、`list_tasks.assignee/reviewer/scope`、
+    #       `update_task.clear_fields/new_status/reviewer_id/workflow_action` 删除）
+    #       +3（`list_tasks.view`/`owner_id`、`update_task.action` 新增）⇒ 99 → 92。
+    assert len(OPTIONAL_WITH_DEFAULT) == 92
 
 
 def test_field_lists_cover_every_optional_param() -> None:
@@ -683,21 +684,24 @@ async def test_console_payload_null_is_accepted() -> None:
 async def test_optional_enum_param_keeps_null_accepted() -> None:
     """`Optional[Literal[...]]` 的 null 必须放行（扁平化陷阱的钉子）。
 
-    `create_task.status` / `list_tasks.scope` 的 schema 是
+    `update_task.action` / `list_tasks.view` 的 schema 是
     `{"anyOf": [{"enum": [...], "type": "string"}, {"type": "null"}]}`。
     若把这种形态扁平化成 `{"enum": [...], "type": ["string", "null"]}`，jsonschema 会
     对 `null` 实例先查 `enum`（null 不在其中）而报错 ⇒ 这两个合法用法被误杀。
     这条用例同时证明「`anyOf` 分支里的 enum 仍能拦住野值」（不是用「放行一切 null」
     换来的）。
+
+    #417：原用 `create_task.status` / `list_tasks.scope`，两字段随 v2 兼容层删除；
+    换成同一形态的两个现役字段（`Optional[Literal[...]]` + 默认 None）。
     """
 
-    for tool_name, param_name in (("create_task", "status"), ("list_tasks", "scope")):
+    for tool_name, param_name in (("update_task", "action"), ("list_tasks", "view")):
         accepted = await _inject_null(tool_name, param_name)
         assert accepted.get("error_code") != toolArgsValidation.INVALID_TOOL_ARGS, accepted
 
     # 同一字段喂野字符串仍必须被拦（enum 没丢）。
     illegal = await funcCore.run_tool_call(
-        '{"title": "t", "assignee_id": 38, "status": "__not_a_status__"}', _ctx("create_task")
+        '{"task_id": 1, "action": "__not_an_action__"}', _ctx("update_task")
     )
     assert illegal.get("error_code") == toolArgsValidation.INVALID_TOOL_ARGS, illegal
     # 文案必须与 #195 之前**逐字同形**：「只能取 [...] 之一」，而不是
@@ -706,7 +710,14 @@ async def test_optional_enum_param_keeps_null_accepted() -> None:
     # `_describe` 里由 `_unwrap_nullable_any_of` 把 Optional 形态降回内层约束来保住文案。
     assert "只能取" in illegal["message"], illegal
     assert "anyOf" not in illegal["message"], illegal
-    assert "'TODO'" in illegal["message"] and "'ON_HOLD'" in illegal["message"], illegal
+    assert "'claim'" in illegal["message"] and "'cancel'" in illegal["message"], illegal
+
+    # 另一字段（`list_tasks.view`）同形：放行 null 不等于放行野值。
+    illegal_view = await funcCore.run_tool_call(
+        '{"view": "__not_a_view__"}', _ctx("list_tasks")
+    )
+    assert illegal_view.get("error_code") == toolArgsValidation.INVALID_TOOL_ARGS, illegal_view
+    assert "'holding'" in illegal_view["message"], illegal_view
 
 
 # --------------------------------------------------------------------------- #
@@ -872,7 +883,20 @@ async def test_optional_enum_param_keeps_null_accepted() -> None:
 # 一处；复核方式：在 `3f3d9555` 与改后代码上各现算结构化快照并 diff，变化的工具只有
 # `['get_agent_info']` 且 `description 变=True / required 变=False / params 变=False`
 # （`tests/fixtures/tool_schema_snapshot.json` 的 diff 同样只有这一行）。
-BASELINE_TEXT_DIGEST = "ee56d0acc93f0baa02277a319c9770fb4afc0729d7c481e0129b33f53e983ffc"
+# #417 重算（`ee56d0ac…` → `4a13f158…`）：任务接口统一（去 v2 兼容层）。**工具数 49 不变 /
+# 参数数 163 → 155**，动到的只有三个任务工具（`tests/fixtures/tool_schema_snapshot.json`
+# 的逐工具 diff 实测，除此之外无任何工具变化）：
+#   `create_task`：required `["title","assignee_id"]` → `["title","stages"]`；
+#       params −`assignee_id`/`reviewer_id`/`status`，+`hold_on_create`；`stages`/`note` 说明改写
+#   `update_task`：params −`clear_fields`/`new_status`/`reviewer_id`/`workflow_action`，+`action`；
+#       `note`/`target_stage`/`append_stages`/`remove_stage_index`/`reassign_stage`/`depends_on`
+#       六处说明改写
+#   `list_tasks`：params −`assignee`/`reviewer`/`scope`/`mine`/`include_upcoming`，+`owner_id`/`view`
+# 这三处 description 是「模型看到的接口说明」，旧文案指向已删除的参数 ⇒ 必须同步改，
+# 否则模型会继续按 `assignee_id` / `new_status` / `reviewer_id` 调用并全部报错。
+# 复核方式：在 `5b3d8a54` 的父节点（`0a20b575`）与改后代码上各现算结构化快照并 diff，
+# 变化的工具只有 `["create_task","update_task","list_tasks"]`。
+BASELINE_TEXT_DIGEST = "4a13f15845357496f189d447d8fb69375a6f13c810afd8bf86bbfe6bc203a01c"
 
 
 def _text_digest() -> tuple[str, int, int]:
@@ -925,7 +949,7 @@ def test_descriptions_and_required_do_not_drift() -> None:
     # #315 P0：45→49 工具 / 146→163 参数（`save_*` 拆分：+8 工具、−4 `overwrite`、
     # +10 项 create_* 必填、+4 项 `*_id` 定位，余为各工具可选参数）。
     assert tools == 49, tools
-    assert params == 163, params
+    assert params == 155, params
     assert digest == BASELINE_TEXT_DIGEST, (
         "description 或 required 与基线不一致（摘要变化）。\n"
         "若确为有意变更，请先确认「模型看到的接口说明确实该变」，再更新本文件的 "

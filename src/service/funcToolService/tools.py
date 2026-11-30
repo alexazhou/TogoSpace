@@ -683,8 +683,9 @@ def _clear_field_conflict(
 ) -> dict[str, Any] | None:
     """同一字段既给值又列入 `clear_fields` ⇒ 拒绝。
 
-    两个参数表达相反的意图（设置 vs 清除），静默取一边就是「把猜测当授权」。
-    与 `update_task` 的 `ambiguous_reviewer_change` 同口径：有歧义就报错，不猜。
+    两个参数表达相反的意图（设置 vs 清除），静默取一边就是「把猜测当授权」：
+    有歧义就报错，不猜。（`update_task` 侧的同类码 `ambiguous_reviewer_change` 已在
+    #417 接口统一中随 v2 参数一起删除；这条口径由本函数的 `ambiguous_clear_field` 承接。）
     """
     both = [field for field, value in provided.items() if value is not None and field in clearing]
     if not both:

@@ -100,8 +100,7 @@ class _WorkflowCase(ServiceTestCase):
             team_id=team_id,
             creator_id=alice,
             title=title,
-            assignee_id=bob,
-            stages=[
+            stages=[bob, 
                 {"owner_id": alice, "node_type": "REVIEW", "name": "组长初审"},
                 {"owner_id": bob, "node_type": "REVIEW", "name": "总监终审"},
             ],
@@ -152,11 +151,15 @@ class TestFullChain(_WorkflowCase):
     """链路 1：执行 → 初审 → 终审 走通到 DONE。"""
 
     async def test_create_builds_three_stage_chain(self):
-        """创建即物化 3 个节点：节点 0 恒为 EXECUTION(assignee)，后续按 stages 顺序。"""
+        """创建即物化 3 个节点：节点 0 恒为 EXECUTION(stages[0])，后续按 stages 顺序。
+
+        #417：新建节点**一律 WAITING**（认领 / 从 TODO 直接 advance 时才置 ACTIVE），
+        这样「创建即搁置且从未认领」与「认领后搁置」在节点表上才可区分。
+        """
         task_id, team_id, alice, bob = await self._create_chain(title="v3-链-创建")
 
         assert await self._stages(task_id) == [
-            (0, "EXECUTION", bob, "ACTIVE"),
+            (0, "EXECUTION", bob, "WAITING"),
             (1, "REVIEW", alice, "WAITING"),
             (2, "REVIEW", bob, "WAITING"),
         ]
@@ -171,13 +174,19 @@ class TestFullChain(_WorkflowCase):
         task_id, team_id, alice, bob = await self._create_chain(title="v3-链-走通")
 
         claimed = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS",
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
         )
         assert claimed["success"] is True, claimed
 
         first = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id,
-            workflow_action="advance", note="开发完成，交初审",
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+            note="开发完成，交初审",
         )
         assert first["success"] is True, first
         assert first["action"] == "advanced"
@@ -192,8 +201,11 @@ class TestFullChain(_WorkflowCase):
         ]
 
         second = await taskService.update_task(
-            team_id=team_id, caller_id=alice, task_id=task_id,
-            workflow_action="advance", note="初审通过，交终审",
+            team_id=team_id,
+            caller_id=alice,
+            task_id=task_id,
+            action="advance",
+            note="初审通过，交终审",
         )
         assert second["success"] is True, second
         task = await self._task(team_id, task_id)
@@ -202,8 +214,11 @@ class TestFullChain(_WorkflowCase):
         )
 
         third = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id,
-            workflow_action="advance", note="终审通过",
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+            note="终审通过",
         )
         assert third["success"] is True, third
         task = await self._task(team_id, task_id)
@@ -230,13 +245,32 @@ class TestReject(_WorkflowCase):
     async def test_reject_to_middle_stage_resets_later_stages(self):
         """终审打回到初审（2 → 1）：节点 1 ACTIVE、节点 2 重置 WAITING，状态仍 REVIEWING。"""
         task_id, team_id, alice, bob = await self._create_chain(title="v3-打回")
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS")
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, workflow_action="advance")
-        await taskService.update_task(team_id=team_id, caller_id=alice, task_id=task_id, workflow_action="advance")
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
+        )
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+        )
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=alice,
+            task_id=task_id,
+            action="advance",
+        )
 
         rejected = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id,
-            workflow_action="reject", target_stage=1, note="初审口径有遗漏，退回重核",
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="reject",
+            note="初审口径有遗漏，退回重核",
+            target_stage=1,
         )
         assert rejected["success"] is True, rejected
         assert rejected["action"] == "rejected"
@@ -252,13 +286,19 @@ class TestReject(_WorkflowCase):
 
         # 逐级重推：初审 → 终审 → DONE
         again = await taskService.update_task(
-            team_id=team_id, caller_id=alice, task_id=task_id,
-            workflow_action="advance", note="已重新核对",
+            team_id=team_id,
+            caller_id=alice,
+            task_id=task_id,
+            action="advance",
+            note="已重新核对",
         )
         assert again["success"] is True, again
         done = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id,
-            workflow_action="advance", note="终审通过",
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+            note="终审通过",
         )
         assert done["success"] is True, done
         assert _status_of(await self._task(team_id, task_id)) == "DONE"
@@ -266,12 +306,25 @@ class TestReject(_WorkflowCase):
     async def test_reject_back_to_execution_returns_in_progress(self):
         """打回节点 0（执行）：状态回到 IN_PROGRESS，后续审核节点全部 WAITING。"""
         task_id, team_id, alice, bob = await self._create_chain(title="v3-打回执行")
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS")
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, workflow_action="advance")
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
+        )
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+        )
 
         rejected = await taskService.update_task(
-            team_id=team_id, caller_id=alice, task_id=task_id,
-            workflow_action="reject", note="实现有缺陷，退回开发",
+            team_id=team_id,
+            caller_id=alice,
+            task_id=task_id,
+            action="reject",
+            note="实现有缺陷，退回开发",
         )
         assert rejected["success"] is True, rejected
         task = await self._task(team_id, task_id)
@@ -283,11 +336,24 @@ class TestReject(_WorkflowCase):
     async def test_reject_requires_note(self):
         """打回必须写原因（否则被打回的人不知道要改什么）。"""
         task_id, team_id, alice, bob = await self._create_chain(title="v3-打回无note")
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS")
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, workflow_action="advance")
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
+        )
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+        )
 
         result = await taskService.update_task(
-            team_id=team_id, caller_id=alice, task_id=task_id, workflow_action="reject",
+            team_id=team_id,
+            caller_id=alice,
+            task_id=task_id,
+            action="reject",
         )
         assert result["success"] is False
         assert result["error_code"] == "reject_note_required"
@@ -295,25 +361,48 @@ class TestReject(_WorkflowCase):
     async def test_reject_target_must_be_earlier(self):
         """target_stage 必须 < 当前游标（含「打回给自己」也必须被拒）。"""
         task_id, team_id, alice, bob = await self._create_chain(title="v3-打回越界")
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS")
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, workflow_action="advance")
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
+        )
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+        )
 
         for target in (1, 2):
             result = await taskService.update_task(
-                team_id=team_id, caller_id=alice, task_id=task_id,
-                workflow_action="reject", target_stage=target, note="x",
-            )
+            team_id=team_id,
+            caller_id=alice,
+            task_id=task_id,
+            action="reject",
+            note="x",
+            target_stage=target,
+        )
             assert result["success"] is False, (target, result)
             assert result["error_code"] == "invalid_reject_target", (target, result)
 
     async def test_reject_from_stage_zero_rejected(self):
         """节点 0 没有前序节点，不可打回。"""
         task_id, team_id, alice, bob = await self._create_chain(title="v3-节点0打回")
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS")
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
+        )
 
         result = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id,
-            workflow_action="reject", target_stage=0, note="x",
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="reject",
+            note="x",
+            target_stage=0,
         )
         assert result["success"] is False
         assert result["error_code"] == "invalid_reject_target"
@@ -325,7 +414,12 @@ class TestStageProtection(_WorkflowCase):
     async def test_remove_review_stage_rejected_after_claim(self):
         """认领后删除 REVIEW 节点必须被拒——这是「防绕过审批」的核心红线。"""
         task_id, team_id, alice, bob = await self._create_chain(title="v3-删审核")
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS")
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
+        )
 
         result = await taskService.update_task(
             team_id=team_id, caller_id=bob, task_id=task_id, remove_stage_index=1,
@@ -339,7 +433,12 @@ class TestStageProtection(_WorkflowCase):
     async def test_remove_review_stage_rejected_even_for_creator_after_claim(self):
         """创建人也不例外：认领后谁都不能删 REVIEW 节点。"""
         task_id, team_id, alice, bob = await self._create_chain(title="v3-创建人删审核")
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS")
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
+        )
 
         result = await taskService.update_task(
             team_id=team_id, caller_id=alice, task_id=task_id, remove_stage_index=2,
@@ -351,8 +450,12 @@ class TestStageProtection(_WorkflowCase):
         """认领前创建人可自由编排（含删 REVIEW 节点）——与「认领后不可删」成对，避免一刀切。"""
         team_id, alice, bob = await self._agents()
         created = await taskService.create_task(
-            team_id=team_id, creator_id=alice, title="v3-认领前删", assignee_id=bob,
-            stages=[{"owner_id": bob, "node_type": "REVIEW", "name": "临时审核"}],
+            team_id=team_id,
+            creator_id=alice,
+            title="v3-认领前删",
+            # #417：相邻 REVIEW 同人（bob 审 bob）会被 `_validate_chain_invariants` 拦下，
+            # 故审核节点放 alice（创建人自己）。
+            stages=[bob, {"owner_id": alice, "node_type": "REVIEW", "name": "临时审核"}],
         )
         assert created["success"] is True, created
         task_id = created["task_id"]
@@ -370,7 +473,12 @@ class TestStageProtection(_WorkflowCase):
     async def test_append_execution_stage_then_remove_it(self):
         """后置加签加一个执行节点（可删），再加一个审核节点（不可删）。"""
         task_id, team_id, alice, bob = await self._create_chain(title="v3-加签")
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS")
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
+        )
 
         added = await taskService.update_task(
             team_id=team_id, caller_id=bob, task_id=task_id,
@@ -390,10 +498,19 @@ class TestStageProtection(_WorkflowCase):
     async def test_non_holder_cannot_advance(self):
         """「谁拿棒谁说话」：棒在 bob 手上时 alice 不能替他交棒。"""
         task_id, team_id, alice, bob = await self._create_chain(title="v3-越权交棒")
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS")
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
+        )
 
         result = await taskService.update_task(
-            team_id=team_id, caller_id=alice, task_id=task_id, workflow_action="advance", note="x",
+            team_id=team_id,
+            caller_id=alice,
+            task_id=task_id,
+            action="advance",
+            note="x",
         )
         assert result["success"] is False, result
         assert result["error_code"] == "not_current_stage_owner"
@@ -401,16 +518,27 @@ class TestStageProtection(_WorkflowCase):
     async def test_creator_cannot_cancel_after_claim(self):
         """认领后创建人取消必须被拒；当前持棒人可以取消（成对，避免一刀切）。"""
         task_id, team_id, alice, bob = await self._create_chain(title="v3-取消权")
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS")
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
+        )
 
         denied = await taskService.update_task(
-            team_id=team_id, caller_id=alice, task_id=task_id, new_status="CANCELLED",
+            team_id=team_id,
+            caller_id=alice,
+            task_id=task_id,
+            action="cancel",
         )
         assert denied["success"] is False, denied
         assert denied["error_code"] == "creator_cannot_cancel_after_claim"
 
         ok = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id, new_status="CANCELLED",
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="cancel",
             note="需求取消",
         )
         assert ok["success"] is True, ok
@@ -420,28 +548,42 @@ class TestStageProtection(_WorkflowCase):
         """认领前创建人可取消（v2 行为保留）。"""
         task_id, team_id, alice, bob = await self._create_chain(title="v3-认领前取消")
         result = await taskService.update_task(
-            team_id=team_id, caller_id=alice, task_id=task_id, new_status="CANCELLED",
+            team_id=team_id,
+            caller_id=alice,
+            task_id=task_id,
+            action="cancel",
         )
         assert result["success"] is True, result
         assert _status_of(await self._task(team_id, task_id)) == "CANCELLED"
 
 
-class TestV2Compatibility(_WorkflowCase):
-    """v2 兼容硬判据：0 个审核节点直接 DONE；1 个审核节点与旧行为等价。"""
+class TestSingleNodeAndSingleReview(_WorkflowCase):
+    """单节点链与单审核链的端到端行为（#417 收掉了 v2 兼容层，链条形态仍要覆盖）。"""
 
     async def test_no_reviewer_single_node_advance_to_done(self):
-        """只传 assignee（0 个审核节点）⇒ 单节点链；交棒即 DONE，且不需要「提交验收」。"""
+        """`stages=[bob]`（0 个审核节点）⇒ 单节点链；交棒即 DONE，且不需要「提交验收」。"""
         team_id, alice, bob = await self._agents()
         created = await taskService.create_task(
-            team_id=team_id, creator_id=alice, title="v2-无审核", assignee_id=bob,
+            team_id=team_id,
+            creator_id=alice,
+            title="v2-无审核",
+            stages=[bob],
         )
         assert created["success"] is True, created
         task_id = created["task_id"]
         assert len(await self._stages(task_id)) == 1
 
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS")
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
+        )
         result = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id, workflow_action="advance",
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
             note="做完了",
         )
         assert result["success"] is True, result
@@ -449,31 +591,46 @@ class TestV2Compatibility(_WorkflowCase):
         assert _status_of(task) == "DONE"
         assert [s[3] for s in await self._stages(task_id)] == ["APPROVED"]
 
-    async def test_single_reviewer_matches_legacy_v2_flow(self):
-        """1 个审核节点：完全用 v2 的 `new_status` 调用方式走完，行为与旧版一致。"""
+    async def test_single_review_chain_reaches_done(self):
+        """`stages=[bob, alice]`（1 个审核节点）：claim → advance → REVIEWING → advance → DONE。"""
         team_id, alice, bob = await self._agents()
         created = await taskService.create_task(
-            team_id=team_id, creator_id=alice, title="v2-单审核", assignee_id=bob, reviewer_id=alice,
+            team_id=team_id,
+            creator_id=alice,
+            title="v2-单审核",
+            stages=[bob, alice],
         )
         assert created["success"] is True, created
         task_id = created["task_id"]
         assert await self._stages(task_id) == [
-            (0, "EXECUTION", bob, "ACTIVE"),
+            (0, "EXECUTION", bob, "WAITING"),
             (1, "REVIEW", alice, "WAITING"),
         ]
 
         await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS", note="开工",
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            note="开工",
+            action="claim",
         )
         submit = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id, new_status="REVIEWING", note="完成",
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+            note="完成",
         )
         assert submit["success"] is True, submit
-        assert submit["action"] == "transitioned"
+        assert submit["action"] == "advanced"
         assert _status_of(await self._task(team_id, task_id)) == "REVIEWING"
 
         approve = await taskService.update_task(
-            team_id=team_id, caller_id=alice, task_id=task_id, new_status="DONE", note="通过",
+            team_id=team_id,
+            caller_id=alice,
+            task_id=task_id,
+            action="advance",
+            note="通过",
         )
         assert approve["success"] is True, approve
         assert _status_of(await self._task(team_id, task_id)) == "DONE"
@@ -482,17 +639,35 @@ class TestV2Compatibility(_WorkflowCase):
             (1, "REVIEW", alice, "APPROVED"),
         ]
 
-    async def test_single_reviewer_reject_via_legacy_new_status(self):
+    async def test_single_review_chain_reject_returns_to_execution(self):
         """v2 的「打回」调用方式（REVIEWING → IN_PROGRESS）仍等价于打回节点 0。"""
         team_id, alice, bob = await self._agents()
         created = await taskService.create_task(
-            team_id=team_id, creator_id=alice, title="v2-打回", assignee_id=bob, reviewer_id=alice,
+            team_id=team_id,
+            creator_id=alice,
+            title="v2-打回",
+            stages=[bob, alice],
         )
         task_id = created["task_id"]
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS")
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, new_status="REVIEWING")
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
+        )
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+        )
         result = await taskService.update_task(
-            team_id=team_id, caller_id=alice, task_id=task_id, new_status="IN_PROGRESS", note="返工",
+            team_id=team_id,
+            caller_id=alice,
+            task_id=task_id,
+            note="返工",
+            action="reject",
+        target_stage=0,
         )
         assert result["success"] is True, result
         task = await self._task(team_id, task_id)
@@ -501,58 +676,83 @@ class TestV2Compatibility(_WorkflowCase):
 
 
 class TestHolderView(_WorkflowCase):
-    """待办隔离：`mine` / `include_upcoming`。"""
+    """待办隔离：`view="holding"` / `view="upcoming"`。"""
 
     async def test_mine_only_returns_current_holder(self):
-        """棒在 bob 手上时：bob 的 mine 里能看到，alice 的 mine 里看不到。"""
+        """棒在 bob 手上时：bob 的 holding 里能看到，alice 的 holding 里看不到。"""
         task_id, team_id, alice, bob = await self._create_chain(title="v3-待办隔离")
 
-        bob_view = await taskService.list_tasks(team_id=team_id, caller_id=bob, mine=True)
+        bob_view = await taskService.list_tasks(
+            team_id=team_id,
+            view="holding",
+            caller_id=bob,
+        )
         assert task_id in [t["id"] for t in bob_view["tasks"]]
-        assert bob_view.get("holder_view") is True
+        # #417：`holder_view` 布尔标记被 `view` 回显取代（服务层把生效视角写回返回体）
+        assert bob_view.get("view") == "holding"
 
-        alice_view = await taskService.list_tasks(team_id=team_id, caller_id=alice, mine=True)
+        alice_view = await taskService.list_tasks(
+            team_id=team_id,
+            view="holding",
+            caller_id=alice,
+        )
         assert task_id not in [t["id"] for t in alice_view["tasks"]]
 
     async def test_include_upcoming_shows_future_owner(self):
         """alice 是节点 1 的负责人但还没轮到：默认看不到，`include_upcoming=True` 能看到。"""
         task_id, team_id, alice, bob = await self._create_chain(title="v3-即将轮到我")
 
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS")
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, workflow_action="advance")
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
+        )
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+        )
 
         # 棒已在 alice 手上（节点 1）⇒ 此时两个人的 mine 都能看到，属预期，先钉住
-        both = await taskService.list_tasks(team_id=team_id, caller_id=alice, mine=True)
+        both = await taskService.list_tasks(
+            team_id=team_id,
+            view="holding",
+            caller_id=alice,
+        )
         assert task_id in [t["id"] for t in both["tasks"]]
 
         # 把棒交到终审（bob）后，alice 不再是持棒人；但她的节点已完成，
         # 故 include_upcoming 也不应再把它当成「即将轮到我」
-        await taskService.update_task(team_id=team_id, caller_id=alice, task_id=task_id, workflow_action="advance")
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=alice,
+            task_id=task_id,
+            action="advance",
+        )
         after = await taskService.list_tasks(
-            team_id=team_id, caller_id=alice, mine=True, include_upcoming=True,
+            team_id=team_id,
+            view="upcoming",
+            caller_id=alice,
         )
         assert task_id not in [t["id"] for t in after["tasks"]]
 
-    async def test_include_upcoming_requires_mine(self):
-        """`include_upcoming` 单独用会被拒（它只是 mine 视图的扩展）。"""
-        team_id, alice, bob = await self._agents()
-        result = await taskService.list_tasks(
-            team_id=team_id, caller_id=bob, include_upcoming=True,
-        )
-        assert result["success"] is False
-        assert result["error_code"] == "invalid_filter_combo"
-
-
-class TestAmbiguity(_WorkflowCase):
-    """一次调用只能做一件事：动作组合必须显式拒绝，不能猜。"""
-
     async def test_advance_with_reassign_rejected(self):
         task_id, team_id, alice, bob = await self._create_chain(title="v3-动作互斥")
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS")
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
+        )
 
         result = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id,
-            workflow_action="advance", reassign_stage={"stage_index": 1, "owner_id": bob},
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+            reassign_stage={"stage_index": 1, "owner_id": bob},
         )
         assert result["success"] is False, result
         assert result["error_code"] == "ambiguous_task_update"
@@ -560,10 +760,19 @@ class TestAmbiguity(_WorkflowCase):
     async def test_terminal_task_rejects_workflow_action(self):
         """终态只允许评论：DONE 之后还能 advance 就等于「终态没收口」。"""
         task_id, team_id, alice, bob = await self._create_chain(title="v3-终态")
-        await taskService.update_task(team_id=team_id, caller_id=alice, task_id=task_id, new_status="CANCELLED")
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=alice,
+            task_id=task_id,
+            action="cancel",
+        )
 
         result = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id, workflow_action="advance", note="x",
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+            note="x",
         )
         assert result["success"] is False, result
         assert result["error_code"] == "task_already_terminal"
@@ -600,8 +809,7 @@ class TestJudgeDebt(_WorkflowCase):
             team_id=team_id,
             creator_id=alice,
             title="D1-游标滞后-单审核节点",
-            assignee_id=bob,
-            stages=[{"owner_id": alice, "node_type": "REVIEW", "name": "组长初审"}],
+            stages=[bob, {"owner_id": alice, "node_type": "REVIEW", "name": "组长初审"}],
         )
         assert created["success"] is True, created
         task_id = created["task_id"]
@@ -626,7 +834,7 @@ class TestJudgeDebt(_WorkflowCase):
             team_id=team_id,
             caller_id=alice,
             task_id=task_id,
-            workflow_action="advance",
+            action="advance",
             note="终审通过（滞后游标行）",
         )
 
@@ -655,10 +863,17 @@ class TestJudgeDebt(_WorkflowCase):
         """
         task_id, team_id, alice, bob = await self._create_chain(title="D1-正常行对照")
         await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS"
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
         )
         first = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id, workflow_action="advance", note="交初审"
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+            note="交初审",
         )
         assert first["success"] is True, first
         task = await self._task(team_id, task_id)
@@ -667,7 +882,11 @@ class TestJudgeDebt(_WorkflowCase):
         ), "正常推进的游标被纠偏改坏了"
 
         second = await taskService.update_task(
-            team_id=team_id, caller_id=alice, task_id=task_id, workflow_action="advance", note="初审通过，交终审"
+            team_id=team_id,
+            caller_id=alice,
+            task_id=task_id,
+            action="advance",
+            note="初审通过，交终审",
         )
         assert second["success"] is True, second
         task = await self._task(team_id, task_id)
@@ -678,7 +897,11 @@ class TestJudgeDebt(_WorkflowCase):
         # 节点 2 是 REVIEW 节点（不是首个 REVIEW）且状态是 REVIEWING：
         # 这里交棒必须是「末节点 ⇒整单 DONE」，不能被纠偏拉回节点 1 再交一次
         third = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id, workflow_action="advance", note="终审通过"
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+            note="终审通过",
         )
         assert third["success"] is True, third
         task = await self._task(team_id, task_id)
@@ -723,7 +946,10 @@ class TestJudgeDebt(_WorkflowCase):
 
         task_id, team_id, alice, bob = await self._create_chain(title="D2-并发交棒")
         await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS"
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
         )
 
         real_load = taskService._load_stages
@@ -740,13 +966,19 @@ class TestJudgeDebt(_WorkflowCase):
         with mock.patch.object(taskService, "_load_stages", slow_load):
             results = await asyncio.gather(
                 taskService.update_task(
-                    team_id=team_id, caller_id=bob, task_id=task_id,
-                    workflow_action="advance", note="并发 A",
-                ),
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+            note="并发 A",
+        ),
                 taskService.update_task(
-                    team_id=team_id, caller_id=bob, task_id=task_id,
-                    workflow_action="advance", note="并发 B",
-                ),
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+            note="并发 B",
+        ),
             )
 
         successes = [r for r in results if r.get("success")]
@@ -804,8 +1036,11 @@ class TestJudgeDebt(_WorkflowCase):
             task_id, _team_id, _alice, _bob = await self._create_chain(title=title)
             ids.append(task_id)
             await taskService.update_task(
-                team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS",
-            )
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
+        )
 
         real_load = taskService._load_stages
         timeline: list[tuple[str, int]] = []
@@ -831,9 +1066,12 @@ class TestJudgeDebt(_WorkflowCase):
             results = await asyncio.gather(
                 *[
                     taskService.update_task(
-                        team_id=team_id, caller_id=bob, task_id=tid,
-                        workflow_action="advance", note="并发对照",
-                    )
+            team_id=team_id,
+            caller_id=bob,
+            task_id=tid,
+            action="advance",
+            note="并发对照",
+        )
                     for tid in ids
                 ]
             )
@@ -901,20 +1139,33 @@ class TestReviewFix253(_WorkflowCase):
         team_id, alice, bob = await self._agents()
         carol = await self._third_agent(team_id)
         created = await taskService.create_task(
-            team_id=team_id, creator_id=alice, title="S1-REVIEWING换验收人",
-            assignee_id=bob, reviewer_id=alice,
+            team_id=team_id,
+            creator_id=alice,
+            title="S1-REVIEWING换验收人",
+            stages=[bob, alice],
         )
         assert created["success"] is True, created
         task_id = created["task_id"]
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS")
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
+        )
         submitted = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id, new_status="REVIEWING", note="提交验收",
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+            note="提交验收",
         )
         assert submitted["success"] is True, submitted
         assert (await self._stages(task_id))[1][2] == alice, "前置：节点 1 应是旧验收人"
 
+        # #417：换审核节点负责人 = `reassign_stage`（`reviewer_id` 入参已删除）
         changed = await taskService.update_task(
-            team_id=team_id, caller_id=alice, task_id=task_id, reviewer_id=carol,
+            team_id=team_id, caller_id=alice, task_id=task_id,
+            reassign_stage={"stage_index": 1, "owner_id": carol},
         )
         assert changed["success"] is True, changed
 
@@ -924,82 +1175,92 @@ class TestReviewFix253(_WorkflowCase):
         assert task["reviewer_id"] == carol
 
         done = await taskService.update_task(
-            team_id=team_id, caller_id=carol, task_id=task_id, new_status="DONE", note="新验收人通过",
+            team_id=team_id,
+            caller_id=carol,
+            task_id=task_id,
+            action="advance",
+            note="新验收人通过",
         )
         assert done["success"] is True, f"换人后的新验收人被拒：{done}"
         assert _status_of(await self._task(team_id, task_id)) == "DONE"
 
-    async def test_s1_clear_reviewer_removes_review_stage(self):
-        """撤销验收人：必须同时移除 REVIEW 节点，之后执行人可直接 DONE。
+    async def test_s1_remove_review_stage_before_claim_then_finish(self):
+        """认领前删掉 REVIEW 节点 ⇒ 执行人交棒即整单 DONE（不再有「卡在审核节点」）。
 
-        原缺陷：节点链残留 REVIEW 节点 ⇒ 执行人置 DONE 时被 `non_final_stage_cannot_done` 拦住。
+        #417：v2 的 `clear_fields=["reviewer_id"]`（撤销验收人）没有等价入参——
+        审核人只是节点负责人，撤销审核 = `remove_stage_index`。
         """
         team_id, alice, bob = await self._agents()
         created = await taskService.create_task(
-            team_id=team_id, creator_id=alice, title="S1-撤销验收人",
-            assignee_id=bob, reviewer_id=alice,
+            team_id=team_id,
+            creator_id=alice,
+            title="S1-撤销审核节点",
+            stages=[bob, alice],
         )
         assert created["success"] is True, created
         task_id = created["task_id"]
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS")
 
-        cleared = await taskService.update_task(
-            team_id=team_id, caller_id=alice, task_id=task_id, clear_fields=["reviewer_id"],
+        removed = await taskService.update_task(
+            team_id=team_id, caller_id=alice, task_id=task_id, remove_stage_index=1,
+            note="该任务无需审核",
         )
-        assert cleared["success"] is True, cleared
+        assert removed["success"] is True, removed
 
         stages = await self._stages(task_id)
-        assert [s[1] for s in stages] == ["EXECUTION"], f"撤销验收人后仍残留审核节点：{stages}"
+        assert [s[1] for s in stages] == ["EXECUTION"], f"删点后仍残留审核节点：{stages}"
         assert (await self._task(team_id, task_id))["reviewer_id"] is None
 
-        done = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id, new_status="DONE", note="无需验收，直接完成",
+        await taskService.update_task(
+            team_id=team_id, caller_id=bob, task_id=task_id, action="claim",
         )
-        assert done["success"] is True, f"撤销验收人后执行人仍不能直接完成：{done}"
+        done = await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+            note="唯一节点完成",
+        )
+        assert done["success"] is True, f"单节点任务交棒被拒：{done}"
         assert _status_of(await self._task(team_id, task_id)) == "DONE"
 
-    async def test_s1_set_reviewer_appends_review_stage(self):
-        """给无验收人的任务补设 `reviewer_id`：必须追加 REVIEW 节点，之后能提交验收。
+    async def test_s1_append_review_stage_then_submit(self):
+        """给单节点任务后置加签一个 REVIEW 节点，之后执行人交棒即进入 REVIEWING。
 
-        原缺陷：节点链只有 1 个 EXECUTION 节点 ⇒ 提交 REVIEWING 被 `non_final_stage_cannot_done` 拒。
+        #417：加签 = `append_stages`，并且**认领后只有当前持棒人可加**（bob 自己加），
+        非创建人的持棒人不能把审核节点加给自己或 `stages[0].owner_id` ⇒ owner 用 alice。
         """
         team_id, alice, bob = await self._agents()
         created = await taskService.create_task(
-            team_id=team_id, creator_id=alice, title="S1-补设验收人", assignee_id=bob,
+            team_id=team_id,
+            creator_id=alice,
+            title="S1-补设审核节点",
+            stages=[bob],
         )
         assert created["success"] is True, created
         task_id = created["task_id"]
         assert [s[1] for s in await self._stages(task_id)] == ["EXECUTION"], "前置：单执行节点"
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS")
-
-        set_reviewer = await taskService.update_task(
-            team_id=team_id, caller_id=alice, task_id=task_id, reviewer_id=alice,
+        await taskService.update_task(
+            team_id=team_id, caller_id=bob, task_id=task_id, action="claim",
         )
-        assert set_reviewer["success"] is True, set_reviewer
+
+        appended = await taskService.update_task(
+            team_id=team_id, caller_id=bob, task_id=task_id,
+            append_stages=[{"owner_id": alice, "node_type": "REVIEW", "name": "补审核"}],
+        )
+        assert appended["success"] is True, appended
         assert [s[1] for s in await self._stages(task_id)] == ["EXECUTION", "REVIEW"], (
-            f"补设验收人后没有追加审核节点：{await self._stages(task_id)}"
+            f"加签后没有追加审核节点：{await self._stages(task_id)}"
         )
 
         submitted = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id, new_status="REVIEWING", note="提交验收",
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+            note="提交审核",
         )
-        assert submitted["success"] is True, f"补设验收人后仍不能提交验收：{submitted}"
-
-    async def test_s1_multi_level_task_rejects_reviewer_id_shorthand(self):
-        """多级任务（节点数 > 2 或 REVIEW 节点 > 1）拒绝 `reviewer_id=` 写法，引导用 `reassign_stage`。"""
-        task_id, team_id, alice, bob = await self._create_chain(title="S1-多级拒绝v2写法")
-        carol = await self._third_agent(team_id)
-        reviewer_before = (await self._task(team_id, task_id))["reviewer_id"]
-
-        result = await taskService.update_task(
-            team_id=team_id, caller_id=alice, task_id=task_id, reviewer_id=carol,
-        )
-        assert result["success"] is False, f"多级任务应拒绝 reviewer_id 写法：{result}"
-        assert result["error_code"] == "reviewer_change_requires_reassign_stage", result
-        assert "reassign_stage" in result["message"], result["message"]
-        assert (await self._task(team_id, task_id))["reviewer_id"] == reviewer_before, (
-            "被拒的调用不该改动任何东西"
-        )
+        assert submitted["success"] is True, f"加签后仍不能提交审核：{submitted}"
+        assert _status_of(await self._task(team_id, task_id)) == "REVIEWING"
 
     # ---------------- S-4：节点链调整后同步 v2 兼容列 ----------------
 
@@ -1007,11 +1268,19 @@ class TestReviewFix253(_WorkflowCase):
         """`append_stages` 追加 REVIEW 节点后，主表 `reviewer_id` 必须同步，否则 v2 提交验收被 `no_reviewer` 拒。"""
         team_id, alice, bob = await self._agents()
         created = await taskService.create_task(
-            team_id=team_id, creator_id=alice, title="S4-append同步reviewer", assignee_id=bob,
+            team_id=team_id,
+            creator_id=alice,
+            title="S4-append同步reviewer",
+            stages=[bob],
         )
         assert created["success"] is True, created
         task_id = created["task_id"]
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS")
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
+        )
 
         appended = await taskService.update_task(
             team_id=team_id, caller_id=bob, task_id=task_id,
@@ -1023,7 +1292,11 @@ class TestReviewFix253(_WorkflowCase):
         )
 
         submitted = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id, new_status="REVIEWING", note="提交验收",
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+            note="提交验收",
         )
         assert submitted["success"] is True, f"加签后 v2 提交验收仍被拒：{submitted}"
 
@@ -1032,22 +1305,31 @@ class TestReviewFix253(_WorkflowCase):
         team_id, alice, bob = await self._agents()
         carol = await self._third_agent(team_id)
         created = await taskService.create_task(
-            team_id=team_id, creator_id=alice, title="S4-换节点0负责人", assignee_id=bob,
+            team_id=team_id,
+            creator_id=alice,
+            title="S4-换节点0负责人",
+            stages=[bob],
         )
         assert created["success"] is True, created
         task_id = created["task_id"]
 
         moved = await taskService.update_task(
+            # #417：`reassign_stage(stage_index=0)` 的新负责人必须是自己或下属
+            # （carol 是平级成员，会被 `assignee_not_allowed` 拦下），故换成创建人自己
             team_id=team_id, caller_id=alice, task_id=task_id,
-            reassign_stage={"stage_index": 0, "owner_id": carol},
+            reassign_stage={"stage_index": 0, "owner_id": alice},
         )
         assert moved["success"] is True, moved
-        assert (await self._task(team_id, task_id))["assignee_id"] == carol, (
+        assert (await self._task(team_id, task_id))["assignee_id"] == alice, (
             "换节点 0 负责人后 assignee_id 没同步 ⇒ claim_task 与按 assignee 过滤仍归属旧人"
         )
 
         claimed = await taskService.update_task(
-            team_id=team_id, caller_id=carol, task_id=task_id, new_status="IN_PROGRESS", note="新人认领",
+            team_id=team_id,
+            caller_id=alice,
+            task_id=task_id,
+            note="新负责人认领",
+            action="claim",
         )
         assert claimed["success"] is True, f"新负责人认领被拒：{claimed}"
 
@@ -1057,77 +1339,65 @@ class TestReviewFix253(_WorkflowCase):
         """`PENDING`（依赖未完成）时 `advance` 必须被拒并报 `dependency_not_met`。"""
         team_id, alice, bob = await self._agents()
         blocker = await taskService.create_task(
-            team_id=team_id, creator_id=alice, title="S2-前置未完成", assignee_id=bob,
+            team_id=team_id,
+            creator_id=alice,
+            title="S2-前置未完成",
+            stages=[bob],
         )
         assert blocker["success"] is True, blocker
         blocked = await taskService.create_task(
-            team_id=team_id, creator_id=alice, title="S2-依赖未满足",
-            assignee_id=bob, depends_on=[blocker["task_id"]],
+            team_id=team_id,
+            creator_id=alice,
+            title="S2-依赖未满足",
+            stages=[bob],
+            depends_on=[blocker["task_id"]],
         )
         assert blocked["success"] is True, blocked
         task_id = blocked["task_id"]
         assert _status_of(await self._task(team_id, task_id)) == "PENDING", "前置：依赖未完成应为 PENDING"
 
         result = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id, workflow_action="advance", note="硬推",
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+            note="硬推",
         )
         assert result["success"] is False, f"PENDING 任务被 advance 绕过依赖直接推进：{result}"
         assert result["error_code"] == "dependency_not_met", result
-        assert _status_of(await self._task(team_id, task_id)) == "PENDING", "被拒后状态不该变"
-
-    async def test_s2_advance_rejected_when_pending_without_dependency(self):
-        """`PENDING` 且 `depends_on` 为空时 `advance` 必须报 `task_not_started`。
-
-        这条咬的是 `task_not_started` 分支的**可达性**：`TODO → PENDING` 在
-        `_VALID_TRANSITIONS` 里是合法转换（见 `taskService` 顶部的转换表），所以
-        「`depends_on` 为空 + `status=PENDING`」不用脏数据、走公开 API 就能造出来
-        （排期搁置、外部系统回写等场景）。此时既没有未完成依赖可报
-        `dependency_not_met`，任务又确实还没被认领 ⇒ 只能走保守支：要求先流转。
-        若该分支被删，`advance` 会直接 fall through 到持棒人校验（assignee 就是持棒人）
-        并成功推进，判据即红。
-        """
-        team_id, alice, bob = await self._agents()
-        created = await taskService.create_task(
-            team_id=team_id, creator_id=alice, title="S2-无依赖却PENDING", assignee_id=bob,
-        )
-        assert created["success"] is True, created
-        task_id = created["task_id"]
-        parked = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id,
-            new_status="PENDING", note="先挂着等排期",
-        )
-        assert parked["success"] is True, f"前置：TODO → PENDING 是合法转换，却被拒：{parked}"
-        task = await self._task(team_id, task_id)
-        assert (_status_of(task), list(task.get("depends_on") or [])) == ("PENDING", []), (
-            f"前置：应为「PENDING 且无依赖」，实际 {_status_of(task)} / depends_on={task.get('depends_on')}"
-        )
-
-        result = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id, workflow_action="advance", note="硬推",
-        )
-        assert result["success"] is False, f"PENDING（无依赖）任务被 advance 绕过：{result}"
-        assert result["error_code"] == "task_not_started", result
         assert _status_of(await self._task(team_id, task_id)) == "PENDING", "被拒后状态不该变"
 
     async def test_s2_advance_and_reject_rejected_when_on_hold(self):
         """`ON_HOLD` 时 `advance` 与 `reject` 都必须被拒（先恢复在途状态）。"""
         team_id, alice, bob = await self._agents()
         created = await taskService.create_task(
-            team_id=team_id, creator_id=alice, title="S2-搁置中", assignee_id=bob, status="ON_HOLD",
+            team_id=team_id,
+            creator_id=alice,
+            title="S2-搁置中",
+            stages=[bob],
+            hold_on_create=True,
         )
         assert created["success"] is True, created
         task_id = created["task_id"]
         assert _status_of(await self._task(team_id, task_id)) == "ON_HOLD", "前置：创建即搁置"
 
         advanced = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id, workflow_action="advance", note="搁置中硬推",
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+            note="搁置中硬推",
         )
         assert advanced["success"] is False, f"ON_HOLD 任务被 advance 绕过：{advanced}"
         assert advanced["error_code"] == "task_on_hold", advanced
 
         rejected = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id,
-            workflow_action="reject", target_stage=0, note="搁置中硬打回",
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="reject",
+            note="搁置中硬打回",
+            target_stage=0,
         )
         assert rejected["success"] is False, f"ON_HOLD 任务被 reject 绕过：{rejected}"
         assert rejected["error_code"] == "task_on_hold", rejected
@@ -1144,9 +1414,10 @@ class TestReviewFix253(_WorkflowCase):
         # `stages` 与 `reviewer_id` 互斥，故三段链整体由 stages 描述：
         # [EXECUTION(bob 由 assignee 决定), REVIEW(alice), EXECUTION(bob)]
         created = await taskService.create_task(
-            team_id=team_id, creator_id=alice, title="S6-末节点执行",
-            assignee_id=bob,
-            stages=[
+            team_id=team_id,
+            creator_id=alice,
+            title="S6-末节点执行",
+            stages=[bob, 
                 {"owner_id": alice, "node_type": "REVIEW", "name": "初审"},
                 {"owner_id": bob, "node_type": "EXECUTION", "name": "返工收尾"},
             ],
@@ -1157,20 +1428,37 @@ class TestReviewFix253(_WorkflowCase):
             f"前置：应为三段链，实际 {await self._stages(task_id)}"
         )
 
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS")
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
+        )
         first = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id, workflow_action="advance", note="交初审",
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+            note="交初审",
         )
         assert first["success"] is True, first
         second = await taskService.update_task(
-            team_id=team_id, caller_id=alice, task_id=task_id, workflow_action="advance", note="初审通过",
+            team_id=team_id,
+            caller_id=alice,
+            task_id=task_id,
+            action="advance",
+            note="初审通过",
         )
         assert second["success"] is True, second
         task = await self._task(team_id, task_id)
         assert (_status_of(task), task["current_stage"]) == ("IN_PROGRESS", 2), "前置：棒应在末节点"
 
         done = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id, new_status="DONE", note="末节点完成",
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+            note="末节点完成",
         )
         assert done["success"] is True, f"末节点 EXECUTION 的 v2 DONE 写法被误拒：{done}"
         assert _status_of(await self._task(team_id, task_id)) == "DONE"
@@ -1188,11 +1476,19 @@ class TestReviewFix253(_WorkflowCase):
 
         team_id, alice, bob = await self._agents()
         created = await taskService.create_task(
-            team_id=team_id, creator_id=alice, title="S3-append原子性", assignee_id=bob,
+            team_id=team_id,
+            creator_id=alice,
+            title="S3-append原子性",
+            stages=[bob],
         )
         assert created["success"] is True, created
         task_id = created["task_id"]
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS")
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
+        )
         stages_before = await self._stages(task_id)
         reviewer_before = (await self._task(team_id, task_id))["reviewer_id"]
 
@@ -1219,7 +1515,10 @@ class TestReviewFix253(_WorkflowCase):
 
         team_id, alice, bob = await self._agents()
         created = await taskService.create_task(
-            team_id=team_id, creator_id=alice, title="S3-reassign原子性", assignee_id=bob,
+            team_id=team_id,
+            creator_id=alice,
+            title="S3-reassign原子性",
+            stages=[bob],
         )
         assert created["success"] is True, created
         task_id = created["task_id"]
@@ -1264,9 +1563,10 @@ class TestFirstActiveTask253(_WorkflowCase):
         team_id, alice, bob = await self._agents()
         carol = await self._third_agent(team_id)
         created = await taskService.create_task(
-            team_id=team_id, creator_id=alice, title="S5-多级执行链",
-            assignee_id=bob,
-            stages=[
+            team_id=team_id,
+            creator_id=alice,
+            title="S5-多级执行链",
+            stages=[bob, 
                 {"owner_id": carol, "node_type": "EXECUTION", "name": "第二步执行"},
                 {"owner_id": alice, "node_type": "REVIEW", "name": "终审"},
             ],
@@ -1277,9 +1577,18 @@ class TestFirstActiveTask253(_WorkflowCase):
             f"前置：应为两段执行 + 一段审核，实际 {await self._stages(task_id)}"
         )
 
-        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, new_status="IN_PROGRESS")
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
+        )
         moved = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id, workflow_action="advance", note="交给第二步",
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="advance",
+            note="交给第二步",
         )
         assert moved["success"] is True, moved
         task = await self._task(team_id, task_id)

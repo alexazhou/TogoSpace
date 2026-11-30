@@ -5,6 +5,18 @@ from service.funcToolService.tools import finish_action
 from service.roomService.core import ToolCallContext
 
 
+@pytest.fixture(autouse=True)
+def _stage_manager_mock():
+    """#417：`taskService.can_cancel` 变 async 且内部要读节点链（`_is_claimed` 同源）。
+
+    这里给一个**空链**：`_load_stages` 会按 v2 字段合成只读链，正好覆盖「存量未物化」
+    的兜底路径，单测不需要真实数据库。
+    """
+    with patch("service.taskService.gtAgentTaskStageManager") as mock_stages:
+        mock_stages.get_stages_by_task = AsyncMock(return_value=[])
+        yield mock_stages
+
+
 def _make_context(has_content: bool) -> ToolCallContext:
     """构造一个模拟的 ToolCallContext。
 
@@ -113,7 +125,7 @@ async def test_finish_collaboration_task_still_todo() -> None:
     assert result["success"] is False
     assert "TODO" in result["message"]
     assert "update_task" in result["message"]
-    assert "ON_HOLD" in result["message"]
+    assert 'action="hold"' in result["message"]
 
 
 @pytest.mark.asyncio
@@ -155,21 +167,23 @@ async def test_finish_collaboration_task_assignee_reviewing_passes() -> None:
 
 @pytest.mark.asyncio
 async def test_finish_receipt_omits_cancel_command_when_no_permission() -> None:
-    """无权取消（任务不是自己建的、也没有验收身份）⇒ 回执不得出现 CANCELLED。"""
-    # v3：多级接力中棒已交到下一个执行节点（持棒人 = 2），收件人 agent_id=1 只是原执行人
-    # ⇒ 无权取消（认领后取消权归当前持棒人，创建人也不行，见 step1 §3.2.4）
+    """无权取消（棒在我手上，但任务尚未认领且不是我建的）⇒ 回执不得出现 CANCELLED。
+
+    #417 的取消权两段式：认领前只有创建人、认领后只有当前持棒人。这里的形态是
+    「TODO + 棒在我手 + 创建人不是我」⇒ `still_holding=True`（finish 必须被拒），
+    但 `can_cancel=False`（还没认领，只有创建人能取消）。
+    """
     ctx, mock_task = _make_collab_context(
-        TaskStatus.IN_PROGRESS, agent_id=1, assignee_id=1, reviewer_id=None, creator_id=2,
+        TaskStatus.TODO, agent_id=1, assignee_id=1, reviewer_id=None, creator_id=2,
     )
-    mock_task.current_owner_id = 2  # 棒不在收件人手上
     with patch("service.funcToolService.tools.gtAgentTaskManager.get_task", AsyncMock(return_value=mock_task)):
         result = await finish_action(_context=ctx)
 
     assert result["success"] is False
     assert "CANCELLED" not in result["message"]
     assert "你无权自行取消任务" in result["message"]
-    # 退路必须真能通过 finish_action：任务仍为 IN_PROGRESS 时只有 ON_HOLD 能放行
-    assert "将状态改为 ON_HOLD" in result["message"]
+    # 退路必须真能通过 finish_action：任务仍未完结时只有 hold 能放行
+    assert 'action="hold"' in result["message"]
 
 
 @pytest.mark.asyncio
@@ -185,5 +199,5 @@ async def test_finish_receipt_offers_cancel_command_when_holder() -> None:
         result = await finish_action(_context=ctx)
 
     assert result["success"] is False
-    assert "请调用 `update_task` 将状态改为 CANCELLED" in result["message"]
+    assert 'action="cancel"' in result["message"]
     assert "你无权自行取消任务" not in result["message"]

@@ -13,8 +13,21 @@ import sys
 
 import pytest
 
-from constants import ScheduleJobStatus, ScheduleJobType, AgentStatus, TaskStatus
-from dal.db import gtAgentManager, gtTeamManager, gtScheduleJobManager, gtAgentTaskManager
+from constants import (
+    AgentStatus,
+    ScheduleJobStatus,
+    ScheduleJobType,
+    StageNodeType,
+    StageStatus,
+    TaskStatus,
+)
+from dal.db import (
+    gtAgentManager,
+    gtAgentTaskManager,
+    gtAgentTaskStageManager,
+    gtScheduleJobManager,
+    gtTeamManager,
+)
 from model.dbModel.gtAgentTask import GtAgentTask
 from model.dbModel.gtScheduleJob import GtScheduleJob
 from service import presetService, agentService, roomService, ormService, persistenceService, funcToolService
@@ -61,7 +74,13 @@ class _CollabTaskCase(ServiceTestCase):
         return team, alice_db, agentService.get_agent(alice_db.id)
 
     async def _create_collab_task(self, agent_id: int, team_id: int, title: str = "测试协作任务", description: str = "", initial_status: TaskStatus = TaskStatus.IN_PROGRESS) -> GtAgentTask:
-        """创建一条协作任务，默认状态为 IN_PROGRESS（模拟已开始处理的任务）。"""
+        """创建一条协作任务，默认状态为 IN_PROGRESS（模拟已开始处理的任务）。
+
+        `current_owner_id` 必须一起写：v3 的自动调度只认「当前持棒人」
+        （`get_first_active_task`），只写 `assignee_id` 的任务不会被唤醒——
+        那样本文件的判据会退化成「调度器没扫到」，而不是被测的调度行为。
+        节点链同样物化，避免走「按 v2 字段合成只读链」的异常兜底。
+        """
         task = GtAgentTask(
             team_id=team_id,
             title=title,
@@ -69,8 +88,68 @@ class _CollabTaskCase(ServiceTestCase):
             assignee_id=agent_id,
             creator_id=agent_id,  # 补全非空字段
             status=initial_status,
+            current_stage=0,
+            current_owner_id=agent_id,
         )
-        return await create_task_with_event(task)
+        task = await create_task_with_event(task)
+        await gtAgentTaskStageManager.create_stages(
+            task.id,
+            [{
+                "owner_id": agent_id,
+                "node_type": StageNodeType.EXECUTION,
+                "stage_status": StageStatus.ACTIVE,
+            }],
+        )
+        return task
+
+    async def _create_review_chain(
+        self,
+        team_id: int,
+        *,
+        executor_id: int,
+        reviewer_id: int,
+        final_reviewer_id: int | None = None,
+        title: str = "待验收任务",
+    ) -> GtAgentTask:
+        """造一条「已提交、等 reviewer 验收」的任务：节点 0 已 APPROVED，棒在节点 1。
+
+        `final_reviewer_id` 非空时再补一个 `REVIEW` 终审节点（`[EXEC, REVIEW(初审), REVIEW(终审)]`），
+        用来验证「初审必须交棒给终审」而不是直接结单。
+        """
+        task = GtAgentTask(
+            team_id=team_id,
+            title=title,
+            description="已提交验收",
+            assignee_id=executor_id,
+            creator_id=executor_id,
+            reviewer_id=reviewer_id,
+            status=TaskStatus.REVIEWING,
+            current_stage=1,
+            current_owner_id=reviewer_id,
+        )
+        task = await create_task_with_event(task)
+        specs = [
+            {
+                "owner_id": executor_id,
+                "node_type": StageNodeType.EXECUTION,
+                "stage_status": StageStatus.APPROVED,
+            },
+            {
+                "owner_id": reviewer_id,
+                "node_type": StageNodeType.REVIEW,
+                "stage_status": StageStatus.ACTIVE,
+            },
+        ]
+        if final_reviewer_id is not None:
+            specs.append(
+                {
+                    "owner_id": final_reviewer_id,
+                    "node_type": StageNodeType.REVIEW,
+                    "stage_status": StageStatus.WAITING,
+                }
+            )
+        await gtAgentTaskStageManager.create_stages(task.id, specs)
+        return task
 
 
 class TestTaskPriority(_CollabTaskCase):
@@ -140,7 +219,7 @@ class TestAutoSchedule(_CollabTaskCase):
         # 响应顺序：1) ROOM_MESSAGE turn 结束（无发言）; 2-3) 自动触发的 TODO_TASK turn 完成任务
         with self.patch_infer(responses=[
             {"tool_calls": [{"name": "finish_action", "arguments": {"confirm_no_need_talk": True}}]},
-            {"tool_calls": [{"name": "update_task", "arguments": {"task_id": agent_task.id, "new_status": "DONE", "note": "已完成"}}]},
+            {"tool_calls": [{"name": "update_task", "arguments": {"task_id": agent_task.id, "action": "advance", "note": "已完成"}}]},
             {"tool_calls": [{"name": "finish_action", "arguments": {}}]},
         ]):
             await alice.job_consumer.consume()
@@ -167,16 +246,9 @@ class TestAutoSchedule(_CollabTaskCase):
         team, alice_db, alice = await self._get_alice()
         bob_db = await gtAgentManager.get_agent(team.id, "bob")
 
-        review_task = GtAgentTask(
-            team_id=team.id,
-            title="待 Alice 验收的任务",
-            description="Bob 已提交验收",
-            assignee_id=bob_db.id,
-            creator_id=bob_db.id,
-            reviewer_id=alice_db.id,
-            status=TaskStatus.REVIEWING,
+        review_task = await self._create_review_chain(
+            team.id, executor_id=bob_db.id, reviewer_id=alice_db.id, title="待 Alice 验收的任务"
         )
-        review_task = await create_task_with_event(review_task)
 
         room_sched = await gtScheduleJobManager.create_job(
             alice_db.id,
@@ -188,7 +260,7 @@ class TestAutoSchedule(_CollabTaskCase):
 
         with self.patch_infer(responses=[
             {"tool_calls": [{"name": "finish_action", "arguments": {"confirm_no_need_talk": True}}]},
-            {"tool_calls": [{"name": "update_task", "arguments": {"task_id": review_task.id, "new_status": "DONE", "note": "验收通过"}}]},
+            {"tool_calls": [{"name": "update_task", "arguments": {"task_id": review_task.id, "action": "advance", "note": "验收通过"}}]},
             {"tool_calls": [{"name": "finish_action", "arguments": {}}]},
         ]):
             await alice.job_consumer.consume()
@@ -244,16 +316,9 @@ class TestAutoSchedule(_CollabTaskCase):
         team, alice_db, alice = await self._get_alice()
         bob_db = await gtAgentManager.get_agent(team.id, "bob")
 
-        review_task = GtAgentTask(
-            team_id=team.id,
-            title="Bob 的验收任务",
-            description="不应被 Alice 自动处理",
-            assignee_id=bob_db.id,
-            creator_id=bob_db.id,
-            reviewer_id=bob_db.id,
-            status=TaskStatus.REVIEWING,
+        review_task = await self._create_review_chain(
+            team.id, executor_id=bob_db.id, reviewer_id=bob_db.id, title="Bob 的验收任务"
         )
-        review_task = await create_task_with_event(review_task)
 
         before_scheds = list(
             await GtScheduleJob.select()
@@ -327,7 +392,7 @@ class TestCollaborationTaskTurnExecution(_CollabTaskCase):
         )
 
         with self.patch_infer(responses=[
-            {"tool_calls": [{"name": "update_task", "arguments": {"task_id": agent_task.id, "new_status": "DONE", "note": "已完成"}}]},
+            {"tool_calls": [{"name": "update_task", "arguments": {"task_id": agent_task.id, "action": "advance", "note": "已完成"}}]},
             {"tool_calls": [{"name": "finish_action", "arguments": {}}]},
         ]):
             await alice.job_consumer.consume()
@@ -361,7 +426,7 @@ class TestCollaborationTaskTurnExecution(_CollabTaskCase):
         completed = False
 
         with self.patch_infer(responses=[
-            {"tool_calls": [{"name": "update_task", "arguments": {"task_id": agent_task.id, "new_status": "DONE", "note": "已完成"}}]},
+            {"tool_calls": [{"name": "update_task", "arguments": {"task_id": agent_task.id, "action": "advance", "note": "已完成"}}]},
             {"tool_calls": [{"name": "finish_action", "arguments": {}}]},
         ]):
             await alice.job_consumer.consume()
@@ -392,7 +457,7 @@ class TestCollaborationTaskTurnExecution(_CollabTaskCase):
         # 第二轮（自动创建的重唤醒调度）：更新任务为 DONE 后再 finish_action → 循环正常结束
         with self.patch_infer(responses=[
             {"tool_calls": [{"name": "finish_action", "arguments": {}}]},
-            {"tool_calls": [{"name": "update_task", "arguments": {"task_id": agent_task.id, "new_status": "DONE", "note": "完成"}}]},
+            {"tool_calls": [{"name": "update_task", "arguments": {"task_id": agent_task.id, "action": "advance", "note": "完成"}}]},
             {"tool_calls": [{"name": "finish_action", "arguments": {}}]},
         ]):
             await alice.job_consumer.consume()
@@ -414,6 +479,60 @@ class TestCollaborationTaskTurnExecution(_CollabTaskCase):
 
 class TestTaskDrivenToolUsage(_CollabTaskCase):
     """验证在任务驱动 Turn 中调用工具的正确性。"""
+
+    async def test_review_stage_notification_has_prev_stages_and_reject_range(self):
+        """§7-2 初审节点的任务通知：前序节点简表 + `target_stage` 范围 `0 .. 0` + `advance` 指引。
+
+        判据分三段，缺一不可：
+        1. **前序简表**：通知里出现 `0: bob（执行）`——审核人要能看出这一棒在审谁的东西；
+        2. **打回范围**：`0 .. 0`（当前游标 1，前序只有节点 0），写错就会给出越界指令；
+        3. **正向动作**：`action="advance"` 出现在通知里，且照它执行后**真的交棒给终审**。
+
+        只断言第 3 段是不够的：通知里没有前序/范围信息时模型只能瞎猜，
+        而「advance 能跑通」在没读通知的直连调用里也成立。
+        """
+        from constants import AgentHistoryTag
+
+        team, alice_db, alice = await self._get_alice()
+        bob_db = await gtAgentManager.get_agent(team.id, "bob")
+
+        task = await self._create_review_chain(
+            team.id,
+            executor_id=bob_db.id,
+            reviewer_id=alice_db.id,
+            final_reviewer_id=bob_db.id,
+            title="初审通知判据",
+        )
+        sched = await gtScheduleJobManager.create_job(
+            alice_db.id,
+            ScheduleJobType.TODO_TASK,
+            {"agent_task_id": task.id},
+        )
+
+        with self.patch_infer(responses=[
+            {"tool_calls": [{"name": "update_task", "arguments": {
+                "task_id": task.id, "action": "advance", "note": "初审通过"}}]},
+            {"tool_calls": [{"name": "finish_action", "arguments": {}}]},
+        ]):
+            await alice.job_consumer.consume()
+
+        history = alice.job_consumer._turn_runner._history
+        turn_begin_entries = [h for h in history if AgentHistoryTag.ROOM_TURN_BEGIN in (h.tags or [])]
+        assert turn_begin_entries, "没有 ROOM_TURN_BEGIN 记录 ⇒ 通知没注入"
+        content = turn_begin_entries[-1].content or ""
+        assert "任务通知" in content, content
+        assert "前序节点" in content, f"通知里没有前序节点段：{content}"
+        assert "0: bob（执行）" in content, f"前序简表缺行或占位名没解析：{content}"
+        assert "0 .. 0" in content, f"打回范围不是 0 .. 0（当前游标 1）：{content}"
+        assert 'action="advance"' in content, content
+
+        reloaded = await gtAgentTaskManager.get_task(task.id)
+        assert reloaded is not None
+        assert (reloaded.current_stage, reloaded.current_owner_id) == (2, bob_db.id), (
+            f"初审 advance 没有交棒给终审：current_stage={reloaded.current_stage}, owner={reloaded.current_owner_id}"
+        )
+        completed = await gtScheduleJobManager.get_job(sched.id)
+        assert completed.status == ScheduleJobStatus.COMPLETED
 
     async def test_send_chat_msg_success_in_task_turn(self):
         """在任务驱动 Turn 中（无 room 上下文），应允许向所属房间发消息汇报进度。"""
@@ -442,7 +561,7 @@ class TestTaskDrivenToolUsage(_CollabTaskCase):
                 "tool_calls": [
                     {
                         "name": "update_task",
-                        "arguments": {"task_id": agent_task.id, "new_status": "DONE", "note": "已汇报"}
+                        "arguments": {"task_id": agent_task.id, "action": "advance", "note": "已汇报"}
                     }
                 ]
             },
@@ -479,7 +598,7 @@ class TestConsumeRetryBehavior(_CollabTaskCase):
         await gtScheduleJobManager.update_job_status(sched.id, ScheduleJobStatus.FAILED)
 
         with self.patch_infer(responses=[
-            {"tool_calls": [{"name": "update_task", "arguments": {"task_id": agent_task.id, "new_status": "DONE", "note": "完成"}}]},
+            {"tool_calls": [{"name": "update_task", "arguments": {"task_id": agent_task.id, "action": "advance", "note": "完成"}}]},
             {"tool_calls": [{"name": "finish_action", "arguments": {}}]},
         ]):
             await alice.job_consumer.consume()
@@ -506,7 +625,7 @@ class TestConsumeRetryBehavior(_CollabTaskCase):
         alice.job_consumer.status = AgentStatus.FAILED
 
         with self.patch_infer(responses=[
-            {"tool_calls": [{"name": "update_task", "arguments": {"task_id": agent_task.id, "new_status": "DONE", "note": "完成"}}]},
+            {"tool_calls": [{"name": "update_task", "arguments": {"task_id": agent_task.id, "action": "advance", "note": "完成"}}]},
             {"tool_calls": [{"name": "finish_action", "arguments": {}}]},
         ]):
             await alice.job_consumer.consume()
@@ -533,9 +652,9 @@ class TestConsumeRetryBehavior(_CollabTaskCase):
         )
 
         with self.patch_infer(responses=[
-            {"tool_calls": [{"name": "update_task", "arguments": {"task_id": agent_task1.id, "new_status": "DONE", "note": "完成"}}]},
+            {"tool_calls": [{"name": "update_task", "arguments": {"task_id": agent_task1.id, "action": "advance", "note": "完成"}}]},
             {"tool_calls": [{"name": "finish_action", "arguments": {}}]},
-            {"tool_calls": [{"name": "update_task", "arguments": {"task_id": agent_task2.id, "new_status": "DONE", "note": "完成"}}]},
+            {"tool_calls": [{"name": "update_task", "arguments": {"task_id": agent_task2.id, "action": "advance", "note": "完成"}}]},
             {"tool_calls": [{"name": "finish_action", "arguments": {}}]},
         ]):
             await alice.job_consumer.consume()

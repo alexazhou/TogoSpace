@@ -40,7 +40,9 @@ EXPECTED_CODES = {
 #: 九类里**原本就有具体码**的 4 处：更具体的码优于通用码，不许降级
 KEPT_SPECIFIC = {
     "依赖任务不存在（可能已删除）": "task_depends_on_invalid_target",
-    "不存在或不属于当前团队": ("invalid_stage_owner", "invalid_reviewer"),
+    # #417：`invalid_reviewer` 随「验收人」兼容层删除（设计 §6 清理清单），
+    # 只剩节点负责人这一处二义文案，码仍是更具体的 `invalid_stage_owner`。
+    "不存在或不属于当前团队": ("invalid_stage_owner",),
     "只更新已存在的模板": "invalid_tool_args",
 }
 
@@ -116,8 +118,15 @@ def test_converged_code_distribution() -> None:
     )
 
 
-def test_backlog_count_is_43() -> None:
-    """九类之外仍有 43 处手写失败字典，本批**不动**。
+def test_backlog_count_is_40() -> None:
+    """九类之外仍有 40 处手写失败字典，本批**不动**。
+
+    #417 读数 43 → 40（−3），逐条来历（对 `0a20b575` 现算差集，可复算）：
+      - `taskService` −2：`create_task` 的「无效的初始状态」与 `update_task` 的
+        「无效的状态」两个出口随 `status` / `new_status` 参数一起删除；
+      - `tools` −2 +1：`finish_action` 的「你负责执行的任务…」与「你负责验收的任务…」
+        两条 v2 分支合并成一条「接力棒当前仍在你手上」。
+    其余 40 处（成员/部门/房间/角色/容器等与本单无关的失败字典）一字未动。
 
     读数为什么放判据里：`156 处 backlog` 是「226 − 70」算出来的，
     而无码字典数是「110 − 66（九类收敛）− 1（B5 的 wake，属九类之外的专项）」= 43——
@@ -128,7 +137,7 @@ def test_backlog_count_is_43() -> None:
     """
     bare = _bare_failure_dicts()
 
-    assert len(bare) == 43, f"backlog 处数变了：{len(bare)}（期望 43）"
+    assert len(bare) == 40, f"backlog 处数变了：{len(bare)}（期望 40）"
     # 顺手钉住"没有越界"：backlog 里若混入九类文案，说明有处漏收敛
     nine_marks = ("未找到成员", "未找到部门", "未找到房间", "未找到角色模板", "当前没有可用的团队上下文")
     leaked = [seg for _, seg in bare if any(m in seg for m in nine_marks)]
@@ -233,8 +242,9 @@ def test_ambiguous_message_keeps_specific_code_and_no_leak() -> None:
             code = node.values[keys.index("error_code")]
             found.append(getattr(code, "value", "?"))
 
-    assert sorted(found) == ["invalid_reviewer", "invalid_stage_owner"], (
-        f"二义文案的码变了：{sorted(found)}（期望既有两个具体码原样保留）"
+    # #417：`invalid_reviewer`（验收人成员校验）随 v2 兼容层删除，只剩节点负责人一处
+    assert sorted(found) == ["invalid_stage_owner"], (
+        f"二义文案的码变了：{sorted(found)}（期望既有的具体码原样保留）"
     )
 
 
@@ -249,8 +259,9 @@ def test_agent_not_failed_is_the_only_b5_code() -> None:
 #: 每处都用**同一段文案 + 同一个码**覆盖"不存在"与"不属于当前团队"两个成因，
 #: 外部无法据此推断存在性；两处各自再区分"缺的是节点负责人还是验收人"。
 AMBIGUOUS_SITES = {
+    # #417：`验收人必须是本团队成员` 这一处随 `reviewer_id` 入参删除而消失
+    # （审核人现在只是节点负责人，统一走 `invalid_stage_owner`）。
     "节点负责人必须是本团队成员": ("invalid_stage_owner", "agent_id"),
-    "验收人必须是本团队成员": ("invalid_reviewer", "agent_id"),
 }
 
 

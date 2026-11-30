@@ -427,14 +427,17 @@ class TestTaskDependsOnUpdate(ServiceTestCase):
         assert reloaded.status == TaskStatus.value_of(terminal)
         assert await gtAgentTaskEventManager.count_events(task.id) == before
 
-    async def test_ambiguous_with_status_transition(self):
-        """依赖变更与状态流转互斥（一次调用只做一件事）。"""
+    async def test_ambiguous_with_action(self):
+        """依赖变更与动作流转互斥（一次调用只做一件事）。"""
         dep = await self._make_task(status=TaskStatus.PENDING, title="前置")
         task = await self._make_task(status=TaskStatus.PENDING)
 
         res = await taskService.update_task(
-            team_id=self.team_id, caller_id=self._id("creator"), task_id=task.id,
-            new_status="TODO", depends_on=[dep.id],
+            team_id=self.team_id,
+            caller_id=self._id("creator"),
+            task_id=task.id,
+            depends_on=[dep.id],
+            action="claim",
         )
 
         assert res["success"] is False
@@ -443,21 +446,24 @@ class TestTaskDependsOnUpdate(ServiceTestCase):
         assert reloaded.depends_on == []
         assert reloaded.status == TaskStatus.PENDING
 
-    async def test_ambiguous_with_reviewer_change(self):
-        """依赖变更与验收人变更同样互斥。"""
+    async def test_ambiguous_with_stage_reassign(self):
+        """依赖变更与节点换人同样互斥。"""
         dep = await self._make_task(status=TaskStatus.PENDING, title="前置")
         task = await self._make_task(status=TaskStatus.PENDING)
 
         res = await taskService.update_task(
             team_id=self.team_id, caller_id=self._id("creator"), task_id=task.id,
-            reviewer_id=self._id("outsider"), depends_on=[dep.id],
+            reassign_stage={"stage_index": 0, "owner_id": self._id("outsider")},
+            depends_on=[dep.id],
         )
 
         assert res["success"] is False
         assert res["error_code"] == "ambiguous_task_update"
         reloaded = await self._reload(task.id)
         assert reloaded.depends_on == []
-        assert reloaded.reviewer_id is None
+        assert reloaded.assignee_id == self._id("worker"), (
+            "被拒绝的调用改了首棒负责人"
+        )
 
     # ---------------- D4：状态联动（在途不回退 + 时间线如实记录） ----------------
 

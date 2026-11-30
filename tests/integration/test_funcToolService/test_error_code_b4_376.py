@@ -137,7 +137,7 @@ class TestB4Codes(ServiceTestCase):
         # `invalid_tool_args`；这里**直接打工具函数**要走服务层的兜底校验，
         # 两条路都收敛到同一个码，才是 B4 想要的效果。
         result = await tools.create_task(
-            title="非法优先级_376", assignee_id=1, priority="URGENT", _context=self._ctx()
+            title="非法优先级_376", stages=[1], priority="URGENT", _context=self._ctx()
         )
         print(f"\n[task create priority=URGENT] {result}")
 

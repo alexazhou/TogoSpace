@@ -89,28 +89,29 @@ class TestTaskLsForwardsRaw:
         assert post_process is None
 
     def test_explicit_filters_pass_through_untouched(self) -> None:
-        """显式给的过滤项逐字透传（`--assignee` 不能被命令层改写成 scope=self）。"""
+        """显式给的过滤项逐字透传（`--owner-id` 不能被命令层改写成 view=holding）。"""
         for command, expected in (
-            ("task ls --assignee 42", {"assignee": 42}),
-            ("task ls --scope team --status TODO", {"scope": "team", "status": ["TODO"]}),
+            ("task ls --owner-id 42", {"owner_id": 42}),
+            ("task ls --view team --status TODO", {"view": "team", "status": ["TODO"]}),
             ("task ls --kw 登录", {"title_keyword": "登录"}),
-            ("task ls --reviewer 7", {"reviewer": 7}),
+            ("task ls --view upcoming", {"view": "upcoming"}),
         ):
             _name, args, post_process = _forward_args(command)
             assert args == expected, f"{command} 转发参数被改动：{args}"
             assert post_process is None, f"{command} 不该带任何后处理"
 
     def test_help_states_the_same_owner(self) -> None:
-        """`help task ls` 必须说清「补参由 `list_tasks` 做、结果里有 `auto_filled_filters`」。
+        """`help task ls` 必须说清「默认视角由 list_tasks 自己决定」，且给出四种视角。
 
-        help 是模型唯一能读到的口径：若它还说「上游会自动补」，模型就无从解释
-        `auto_filled_filters` 是谁写的，也想不到可以用 `--scope team` 查全团队。
+        #417：`auto_filled_filters` 随 `scope self` 兜底一起删除（默认值变成 `view=holding`，
+        不再需要「补了就说」）。help 仍必须让模型知道「省略 view 会收窄到 holding」，
+        否则它会以为裸敲 `task ls` 就是全团队列表。
         """
         help_text = _run("help task ls")["text"]
 
-        assert "全缺时由 list_tasks 自身补 --scope self" in help_text, help_text
-        assert "auto_filled_filters" in help_text, help_text
-        assert "--scope team" in help_text, help_text
+        assert "默认 holding" in help_text, help_text
+        for view in ("holding", "upcoming", "participated", "team"):
+            assert view in help_text, (view, help_text)
 
     def test_non_filter_command_is_untouched(self) -> None:
         """对照组：`dept ls` 没有过滤项概念，行为必须逐字不变（不许被顺手加上 scope）。"""
@@ -240,12 +241,13 @@ class TestTaskCreateForwarding:
     """
 
     def test_forwards_to_create_task_with_options(self) -> None:
+        """#417：`--assignee-id` 被 `--stages` 取代（节点链，必填）。"""
         tool_name, args, post_process = _forward_args(
-            "task create --title 修一下 --assignee_id 42 --priority HIGH"
+            "task create --title 修一下 --stages 42 --priority HIGH"
         )
         assert tool_name == "create_task"
         assert args["title"] == "修一下"
-        assert args["assignee_id"] == 42
+        assert args["stages"] == [42]
         assert args["priority"] == "HIGH"
         assert "hint" not in args, "提示不是入参：由 create_task 的返回体自带"
         assert post_process is None, "提示归工具层，命令层不许再挂后处理"
@@ -258,9 +260,12 @@ class TestTaskCreateForwarding:
         """
         help_text = _run("help task create")["text"]
 
-        assert "不会唤醒执行人" in help_text, help_text
+        assert "不会唤醒首棒执行人" in help_text, help_text
         assert "send_chat_msg" in help_text, help_text
-        assert "hint" in help_text, help_text
+        # #417：`hint` 字段随返回体简化一起删除，help 里不再承诺它；改为承诺
+        # 「必填 --title / --stages」这条新契约（少写一句会误导模型继续试 --assignee-id）。
+        assert "--stages" in help_text, help_text
+        assert "--assignee-id" not in help_text, help_text
 
     def test_other_create_commands_have_no_hint(self) -> None:
         """对照组：`dept create` 不带唤醒提示（提示是 task create 独有的事实）。"""

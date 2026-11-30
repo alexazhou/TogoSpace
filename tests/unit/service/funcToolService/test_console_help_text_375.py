@@ -146,11 +146,12 @@ def test_priority_enum_visible_in_describe_param() -> None:
         assert value in line, line
 
 
-def test_new_status_enum_visible_in_describe_param() -> None:
-    prop = cs.param_schemas("update_task")["new_status"]
-    line = cs.describe_param("new_status", prop, required=False)
-    for status in ("TODO", "PENDING", "IN_PROGRESS", "ON_HOLD", "REVIEWING", "DONE", "CANCELLED"):
-        assert status in line, line
+def test_action_enum_visible_in_describe_param() -> None:
+    """#417：`new_status` 的 7 个状态枚举换成 `action` 的 7 个动词枚举（同一个渲染路径）。"""
+    prop = cs.param_schemas("update_task")["action"]
+    line = cs.describe_param("action", prop, required=False)
+    for verb in ("claim", "advance", "reject", "hold", "resume", "cancel", "comment"):
+        assert verb in line, line
 
 
 # --------------------------------------------------------------------------- #

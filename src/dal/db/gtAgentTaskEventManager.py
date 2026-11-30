@@ -81,8 +81,13 @@ async def has_claimed_event(task_id: int) -> bool:
         .where(
             (GtAgentTaskEvent.task_id == task_id)
             & (
+                # 传**枚举成员**而不是 `.name` 字符串：`EnumField.db_value` 取的是
+                # `value.name`，喂字符串会 AttributeError。异常被 `_is_claimed` 的
+                # fail-closed 分支吞掉后返回「已认领」，于是「0022 存量创建即搁置」
+                # （ON_HOLD + stages[0]=ACTIVE + 无开工事件）永远判成已开工，
+                # 创建人再也取消不了自己的单（§7-4 判据直接红）。
                 GtAgentTaskEvent.to_status.in_(  # type: ignore[attr-defined]
-                    [TaskStatus.IN_PROGRESS.name, TaskStatus.REVIEWING.name]
+                    [TaskStatus.IN_PROGRESS, TaskStatus.REVIEWING]
                 )
             )
         )

@@ -104,8 +104,8 @@ class TestLocatorRewriteHint:
         )
 
     def test_non_locator_option_does_not_trigger_hint(self) -> None:
-        """非定位选项（`task ls --assignee 8`，该命令没有位置槽）不触发改写。"""
-        _run("task ls --assignee 8")  # 不抛错即通过
+        """非定位选项（`task ls --owner-id 8`，该命令没有位置槽）不触发改写。"""
+        _run("task ls --owner-id 8")  # 不抛错即通过
 
 
 # --------------------------------------------------------------------------- #

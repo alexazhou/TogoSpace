@@ -147,7 +147,7 @@ _HELP_OVERLAY: dict[str, tuple[str, ...]] = {
         "时默认 team；要显式指定用 --view holding / upcoming / participated / team。",
     ),
     "task create": (
-        "建单不会自动唤醒执行人：建完请另发 send_chat_msg 通知对方（返回体 hint 字段会再提醒一次）。",
+        "建单不会自动唤醒首棒执行人：建完请另发 send_chat_msg 通知对方。",
         "必填 --title / --stages；--stages 是节点链，首棒只能是调用者自己或下属，"
         "后续整数简写默认审核节点。复杂节点链（带 name / node_type）建议用 --from payload 传 JSON，"
         "避免引号被 shell 拆坏。",
@@ -157,6 +157,8 @@ _HELP_OVERLAY: dict[str, tuple[str, ...]] = {
         "没有任何动作、编排参数、依赖变更或评论内容时返回 no_update_action（不许静默成功）。",
         "一次调用只能做一件事：--action 与 --append-stages / --remove-stage-index / "
         "--reassign-stage / --depends-on 互斥，同时给会被拒绝。",
+        "标量选项（--action / --note / --target-stage 等）只能给一次，重复报 duplicate_option；"
+        "数组型选项（--append-stages / --depends-on）可重复出现。",
     ),
     # 「会中断当前行动」是必然性表述（`ToolSpec.self_interrupt`）；工具 docstring 写的是
     # 「可能中断团队内正在执行的任务」，两处措辞不一致属既有事实，本单只报不改（改

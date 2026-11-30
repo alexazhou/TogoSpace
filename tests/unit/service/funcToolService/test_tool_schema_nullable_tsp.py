@@ -235,7 +235,7 @@ def test_null_policy_is_decided_by_schema_source_not_by_requiredness() -> None:
     assert local is not None
     local_rejected = toolArgsValidation.validate_tool_args(
         "create_task",
-        {"title": "t", "assignee_id": 38, "description": None},
+        {"title": "t", "stages": [38], "description": None},
         func=local.callable,
     )
     assert local_rejected is not None, "本地路径未拦住 create_task.description=null"
@@ -246,7 +246,7 @@ def test_null_policy_is_decided_by_schema_source_not_by_requiredness() -> None:
     assert local_schema is not None
     external_accepted = toolArgsValidation.validate_tool_args(
         "create_task",
-        {"title": "t", "assignee_id": 38, "description": None},
+        {"title": "t", "stages": [38], "description": None},
         schema=local_schema,
     )
     assert external_accepted is None, (
@@ -426,13 +426,13 @@ def test_external_schema_accepts_optional_null() -> None:
 
     # `depends_on` 在本地 schema 里是 `type: ["array","null"]` ⇒ 外部路径也必须放行
     accepted = toolArgsValidation.validate_tool_args(
-        "create_task", {"title": "t", "assignee_id": 38, "depends_on": None}, schema=schema,
+        "create_task", {"title": "t", "stages": [38], "depends_on": None}, schema=schema,
     )
     assert accepted is None, accepted
 
     # 互锁：同一字段喂非法类型仍必须拒（不是「外部一律放行」）
     rejected = toolArgsValidation.validate_tool_args(
-        "create_task", {"title": "t", "assignee_id": 38, "depends_on": "not-a-list"}, schema=schema,
+        "create_task", {"title": "t", "stages": [38], "depends_on": "not-a-list"}, schema=schema,
     )
     assert rejected is not None, "外部路径对非法类型也放行了"
     assert rejected.get("error_code") == toolArgsValidation.INVALID_TOOL_ARGS

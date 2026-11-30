@@ -8,10 +8,12 @@
 TURN_CONTEXT_SUFFIX = "你现在可以开始发言（send_chat_msg）或调用工具。在全部完成后，请务必调用 finish_action 结束行动。"
 
 # 2. 协作任务处理 (TODO_TASK) 取消权限文案（被 tools.py 与任务通知共用）
-TODO_TASK_CANCEL_INSTRUCTION = '- 若需取消，请调用 `update_task` 将状态改为 CANCELLED。'
+# #417：任务接口收敛为「动作动词」后，这两句不能再教模型传 `new_status`
+# （`update_task` 已无该参数，照旧文案调用必然报 unexpected keyword）。
+TODO_TASK_CANCEL_INSTRUCTION = '- 若需取消，请调用 `update_task` 并传 `action="cancel"`。'
 TODO_TASK_NO_CANCEL_INSTRUCTION = (
-    '- 你无权自行取消任务：若确实无法继续，请先调用 `update_task` 将状态改为 ON_HOLD 暂缓，'
-    '并在房间说明原因，请创建人或验收人取消。'
+    '- 你无权自行取消任务：若确实无法继续，请先调用 `update_task` 并传 `action="hold"` 暂缓，'
+    '并在房间说明原因，请创建人或当前持棒人取消。'
 )
 
 # 3. 专用辅助提示词：多模态识图

@@ -94,6 +94,7 @@ class TestConsoleJudgeDebtEntry(ServiceTestCase):
         return result.result
 
     async def _make_task(self, *, status, title: str) -> GtAgentTask:
+        # `current_owner_id` 与首棒一致：v3 的列表视角按持棒人过滤，只写 assignee 会查不到。
         return await create_task_with_event(
             GtAgentTask(
                 team_id=self.team_id,
@@ -101,6 +102,8 @@ class TestConsoleJudgeDebtEntry(ServiceTestCase):
                 assignee_id=self.ids["alice"],
                 creator_id=self.ids["owner"],
                 status=status,
+                current_stage=0,
+                current_owner_id=self.ids["alice"],
             )
         )
 
@@ -113,7 +116,7 @@ class TestConsoleJudgeDebtEntry(ServiceTestCase):
         held = await self._make_task(status=TaskStatus.ON_HOLD, title="debt-重复段-hold")
 
         result = await self._call(
-            f"task ls --status DONE --status DONE --assignee {self.ids['alice']}"
+            f"task ls --status DONE --status DONE --owner-id {self.ids['alice']}"
         )
         assert result["success"] is True, f"重复值段真入口失败：{result}"
         ids = {t["id"] for t in result["tasks"]}
@@ -130,8 +133,8 @@ class TestConsoleJudgeDebtEntry(ServiceTestCase):
 
         # 两边都显式 --open-only=false（默认 open_only=True 会把 DONE 滤掉，
         # 让「集合相等」在没验证 --status 生效的情况下恒真）。
-        plain = await self._call(f"task ls --assignee {self.ids['alice']} --open-only=false")
-        empty = await self._call(f"task ls --assignee {self.ids['alice']} --status '' --open-only=false")
+        plain = await self._call(f"task ls --owner-id {self.ids['alice']} --open-only=false")
+        empty = await self._call(f"task ls --owner-id {self.ids['alice']} --status '' --open-only=false")
         assert plain["success"] is True and empty["success"] is True, f"{plain} / {empty}"
         ids_plain = {t["id"] for t in plain["tasks"]}
         ids_empty = {t["id"] for t in empty["tasks"]}

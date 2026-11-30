@@ -105,11 +105,12 @@ async def test_priority_enum_is_readable(entry) -> None:
 
 
 @pytest.mark.asyncio
-async def test_new_status_all_seven_values_are_readable(entry) -> None:
+async def test_action_all_seven_values_are_readable(entry) -> None:
+    """`--action` 的七个动词全在 help 里可读（v2 的 `--new-status` 已随接口删除）。"""
     text = (await entry("help task update"))["text"]
-    status_line = next(line for line in text.splitlines() if "--new-status" in line)
-    for status in ("TODO", "PENDING", "IN_PROGRESS", "ON_HOLD", "REVIEWING", "DONE", "CANCELLED"):
-        assert status in status_line, status_line
+    action_line = next(line for line in text.splitlines() if "--action" in line)
+    for action in ("claim", "advance", "reject", "hold", "resume", "cancel", "comment"):
+        assert action in action_line, action_line
 
 
 # --------------------------------------------------------------------------- #

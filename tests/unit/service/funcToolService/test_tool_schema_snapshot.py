@@ -75,7 +75,11 @@ _DECLARED_PARAMETER_ORDER: dict[str, list[str]] = {
     # 管理控制台（#154）：`command` 必填在前，`payload` 可选在后。
     # 顺序有意固定——把 `payload` 放前面会让模型先想配置再想命令，实测更易生成错命令。
     "console": ["command", "payload"],
-    "create_task": ["title", "assignee_id", "description", "reviewer_id", "stages", "priority", "parent_id", "depends_on", "room_id", "status", "note"],
+    # #417：`stages` 成为唯一必填业务参数（取代 `assignee_id`，`reviewer_id`/`status` 随 v2
+    # 兼容层删除），顺序按「标题 → 节点链（核心且必填）→ 描述 → 优先级 → 组织关系
+    # （parent/depends/room）→ 创建即搁置 → 说明」重排；`hold_on_create` 与 `note`
+    # 有意放在末尾（开关与备注不参与前半段语义决策）。
+    "create_task": ["title", "stages", "description", "priority", "parent_id", "depends_on", "room_id", "hold_on_create", "note"],
     # #196：`dry_run` 追加在末尾（只预演不落库），老参数位置不动。
     "delete_dept": ["name", "dept_id", "recursive", "dry_run"],
     # #224：MCP 注册表。`delete_mcp_server` 只有定位参数；`list_mcp_servers` 首参
@@ -100,7 +104,10 @@ _DECLARED_PARAMETER_ORDER: dict[str, list[str]] = {
     "list_mcp_servers": ["name_or_target", "tool", "args", "kind", "extra"],
     "list_role_templates": ["keywords"],
     "list_task_events": ["task_id", "limit", "before_id"],
-    "list_tasks": ["assignee", "reviewer", "scope", "status", "title_keyword", "open_only", "limit", "mine", "include_upcoming"],
+    # #417：`view`（视角）+ `owner_id`（对象）取代 `assignee`/`reviewer`/`scope`/`mine`/
+    # `include_upcoming`。顺序「先视角与对象，后过滤条件（status / title_keyword），
+    # 最后开关（open_only）与截断（limit）」——模型先想「看谁的哪一类」，再想怎么筛。
+    "list_tasks": ["view", "owner_id", "status", "title_keyword", "open_only", "limit"],
     "load_skill": ["skill_name"],
     "openapi_call": ["target", "action", "tool", "args", "extra"],
     "graphql_call": ["target", "action", "tool", "args", "extra"],
@@ -131,10 +138,13 @@ _DECLARED_PARAMETER_ORDER: dict[str, list[str]] = {
     # （老参数的位置与顺序一律不动，避免影响既有调用方的填充习惯）。
     # #227（task v3）：追加 5 个工作流参数（老参数位置与顺序不动）。
     # #298：依赖变更 `depends_on` 追加在末尾（老参数位置与顺序一律不动）。
+    # #417：v2 兼容层（`new_status`/`reviewer_id`/`clear_fields`/`workflow_action`）删除，
+    # `action` 动词接管流转。新顺序「定位 → 动作 + 说明 → 动作参数（`target_stage` 属
+    # reject）→ 节点编排 → 依赖」，旧的五段分隔不再存在，故整体重排：
+    # `action` 紧跟 `task_id`（它是必读的第二件事），`depends_on` 仍留末尾。
     "update_task": [
-        "task_id", "new_status", "note", "reviewer_id", "clear_fields",
-        "workflow_action", "target_stage", "append_stages", "remove_stage_index", "reassign_stage",
-        "depends_on",
+        "task_id", "action", "note", "target_stage", "append_stages", "remove_stage_index",
+        "reassign_stage", "depends_on",
     ],
     "wake_up_agent": ["agent_name"],
     "web_search": ["query"],

@@ -40,7 +40,7 @@ class TestTaskAutoProgress(ServiceTestCase):
             team_id=1,
             creator_id=8,
             title="t",
-            assignee_id=assignee_id,
+            stages=[assignee_id],
             depends_on=depends_on,
         )
         assert res["success"] is True, res
@@ -54,7 +54,12 @@ class TestTaskAutoProgress(ServiceTestCase):
         return task_id
 
     async def _mark_done(self, task_id: int, caller_id: int = 8) -> None:
-        res = await taskService.update_task(team_id=1, caller_id=caller_id, task_id=task_id, new_status="DONE")
+        res = await taskService.update_task(
+            team_id=1,
+            caller_id=caller_id,
+            task_id=task_id,
+            action="advance",
+        )
         assert res["success"] is True, res
 
     # --------------------------------------------------------------- 依赖推进 ----

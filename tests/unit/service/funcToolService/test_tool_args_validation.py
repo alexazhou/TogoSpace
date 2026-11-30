@@ -657,11 +657,11 @@ async def test_root_null_rejected_tsp_remote_tools() -> None:
 # --------------------------------------------------------------------------- #
 
 #: H2 的复现靶子：`create_task.depends_on` 是 `list[int]`，喂 `[None]` 曾整类放行。
-#: ⚠️ 必须带**完整的前置必填参数**（`title` / `assignee_id`）：否则 jsonschema 先报
+#: ⚠️ 必须带**完整的前置必填参数**（`title` / `stages`）：否则 jsonschema 先报
 #: `required`，那条错误本身就会被正常拦下，**后置的元素级 null 错误被前置遮住**，
 #: 判据会假绿（我第一次复现就踩了这个，得到 2/10 而实际 10/10）。
 _FULL_ARGS_FOR_ELEMENT_NULL = {
-    "create_task": {"title": "t", "assignee_id": 38},
+    "create_task": {"title": "t", "stages": [38]},
     "list_role_templates": {},
     "list_tasks": {},
     "memory_create": {"title": "t", "content": "c"},
@@ -707,7 +707,9 @@ async def test_element_null_rejected_for_all_array_params() -> None:
     #   save_dept{member_names, clear_fields} ⇒ create_dept{member_names} + update_dept{member_names, clear_fields}（+1）
     #   save_room{member_names, clear_fields} ⇒ create_room{member_names} + update_room{member_names, clear_fields}（+1）
     #   合计 16 + 4 = 20
-    assert len(array_params) == 20, array_params
+    # #417：`update_task.clear_fields` 删除（`reviewer_id` 变更改走 `reassign_stage`）
+    #       ⇒ 20 → 19；`create_task.stages` 仍是数组（只是从可选变必填，计数不变）。
+    assert len(array_params) == 19, array_params
 
     blocked = 0
     for name, param_name in array_params:
@@ -724,7 +726,8 @@ async def test_element_null_rejected_for_all_array_params() -> None:
         blocked += 1
 
     # #315 P0：数组参数 16 → 20（`save_*` 拆分，见上条注释），元素级 null 逐项全拦。
-    assert blocked == 20
+    # #417：20 → 19（`clear_fields` 删除），读数为**逐项真被拦**的次数，不是扫描数。
+    assert blocked == 19
 
 
 @pytest.mark.asyncio
@@ -767,7 +770,7 @@ async def test_field_level_null_still_accepted_after_element_fix() -> None:
     assert first.get("error_code") != toolArgsValidation.INVALID_TOOL_ARGS, first
 
     second = await funcCore.run_tool_call(
-        '{"title": "t", "assignee_id": 38, "depends_on": null}', _ctx("create_task")
+        '{"title": "t", "stages": [38], "depends_on": null}', _ctx("create_task")
     )
     assert second.get("error_code") != toolArgsValidation.INVALID_TOOL_ARGS, second
 
@@ -809,7 +812,19 @@ def _sample_value(prop: dict) -> Any:
     if type_name == "boolean":
         return True
     if type_name == "array":
-        return [_sample_value(prop.get("items") or {})]
+        items = prop.get("items") or {}
+        # #417：`create_task.stages` 的 items 是 `anyOf[{object}, {integer}]`。
+        # 造 `[{}]` 会被运行时的「节点必须有合法 owner_id」拦下，把 P1 的合法打底污染成
+        # 假红（null 注入还没发生就先失败了）——所以联合类型优先取**标量分支**。
+        any_of = items.get("anyOf")
+        if isinstance(any_of, list):
+            scalars = [
+                branch for branch in any_of
+                if branch.get("type") in ("integer", "string", "number", "boolean")
+            ]
+            if scalars:
+                return [_sample_value(scalars[0])]
+        return [_sample_value(items)]
     if type_name == "object":
         return {}
     return "x"
@@ -978,15 +993,29 @@ async def test_null_injection_exhaustive_table() -> None:
     # #298：`update_task.depends_on: Optional[list[int]] = None` 是新增可选参数
     # ⇒ p1_optional 87→88、P2 数组元素 15→16、总数再 +1。
     # #315 P0：45 → 49 工具（变化 a）后参数面重定基线：146 → 163。
+    # #417 任务接口统一：163 → 155（−8）。逐项来历（对 `0a20b575` 现算差集）：
+    #   · create_task  −assignee_id（改必填 stages）/ −reviewer_id / −status，+hold_on_create
+    #                  ⇒ 参数 −2；required 由 `title+assignee_id` 变 `title+stages`（个数不变）
+    #   · list_tasks   −assignee / −reviewer / −scope / −mine / −include_upcoming，
+    #                  +view / +owner_id ⇒ 参数 −3
+    #   · update_task  −clear_fields / −new_status / −reviewer_id / −workflow_action，
+    #                  +action ⇒ 参数 −3
+    #   其中 `create_task.stages` 从「可选」变「必填」⇒ p1_optional −1、p1_required +1。
     #   拆分的净增是 create_* 的必填项进签名（create_dept 4 项 / create_agent 2 项 /
     #   create_room 2 项 / create_role_template 2 项）与 update_* 新增的 `*_id` 定位参数，
     #   同时 `overwrite` 被删（4 处）；具体读数以本断言为准，不在这里复述分项算式。
-    assert p1_required + p1_optional == 163, (p1_required, p1_optional)
+    assert p1_required + p1_optional == 155, (p1_required, p1_optional)
     # #315 P0：create_* 的必填项进签名（10 项）+ update_* 的 `*_id` 定位参数（4 项）
     #          − 删掉的 overwrite（各自有默认值，不计入 required）⇒ 55 → 64。
-    assert p1_required == 64, p1_required
-    assert p1_optional == 99, p1_optional
-    assert p2 == 20, f"P2={p2}"
+    # #417：64 → 63（−2 `list_tasks.mine` / `include_upcoming` 删除，+1
+    #   `create_task.hold_on_create` 新 bool；`assignee_id` 换 `stages` 为必填，个数不变）
+    assert p1_required == 63, p1_required
+    # #417：99 → 92（−2 create_task.status/reviewer_id、−3 list_tasks.assignee/reviewer/scope、
+    #   +2 list_tasks.view/owner_id、−4 update_task 四个 v2 参数、+1 update_task.action、
+    #   −1 `create_task.stages` 转必填）
+    assert p1_optional == 92, p1_optional
+    # #417：数组参数 20 → 19（`update_task.clear_fields` 删除）
+    assert p2 == 19, f"P2={p2}"
     # #315 P0：裸 object 字段 12 → 15（create_agent/update_agent/update_dept 等 i18n 类裸 object 随拆分增多）。
     assert p3_fields == 15, f"P3字段={p3_fields}"
     # P3 内部 key 为 0 ⇒ 本单表达力边界（裸 {"type":"object"} 无 properties），不是漏点
@@ -1001,7 +1030,10 @@ async def test_null_injection_exhaustive_table() -> None:
     # 202 = 44 + 54（#292 keep_alive）+ 88（#298 depends_on）+ 16（#298 数组元素）+ 0
     # #315 P0 重定基线：49 + 64 + 99 + 20 + 0 = 232（改前 44 + 54 + 88 + 16 + 0 = 202→207）。
     # 增量来源：工具 45→49（p0 +4，含容器）+ create_*/update_* 的必填与定位参数。
-    assert total == 232, total
+    # #417 重定基线：49 + 63 + 92 + 19 + 0 = **223**（工具数 49 不变；三张分表各减，
+    # 减项见上面 p1_required / p1_optional / p2 三条注释，逐项相加对得上：
+    # −1 −7 −1 = −9 ⇒ 232 − 9 = 223）。
+    assert total == 223, total
     assert not mismatched, f"{len(mismatched)} 处不符预期：\n" + "\n".join(mismatched)
 
 

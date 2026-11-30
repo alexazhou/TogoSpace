@@ -256,14 +256,8 @@
     ]
   },
   "create_task": {
-    "description": "创建协作任务（**不会唤醒执行人**，需另发 send_chat_msg 通知对方）。",
+    "description": "创建协作任务（**不会唤醒首棒执行人**，需另发 send_chat_msg 通知对方）。",
     "parameters": {
-      "assignee_id": {
-        "description": "执行人 Agent ID（只能是自己或自己的直接/间接下属）",
-        "schema": {
-          "type": "integer"
-        }
-      },
       "depends_on": {
         "description": "依赖的任务 ID 列表。非空且其中任一尚未 DONE 时，新任务初始状态为 PENDING（依赖全部 DONE 后自动转 TODO）；为空则初始状态为 TODO",
         "schema": {
@@ -282,8 +276,14 @@
           "type": "string"
         }
       },
+      "hold_on_create": {
+        "description": "创建即搁置：true 时任务初始状态为 ON_HOLD（note 即搁置原因），优先于依赖推导；恢复（action=\"resume\"）时按依赖与认领情况回到 PENDING / TODO",
+        "schema": {
+          "type": "boolean"
+        }
+      },
       "note": {
-        "description": "创建说明，写入创建事件；status=ON_HOLD 时作为「当前搁置原因」",
+        "description": "创建说明，写入创建事件；hold_on_create=true 时作为「当前搁置原因」",
         "schema": {
           "type": "string"
         }
@@ -308,15 +308,6 @@
           "type": "string"
         }
       },
-      "reviewer_id": {
-        "description": "完成时若需要他人验收，则设置验收人 Agent ID，不填则无需验收流程；不能与 assignee_id 相同（同一人无需设置验收）",
-        "schema": {
-          "type": [
-            "integer",
-            "null"
-          ]
-        }
-      },
       "room_id": {
         "description": "关联房间 ID，便于溯源",
         "schema": {
@@ -327,7 +318,7 @@
         }
       },
       "stages": {
-        "description": "多级工作流节点列表（**与 reviewer_id 互斥**）：每项为 {\"owner_id\": int, \"node_type\": \"REVIEW\"|\"EXECUTION\", \"name\": \"组长初审\"}，也可简写为 owner_id 整数（默认为 REVIEW 审核节点）。节点 0 恒为执行人（assignee_id），无需在 stages 里重复。例：stages=[{\"name\":\"组长初审\",\"owner_id\":7},{\"name\":\"总监终审\",\"owner_id\":9}] ⇒ 节点链 [执行 → 组长初审 → 总监终审]。每个节点负责人必须是本团队在职成员。",
+        "description": "有序工作流节点链 `[首棒, 后续棒...]`（必填）：每项为 `owner_id` 整数或 {\"owner_id\": int, \"node_type\": \"EXECUTION\"|\"REVIEW\", \"name\": \"节点名\"}。**第 1 项必为执行节点**，负责人只能是自己或自己的直接/间接下属；后续项的整数简写默认是**审核节点**，显式传 \"EXECUTION\" 即多段执行接力。例：stages=[7] 单人执行；stages=[7, 9] 执行+审核；stages=[{\"owner_id\": 7, \"name\": \"后端\"}, {\"owner_id\": 8, \"node_type\": \"EXECUTION\", \"name\": \"前端联调\"}, {\"owner_id\": 9, \"name\": \"测试验收\"}]。每个节点负责人必须是本团队在职成员。",
         "schema": {
           "items": {
             "anyOf": [
@@ -339,27 +330,7 @@
               }
             ]
           },
-          "type": [
-            "array",
-            "null"
-          ]
-        }
-      },
-      "status": {
-        "description": "指定初始状态，可选 TODO / ON_HOLD。ON_HOLD 表示创建即搁置（优先于依赖推导）；TODO 与省略等价，由系统按 depends_on 自动判断（有未完成依赖为 PENDING，否则 TODO）",
-        "schema": {
-          "anyOf": [
-            {
-              "enum": [
-                "TODO",
-                "ON_HOLD"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
+          "type": "array"
         }
       },
       "title": {
@@ -371,7 +342,7 @@
     },
     "required": [
       "title",
-      "assignee_id"
+      "stages"
     ]
   },
   "delete_container": {
@@ -814,23 +785,8 @@
     ]
   },
   "list_tasks": {
-    "description": "查询协作任务列表。assignee / reviewer / scope / title_keyword / mine 至少传其一；返回按最新在前，total > count 表示被截断。\n每个任务含 assignee_name / reviewer_name，无需再查 Agent 名字。",
+    "description": "查询协作任务列表。默认看「当前持棒待办」；返回按最新在前，total > count 表示被截断；每项含 assignee_name / reviewer_name / current_owner_name。",
     "parameters": {
-      "assignee": {
-        "description": "按执行人 Agent ID 过滤",
-        "schema": {
-          "type": [
-            "integer",
-            "null"
-          ]
-        }
-      },
-      "include_upcoming": {
-        "description": "配合 mine=True：除当前待办外，再包含「后续节点有我但还没轮到」的在途任务（提前预知要接手的活）。单独使用会报 invalid_filter_combo。",
-        "schema": {
-          "type": "boolean"
-        }
-      },
       "limit": {
         "description": "本次返回条数，默认 20，取值 1-50，超出范围按边界收敛（实际生效值在返回体 limit 字段回显）",
         "schema": {
@@ -840,41 +796,18 @@
           ]
         }
       },
-      "mine": {
-        "description": "「我的待办」视图（v3 推荐写法）：只返回**接力棒当前正轮到我处理**的任务（current_owner_id = 我）。多级工作流下这比 scope=\"self\" 更精确——scope=\"self\" 返回「我参与任一节点」的全部任务，mine=True 只返回现在该我说话的。",
-        "schema": {
-          "type": "boolean"
-        }
-      },
       "open_only": {
         "description": "只返回未完结任务（排除 DONE / CANCELLED），默认 True",
         "schema": {
           "type": "boolean"
         }
       },
-      "reviewer": {
-        "description": "按验收人 Agent ID 过滤",
+      "owner_id": {
+        "description": "查看指定成员的任务（默认调用者本人）；与 view 组合使用。",
         "schema": {
           "type": [
             "integer",
             "null"
-          ]
-        }
-      },
-      "scope": {
-        "description": "self=与我相关的任务；team=我可见范围内的任务",
-        "schema": {
-          "anyOf": [
-            {
-              "enum": [
-                "self",
-                "team"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
           ]
         }
       },
@@ -905,6 +838,25 @@
           "type": [
             "string",
             "null"
+          ]
+        }
+      },
+      "view": {
+        "description": "视角（省略时：无 owner_id 且给了 title_keyword ⇒ team，其余 ⇒ holding）：holding=此刻接力棒在我手上的任务；upcoming=我的待办 + 后续节点即将轮到我；participated=我参与过的（创建 / 当前持棒 / 任意节点负责人）；team=我管理范围内的任务（Root Leader 看全团队）。",
+        "schema": {
+          "anyOf": [
+            {
+              "enum": [
+                "holding",
+                "upcoming",
+                "participated",
+                "team"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
           ]
         }
       }
@@ -1592,10 +1544,32 @@
     ]
   },
   "update_task": {
-    "description": "更新协作任务：交棒/打回、调整工作流节点、追加评论、修改验收人，或修改依赖（任何团队成员都可以追加评论）。",
+    "description": "更新协作任务：按动作动词流转（交棒/打回/搁置/恢复/取消/评论），或编排节点链与依赖（任何团队成员都可以评论）。",
     "parameters": {
+      "action": {
+        "description": "动作动词（传意图即可，目标状态由引擎计算）：claim=认领首棒（TODO→在途）；advance=完成本棒并交棒（末节点则整单 DONE）；reject=打回前序节点（需 note）；hold=搁置；resume=恢复（搁置前未认领则回 TODO）；cancel=取消；comment=追加评论。除 claim/comment 外均只有**当前持棒人**（见 get_task_detail 的 current_owner_id）可执行；取消在未认领时仅创建人、认领后仅持棒人。",
+        "schema": {
+          "anyOf": [
+            {
+              "enum": [
+                "claim",
+                "advance",
+                "reject",
+                "hold",
+                "resume",
+                "cancel",
+                "comment"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      },
       "append_stages": {
-        "description": "后置加签：在当前节点链末尾追加节点，格式同 create_task 的 stages。认领后只能由当前持棒人追加（REVIEW 节点允许加签，这是唯一「增加把关」的合法途径）。",
+        "description": "后置加签：在节点链末尾追加节点，格式同 create_task 的 stages（整数简写默认审核节点）。认领后只有当前持棒人可加；非创建人不能把审核节点加到自己或首棒负责人名下（防自审）。",
         "schema": {
           "items": {
             "anyOf": [
@@ -1613,23 +1587,8 @@
           ]
         }
       },
-      "clear_fields": {
-        "description": "要清除（置空）的字段名列表，白名单当前仅 \"reviewer_id\"。clear_fields=[\"reviewer_id\"] 表示撤销验收人（置空）：只有任务创建人可以操作，任务处于 REVIEWING 时不允许（会导致无人能通过验收），不能与状态流转或 reviewer_id 同时给。传空数组 [] 视为「未提供」，不会撤销任何字段（注意这与 list_tasks 的 status=[] 语义相反：status=[] 是「过滤条件写了个空的」，意图不明故报错；clear_fields=[] 是「没要清任何字段」，意图明确故等价省略）。白名单之外的字段名会被拒绝并返回 error_code=\"invalid_clear_field\"。",
-        "schema": {
-          "items": {
-            "enum": [
-              "reviewer_id"
-            ],
-            "type": "string"
-          },
-          "type": [
-            "array",
-            "null"
-          ]
-        }
-      },
       "depends_on": {
-        "description": "修改任务依赖（**三态，务必区分**）：①**省略本参数 = 不改依赖**；②**显式传 [] = 清空依赖**；③传 [1, 2] = 整体替换为新依赖列表（不是增量追加）。只有**任务创建人**能改。拒绝条件（错误码全部 `task_depends_on_*` 前缀）：目标任务不存在/不属于本团队（task_depends_on_invalid_target）、成环（task_depends_on_cycle，自依赖与直接环、间接环合并成同一码，具体是哪种写在 message 里：`self` 或 `#a -> #b -> #a`）、任务已 DONE/CANCELLED（task_depends_on_terminal）、非创建人（task_depends_on_not_creator）、形态非法（task_depends_on_invalid_input：只接受任务 ID 数组，`\"12\"` / `[true]` 这类会被拒，不会被猜成 1、2 号任务）。状态联动：依赖全部完成或已清空且任务为 PENDING ⇒ 自动转 TODO；给 TODO 任务加未完成依赖 ⇒ 回到 PENDING；已 IN_PROGRESS/REVIEWING 的任务**状态不变**（时间线会记录「当前存在未完成依赖」）。时间线写一条「依赖变更：旧 → 新（原由）」事件。不能与状态流转/节点调整/验收人变更同一次调用。",
+        "description": "修改任务依赖（**三态，务必区分**）：①**省略本参数 = 不改依赖**；②**显式传 [] = 清空依赖**；③传 [1, 2] = 整体替换为新依赖列表（不是增量追加）。只有**任务创建人**能改。拒绝条件（错误码全部 `task_depends_on_*` 前缀）：目标任务不存在/不属于本团队（task_depends_on_invalid_target）、成环（task_depends_on_cycle）、任务已 DONE/CANCELLED（task_depends_on_terminal）、非创建人（task_depends_on_not_creator）、形态非法（task_depends_on_invalid_input）。状态联动：依赖全部完成或已清空且任务为 PENDING ⇒ 自动转 TODO；给 TODO 任务加未完成依赖 ⇒ 回到 PENDING；已 IN_PROGRESS/REVIEWING 的任务状态不变。",
         "schema": {
           "items": {
             "type": "integer"
@@ -1640,36 +1599,14 @@
           ]
         }
       },
-      "new_status": {
-        "description": "目标状态，可选 TODO、PENDING、IN_PROGRESS、ON_HOLD、REVIEWING、DONE、CANCELLED；省略或等于当前状态表示追加评论。权限：提交验收（→REVIEWING）只能由执行人发起，且任务须设有验收人；通过或打回验收（REVIEWING→DONE、REVIEWING→IN_PROGRESS）只能由验收人操作；取消（→CANCELLED）只能由验收人或创建人操作；其余流转只能由执行人操作。终态 DONE、CANCELLED 不可流转，只能追加评论；设有验收人的任务不能绕过验收直接到 DONE；依赖任务未全部 DONE 时 PENDING 不能转为 IN_PROGRESS。",
-        "schema": {
-          "anyOf": [
-            {
-              "enum": [
-                "TODO",
-                "PENDING",
-                "IN_PROGRESS",
-                "ON_HOLD",
-                "REVIEWING",
-                "DONE",
-                "CANCELLED"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
-        }
-      },
       "note": {
-        "description": "本次流转的说明；追加评论时必填，作为评论正文。修改验收人时作为变更原由写入时间线（可选）。",
+        "description": "说明：advance 写结果、reject 必填原因、hold 写阻塞原因、comment 为评论正文。",
         "schema": {
           "type": "string"
         }
       },
       "reassign_stage": {
-        "description": "节点换人：{\"stage_index\": 1, \"owner_id\": 9}。用于「当前/后续未完成节点交接换人」，新负责人必须是本团队在职成员。",
+        "description": "节点换人：{\"stage_index\": 1, \"owner_id\": 9}。只能改当前或后续节点；首棒新负责人须是自己或下属；非创建人的持棒人不能改后续审核节点的负责人。",
         "schema": {
           "type": [
             "object",
@@ -1678,16 +1615,7 @@
         }
       },
       "remove_stage_index": {
-        "description": "删除未开始的节点序号。**REVIEW 节点任何情况都不可删除**（防绕过审批红线）；认领后才能删未开始的 EXECUTION 节点，只有当前持棒人可删；不能删当前或已通过的节点。节点 0（执行人）不可删除，换人请用 reassign_stage。",
-        "schema": {
-          "type": [
-            "integer",
-            "null"
-          ]
-        }
-      },
-      "reviewer_id": {
-        "description": "把验收人设为该团队成员（写时间线一条「验收人变更：旧 → 新」）。只有任务创建人或当前验收人可以操作，执行人不能操作；不能设成执行人自己；与当前验收人相同时不写事件。省略表示不改验收人。**不能与状态流转（非自环的 new_status）在同一次调用里做**。",
+        "description": "删除未开始的节点序号。节点 0 与已过节点不可删；认领后 REVIEW 节点一律不可删（防绕过审批）。",
         "schema": {
           "type": [
             "integer",
@@ -1696,7 +1624,7 @@
         }
       },
       "target_stage": {
-        "description": "reject 的目标节点序号（0 .. current_stage-1），省略时默认打回节点 0。只能与 workflow_action=\"reject\" 一起用。",
+        "description": "仅配合 action=\"reject\"：打回目标节点序号，合法范围 0 .. current_stage-1，省略默认 0。",
         "schema": {
           "type": [
             "integer",
@@ -1708,23 +1636,6 @@
         "description": "任务 ID",
         "schema": {
           "type": "integer"
-        }
-      },
-      "workflow_action": {
-        "description": "工作流动作（v3 单棒接力）。advance=交棒给下一节点（已是末节点则任务 DONE）；reject=打回任意前序节点（必须同时给 note 说明原因）。只有**当前持棒人**（接力棒现在在谁手上，见 get_task_detail 的 current_owner_id）可以执行。纯顺序推进类任务（只有 1 个节点，或当前在最后一个节点）用 new_status=DONE 等价；其余请优先用本参数，它不需要你猜状态。",
-        "schema": {
-          "anyOf": [
-            {
-              "enum": [
-                "advance",
-                "reject"
-              ],
-              "type": "string"
-            },
-            {
-              "type": "null"
-            }
-          ]
         }
       }
     },

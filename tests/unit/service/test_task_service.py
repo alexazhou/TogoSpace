@@ -8,7 +8,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from constants import EVENT_CONTENT_MAX_CHARS, EVENT_TRUNCATED_SUFFIX, SpecialAgent, TaskPriority, TaskStatus
+from constants import (
+    EVENT_CONTENT_MAX_CHARS,
+    EVENT_TRUNCATED_SUFFIX,
+    EmployStatus,
+    SpecialAgent,
+    StageNodeType,
+    StageStatus,
+    TaskPriority,
+    TaskStatus,
+)
 from dal.db import gtAgentTaskManager
 from model.dbModel.gtAgentTask import GtAgentTask
 from service import taskService
@@ -60,6 +69,10 @@ def event_manager_mock():
         mock_events.append_event = AsyncMock(return_value=SimpleNamespace(
             id=1, task_id=1, actor_id=0, from_status=None, to_status=None, content='',
         ))
+        # #417：`_is_claimed` 在唯一歧义态（ON_HOLD + 游标 0 + `stages[0]=ACTIVE`）
+        # 会查一次「是否有过 IN_PROGRESS/REVIEWING 事件」。默认「没有」= 创建即搁置
+        # 且从未开工（与迁移 0022 回填给存量 ON_HOLD 行的形态一致）。
+        mock_events.has_claimed_event = AsyncMock(return_value=False)
         yield mock_events
 
 
@@ -74,6 +87,8 @@ def stage_manager_mock():
     with patch("service.taskService.gtAgentTaskStageManager") as mock_stages:
         mock_stages.get_stages_by_task = AsyncMock(return_value=[])
         mock_stages.get_task_ids_by_upcoming_owner = AsyncMock(return_value=[])
+        # #417：`view="participated"` / `view="team"` 用「任意节点负责人」查任务 id
+        mock_stages.get_task_ids_by_stage_owner = AsyncMock(return_value=[])
         mock_stages.update_stage_statuses = AsyncMock()
         mock_stages.create_stages = AsyncMock(return_value=[])
         mock_stages.insert_stages_after = AsyncMock(return_value=[])
@@ -122,6 +137,16 @@ def agent_manager_mock():
     这样没有单独 patch 的用例也不会去访问真实数据库；需要具体名字的用例自己 patch 本 fixture。"""
     with patch("service.taskService.gtAgentManager") as mock_agents:
         mock_agents.get_agents_by_ids = AsyncMock(return_value=[])
+
+        async def _fake_team_agents(team_id: int, agent_ids: list[int]):
+            """`_validate_stage_owners` 的下属/成员校验：默认把请求到的 id 全部当成
+            本团队在职成员（用例要测「无效负责人」时自己覆写本方法）。"""
+            return [
+                SimpleNamespace(id=agent_id, team_id=team_id, employ_status=EmployStatus.ON_BOARD)
+                for agent_id in agent_ids
+            ]
+
+        mock_agents.get_team_agents_by_ids = AsyncMock(side_effect=_fake_team_agents)
         yield mock_agents
 
 
@@ -158,33 +183,58 @@ def _build_task(**overrides):
     return task
 
 
+def _expected_filters(**overrides) -> dict:
+    """`list_tasks` 交给 DAL 的过滤参数字典（#417 口径）。
+
+    七个键**每次都全给**（未生效的为 None）：`status` / `exclude_statuses` /
+    `title_keyword` / `current_owner_id` / `upcoming_task_ids` / `participated_ids` /
+    `stage_task_ids`。v2 的 `assignee_id` / `reviewer_id` / `agent_ids` 已删除。
+    """
+    filters = dict(
+        status=None,
+        exclude_statuses=None,
+        title_keyword=None,
+        current_owner_id=None,
+        upcoming_task_ids=None,
+        participated_ids=None,
+        stage_task_ids=None,
+    )
+    filters.update(overrides)
+    return filters
+
+
 @pytest.mark.asyncio
-async def test_create_task_same_assignee_and_reviewer_returns_failure(task_manager_mock):
-    """assignee 与 reviewer 相同时，应拒绝创建任务。"""
+async def test_create_task_same_owner_adjacent_review_is_rejected(task_manager_mock):
+    """#417：链上「执行人自己审自己」在写库前被 `_validate_chain_invariants` 拦下。
+
+    v2 的 `assignee_id == reviewer_id ⇒ invalid_reviewer` 随兼容层一起删除；
+    等价语义现在是「节点 0 EXEC(11) 与节点 1 REVIEW(11) 相邻同人」⇒ `invalid_stages`。
+    """
     result = await taskService.create_task(
         team_id=1,
         creator_id=11,
         title="self review",
-        assignee_id=11,
-        reviewer_id=11,
+        stages=[11, 11],
     )
 
     assert result["success"] is False
-    assert result["error_code"] == "invalid_reviewer"
-    assert "reviewer" in result["message"]
+    assert result["error_code"] == "invalid_stages"
+    assert "同一人" in result["message"]
     task_manager_mock.save_task.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_create_task_success_self_assign(task_manager_mock, saved_task):
-    """创建人给自己派单时应成功创建任务。"""
-    
+async def test_create_task_success_self_assign(task_manager_mock, stage_manager_mock):
+    """创建人给自己派单（`stages=[自己]`）应成功创建任务。
 
+    #417 契约：新建节点一律 `WAITING`（认领或从 TODO 直接 advance 时才置 ACTIVE），
+    这样「创建即搁置且从未认领」与「认领后搁置」在节点表上才可区分。
+    """
     result = await taskService.create_task(
         team_id=1,
         creator_id=11,
         title="self task",
-        assignee_id=11,
+        stages=[11],
         description="desc",
     )
 
@@ -200,19 +250,28 @@ async def test_create_task_success_self_assign(task_manager_mock, saved_task):
     assert created_task.status == TaskStatus.TODO
     assert created_task.priority == TaskPriority.NORMAL
 
+    chain = stage_manager_mock.create_stages.await_args.args[1]
+    assert len(chain) == 1
+    assert chain[0]["node_type"] == StageNodeType.EXECUTION
+    assert chain[0]["owner_id"] == 11
+    assert chain[0]["stage_status"] == StageStatus.WAITING
+
 
 @pytest.mark.asyncio
-async def test_create_task_success_manager_assigns_subordinate(task_manager_mock, saved_task):
-    """部门主管可以给下属派发任务。"""
-    
+async def test_create_task_success_manager_assigns_subordinate(
+    task_manager_mock, stage_manager_mock
+):
+    """部门主管给下属派单 + 自己做审核：`stages=[下属, 自己]`。
 
+    `assignee_id` / `reviewer_id` 保留为**只读派生快照**：首节点负责人 / 最后一个
+    REVIEW 节点负责人（设计 §1.3 第 3 条），不参与任何业务判断。
+    """
     with patch("service.deptService.get_sub_agent_ids", new=AsyncMock(return_value={21, 22})):
         result = await taskService.create_task(
             team_id=1,
             creator_id=20,
             title="assign task",
-            assignee_id=21,
-            reviewer_id=20,
+            stages=[{"owner_id": 21, "name": "后端"}, 20],
         )
 
     assert result["success"] is True
@@ -221,16 +280,23 @@ async def test_create_task_success_manager_assigns_subordinate(task_manager_mock
     assert created_task.assignee_id == 21
     assert created_task.reviewer_id == 20
 
+    chain = stage_manager_mock.create_stages.await_args.args[1]
+    assert [(node["node_type"], node["owner_id"]) for node in chain] == [
+        (StageNodeType.EXECUTION, 21),
+        (StageNodeType.REVIEW, 20),
+    ]
+    assert all(node["stage_status"] == StageStatus.WAITING for node in chain)
+
 
 @pytest.mark.asyncio
 async def test_create_task_permission_denied_when_assigning_non_subordinate(task_manager_mock):
-    """非主管给他人派单时应被拒绝。"""
+    """首棒负责人不是自己也不是下属 ⇒ `assignee_not_allowed`（先于节点成员校验）。"""
     with patch("service.deptService.get_sub_agent_ids", new=AsyncMock(return_value={31})):
         result = await taskService.create_task(
             team_id=1,
             creator_id=20,
             title="assign task",
-            assignee_id=99,
+            stages=[99],
         )
 
     assert result["success"] is False
@@ -244,7 +310,7 @@ async def test_create_task_invalid_priority_returns_failure(task_manager_mock):
         team_id=1,
         creator_id=11,
         title="bad priority",
-        assignee_id=11,
+        stages=[11],
         priority="urgent",
     )
 
@@ -262,7 +328,7 @@ async def test_create_task_depends_on_non_existent_tasks_returns_failure(task_ma
         team_id=1,
         creator_id=11,
         title="dep task",
-        assignee_id=11,
+        stages=[11],
         depends_on=[100, 101],
     )
 
@@ -272,17 +338,18 @@ async def test_create_task_depends_on_non_existent_tasks_returns_failure(task_ma
 
 
 @pytest.mark.asyncio
-async def test_create_task_with_valid_depends_on_sets_pending_status(task_manager_mock, saved_task):
+async def test_create_task_with_valid_depends_on_sets_pending_status(
+    task_manager_mock, saved_task
+):
     """依赖存在但未完成时，初始状态应为 PENDING。"""
     dep_task = _build_task(id=7, team_id=1, status=TaskStatus.IN_PROGRESS)
     task_manager_mock.get_tasks_by_ids = AsyncMock(return_value=[dep_task])
-    
 
     result = await taskService.create_task(
         team_id=1,
         creator_id=11,
         title="dep task",
-        assignee_id=11,
+        stages=[11],
         depends_on=[7],
     )
 
@@ -293,14 +360,20 @@ async def test_create_task_with_valid_depends_on_sets_pending_status(task_manage
 
 
 @pytest.mark.asyncio
-async def test_create_task_with_on_hold_status_creates_held_task(task_manager_mock, event_manager_mock):
-    """显式 status=ON_HOLD 时，任务创建即为搁置态，note 作为搁置原因写入创建事件。"""
+async def test_create_task_hold_on_create_creates_held_task(
+    task_manager_mock, event_manager_mock, stage_manager_mock
+):
+    """`hold_on_create=True` ⇒ 创建即搁置，note 作为搁置原因写入创建事件。
+
+    #417：`status="ON_HOLD"` 这个「显式初始状态」入口被删掉——初始状态只由
+    `hold_on_create` 与依赖推导决定（少一个能被传错的口子）。
+    """
     result = await taskService.create_task(
         team_id=1,
         creator_id=11,
         title="hold task",
-        assignee_id=11,
-        status="ON_HOLD",
+        stages=[11],
+        hold_on_create=True,
         note="等待三方授权",
     )
 
@@ -313,11 +386,16 @@ async def test_create_task_with_on_hold_status_creates_held_task(task_manager_mo
     assert event_kwargs["to_status"] == TaskStatus.ON_HOLD
     assert event_kwargs["content"] == "等待三方授权"
     assert "ON_HOLD" in result["message"]
+    # 新建节点仍是 WAITING（未认领），这才是「创建即搁置且从未开工」的可判别形态
+    chain = stage_manager_mock.create_stages.await_args.args[1]
+    assert chain[0]["stage_status"] == StageStatus.WAITING
 
 
 @pytest.mark.asyncio
-async def test_create_task_on_hold_overrides_pending_from_unfinished_dependency(task_manager_mock):
-    """显式 ON_HOLD 优先于依赖推导：有未完成依赖时也按 ON_HOLD 创建。"""
+async def test_create_task_hold_on_create_overrides_pending_from_unfinished_dependency(
+    task_manager_mock,
+):
+    """创建即搁置优先于依赖推导：有未完成依赖时也按 ON_HOLD 创建。"""
     dep_task = _build_task(id=7, team_id=1, status=TaskStatus.IN_PROGRESS)
     task_manager_mock.get_tasks_by_ids = AsyncMock(return_value=[dep_task])
 
@@ -325,9 +403,9 @@ async def test_create_task_on_hold_overrides_pending_from_unfinished_dependency(
         team_id=1,
         creator_id=11,
         title="hold dep task",
-        assignee_id=11,
+        stages=[11],
         depends_on=[7],
-        status="on_hold",
+        hold_on_create=True,
     )
 
     assert result["success"] is True
@@ -336,130 +414,158 @@ async def test_create_task_on_hold_overrides_pending_from_unfinished_dependency(
 
 
 @pytest.mark.asyncio
-async def test_create_task_with_todo_status_still_derives_pending(task_manager_mock):
-    """显式 status=TODO 与省略等价：有未完成依赖时仍由系统推导为 PENDING。"""
-    dep_task = _build_task(id=7, team_id=1, status=TaskStatus.IN_PROGRESS)
-    task_manager_mock.get_tasks_by_ids = AsyncMock(return_value=[dep_task])
+async def test_create_task_status_kwarg_is_gone(task_manager_mock):
+    """#417：`status=` 这个 v2 初始状态入口删除，改由 `hold_on_create` 表达。
 
-    result = await taskService.create_task(
-        team_id=1,
-        creator_id=11,
-        title="todo dep task",
-        assignee_id=11,
-        depends_on=[7],
-        status="TODO",
-    )
-
-    assert result["success"] is True
-    created_task = task_manager_mock.save_task.await_args.args[0]
-    assert created_task.status == TaskStatus.PENDING
-
-
-@pytest.mark.asyncio
-async def test_create_task_rejects_unsupported_status(task_manager_mock):
-    """创建时只允许显式指定 TODO / ON_HOLD，其余状态由依赖推导。"""
-    result = await taskService.create_task(
-        team_id=1,
-        creator_id=11,
-        title="bad status",
-        assignee_id=11,
-        status="IN_PROGRESS",
-    )
-
-    assert result["success"] is False
-    assert "只支持 TODO / ON_HOLD" in result["message"]
+    必须直接 TypeError 而不是被静默忽略——静默忽略会让调用方以为「指定了初始状态」，
+    实际却按 TODO 创建（模型据此判断「已搁置不用管」的概率极高）。
+    """
+    with pytest.raises(TypeError):
+        await taskService.create_task(
+            team_id=1,
+            creator_id=11,
+            title="bad kwarg",
+            stages=[11],
+            status="ON_HOLD",
+        )
     task_manager_mock.save_task.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_update_task_assignee_submits_for_review(task_manager_mock, event_manager_mock):
-    """执行人可将进行中的任务提交为 REVIEWING。"""
+async def test_create_task_empty_stages_is_rejected(task_manager_mock):
+    """空 `stages` ⇒ `invalid_stages`（任务必须至少有一个执行节点）。"""
+    result = await taskService.create_task(
+        team_id=1,
+        creator_id=11,
+        title="no stages",
+        stages=[],
+    )
+
+    assert result["success"] is False
+    assert result["error_code"] == "invalid_stages"
+    assert "至少" in result["message"]
+    task_manager_mock.save_task.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_update_task_advance_moves_cursor_to_review(task_manager_mock, event_manager_mock):
+    """执行人 `action="advance"`：游标 0 → 1，顶层状态投影为 REVIEWING。
+
+    v2 的 `new_status="REVIEWING"` 显式指定状态已删除：Agent 只传动词，状态由引擎算
+    （设计 §2.2 公理 2）。
+    """
     task = _build_task(status=TaskStatus.IN_PROGRESS, assignee_id=11, creator_id=11, reviewer_id=20)
     task_manager_mock.get_task = AsyncMock(return_value=task)
-    
-    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, new_status="REVIEWING")
+
+    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, action="advance")
 
     assert result["success"] is True
+    assert result["action"] == "advanced"
     assert result["task"]["status"] == "REVIEWING"
+    assert result["task"]["current_stage"] == 1
+    assert result["task"]["current_owner_id"] == 20
     event_manager_mock.append_event.assert_awaited_once()
+    event_kwargs = event_manager_mock.append_event.await_args.kwargs
+    assert event_kwargs["from_status"] == TaskStatus.IN_PROGRESS
+    assert event_kwargs["to_status"] == TaskStatus.REVIEWING
+    assert event_kwargs["from_stage"] == 0
+    assert event_kwargs["to_stage"] == 1
 
 
 @pytest.mark.asyncio
 async def test_update_task_manager_approves_review(task_manager_mock):
+    """审核人在末节点 `action="advance"` ⇒ 整单 DONE。"""
     task = _build_task(status=TaskStatus.REVIEWING, assignee_id=11, creator_id=11, reviewer_id=20)
     task_manager_mock.get_task = AsyncMock(return_value=task)
-    
-    result = await taskService.update_task(team_id=1, caller_id=20, task_id=1, new_status="DONE")
+
+    result = await taskService.update_task(team_id=1, caller_id=20, task_id=1, action="advance")
 
     assert result["success"] is True
+    assert result["action"] == "advanced"
     assert result["task"]["status"] == "DONE"
 
 
 @pytest.mark.asyncio
-async def test_update_task_manager_rejects_review(task_manager_mock):
+async def test_update_task_reject_returns_to_execution(task_manager_mock):
+    """审核人 `action="reject"`：打回节点 0，状态回到 IN_PROGRESS（必须给 note 原因）。"""
     task = _build_task(status=TaskStatus.REVIEWING, assignee_id=11, creator_id=11, reviewer_id=20)
     task_manager_mock.get_task = AsyncMock(return_value=task)
-    
-    result = await taskService.update_task(team_id=1, caller_id=20, task_id=1, new_status="IN_PROGRESS")
+
+    result = await taskService.update_task(
+        team_id=1, caller_id=20, task_id=1, action="reject", note="返工：缺少测试"
+    )
 
     assert result["success"] is True
+    assert result["action"] == "rejected"
     assert result["task"]["status"] == "IN_PROGRESS"
+    assert result["task"]["current_stage"] == 0
+    assert result["task"]["current_owner_id"] == 11
 
 
 @pytest.mark.asyncio
-async def test_update_task_non_assignee_cannot_update(task_manager_mock):
+async def test_update_task_non_holder_cannot_claim(task_manager_mock):
+    """非首棒负责人认领 ⇒ `not_current_stage_owner`（v2 的 `permission_denied` 已细分）。"""
     task = _build_task(status=TaskStatus.TODO, assignee_id=11, creator_id=11, reviewer_id=None)
     task_manager_mock.get_task = AsyncMock(return_value=task)
 
-    result = await taskService.update_task(team_id=1, caller_id=12, task_id=1, new_status="IN_PROGRESS")
+    result = await taskService.update_task(team_id=1, caller_id=12, task_id=1, action="claim")
 
     assert result["success"] is False
-    assert result["error_code"] == "permission_denied"
+    assert result["error_code"] == "not_current_stage_owner"
+    task_manager_mock.save_task.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_update_task_invalid_state_transition_returns_failure(task_manager_mock):
+async def test_update_task_done_rejects_action(task_manager_mock):
+    """终态任务上传动作 ⇒ `task_already_terminal`（v2 的 `invalid_transition` 已删除）。"""
     task = _build_task(status=TaskStatus.DONE, assignee_id=11, creator_id=11)
     task_manager_mock.get_task = AsyncMock(return_value=task)
 
-    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, new_status="TODO")
+    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, action="advance")
 
     assert result["success"] is False
-    assert result["error_code"] == "invalid_transition"
+    assert result["error_code"] == "task_already_terminal"
 
 
 @pytest.mark.asyncio
-async def test_update_task_pending_to_in_progress_blocked_by_unfinished_dependency(task_manager_mock):
+async def test_update_task_claim_blocked_by_unfinished_dependency(task_manager_mock):
+    """PENDING 且依赖未完成 ⇒ `claim` 被 `dependency_not_met` 拦下。"""
     task = _build_task(status=TaskStatus.PENDING, assignee_id=11, creator_id=11, depends_on=[7])
     dep_task = _build_task(id=7, status=TaskStatus.IN_PROGRESS)
     task_manager_mock.get_task = AsyncMock(return_value=task)
     task_manager_mock.get_tasks_by_ids = AsyncMock(return_value=[dep_task])
 
-    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, new_status="IN_PROGRESS")
+    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, action="claim")
 
     assert result["success"] is False
     assert result["error_code"] == "dependency_not_met"
 
 
 @pytest.mark.asyncio
-async def test_update_task_pending_to_in_progress_allowed_when_dependency_done(task_manager_mock):
+async def test_update_task_claim_allowed_when_dependency_done(task_manager_mock):
+    """PENDING 且依赖已全部 DONE ⇒ `claim` 置 IN_PROGRESS。"""
     task = _build_task(status=TaskStatus.PENDING, assignee_id=11, creator_id=11, depends_on=[7])
     dep_task = _build_task(id=7, status=TaskStatus.DONE)
     task_manager_mock.get_task = AsyncMock(return_value=task)
     task_manager_mock.get_tasks_by_ids = AsyncMock(return_value=[dep_task])
-    
-    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, new_status="IN_PROGRESS")
+
+    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, action="claim")
 
     assert result["success"] is True
+    assert result["action"] == "claimed"
     assert result["task"]["status"] == "IN_PROGRESS"
 
 
 @pytest.mark.asyncio
-async def test_update_task_invalid_status_string_returns_failure(task_manager_mock):
-    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, new_status="not-a-status")
+async def test_update_task_invalid_action_returns_failure(task_manager_mock):
+    """非法 action 在**读任务之前**就被拒（不浪费一次查库）。"""
+    result = await taskService.update_task(
+        team_id=1, caller_id=11, task_id=1, action="not-an-action"
+    )
 
     assert result["success"] is False
-    assert "无效的状态" in result["message"]
+    assert result["error_code"] == "invalid_task_action"
+    assert "无效的 action" in result["message"]
     task_manager_mock.get_task.assert_not_called()
 
 
@@ -467,7 +573,7 @@ async def test_update_task_invalid_status_string_returns_failure(task_manager_mo
 async def test_update_task_not_found_returns_failure(task_manager_mock):
     task_manager_mock.get_task = AsyncMock(return_value=None)
 
-    result = await taskService.update_task(team_id=1, caller_id=11, task_id=999, new_status="IN_PROGRESS")
+    result = await taskService.update_task(team_id=1, caller_id=11, task_id=999, action="claim")
 
     assert result["success"] is False
     assert "任务不存在" in result["message"]
@@ -478,18 +584,19 @@ async def test_update_task_different_team_returns_failure(task_manager_mock):
     task = _build_task(team_id=2, assignee_id=11, creator_id=11)
     task_manager_mock.get_task = AsyncMock(return_value=task)
 
-    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, new_status="IN_PROGRESS")
+    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, action="claim")
 
     assert result["success"] is False
     assert "任务不属于当前团队" in result["message"]
 
 
 @pytest.mark.asyncio
-async def test_update_task_assignee_cannot_cancel(task_manager_mock):
+async def test_update_task_non_creator_cannot_cancel_before_claim(task_manager_mock):
+    """未认领时取消权只归创建人：首棒执行人（非创建人）也不行。"""
     task = _build_task(status=TaskStatus.TODO, assignee_id=11, creator_id=30, reviewer_id=20)
     task_manager_mock.get_task = AsyncMock(return_value=task)
 
-    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, new_status="CANCELLED")
+    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, action="cancel")
 
     assert result["success"] is False
     assert result["error_code"] == "permission_denied"
@@ -497,21 +604,20 @@ async def test_update_task_assignee_cannot_cancel(task_manager_mock):
 
 @pytest.mark.asyncio
 async def test_update_task_manager_cannot_cancel_before_claim(task_manager_mock):
-    """**v3 语义变更（step1 §3.2.4）**：认领前只有创建人能取消，验收人也不行。
+    """认领前只有创建人能取消，验收人也不行；创建人可取消。
 
-    v2 里「创建人或验收人」都能取消；v3 把取消权收成两段——认领前归创建人、
-    认领后归当前持棒人。验收人在任务还是 TODO 时并不是持棒人，故被拒。
-    （认领后验收人作为当前持棒人仍可取消，见 `test_update_task_reviewing_to_cancelled_by_reviewer`。）
+    （认领后验收人作为当前持棒人仍可取消，见
+    `test_update_task_reviewing_to_cancelled_by_reviewer`。）
     """
     task = _build_task(status=TaskStatus.TODO, assignee_id=11, creator_id=30, reviewer_id=20)
     task_manager_mock.get_task = AsyncMock(return_value=task)
 
-    result = await taskService.update_task(team_id=1, caller_id=20, task_id=1, new_status="CANCELLED")
+    result = await taskService.update_task(team_id=1, caller_id=20, task_id=1, action="cancel")
 
     assert result["success"] is False
     assert result["error_code"] == "permission_denied"
 
-    ok = await taskService.update_task(team_id=1, caller_id=30, task_id=1, new_status="CANCELLED")
+    ok = await taskService.update_task(team_id=1, caller_id=30, task_id=1, action="cancel")
     assert ok["success"] is True
     assert ok["task"]["status"] == "CANCELLED"
 
@@ -565,47 +671,26 @@ async def test_list_tasks_basic_call_returns_tasks(task_manager_mock):
     assert result["count"] == 2  # 本页条数
     assert result["total"] == 2  # 符合条件的总数
     assert [task["id"] for task in result["tasks"]] == [1, 2]
+    expected = _expected_filters()
     task_manager_mock.list_tasks.assert_awaited_once_with(
-        team_id=1,
-        assignee_id=None,
-        reviewer_id=None,
-        status=None,
-        exclude_statuses=None,
-        agent_ids=None,
-        limit=20,
-        order=gtAgentTaskManager.ORDER_PRIORITY_FIRST,
+        1, limit=20, order=gtAgentTaskManager.ORDER_PRIORITY_FIRST, **expected
     )
-    task_manager_mock.count_tasks.assert_awaited_once_with(
-        team_id=1,
-        assignee_id=None,
-        reviewer_id=None,
-        status=None,
-        exclude_statuses=None,
-        agent_ids=None,
-    )
+    task_manager_mock.count_tasks.assert_awaited_once_with(1, **expected)
 
 
 @pytest.mark.asyncio
 async def test_list_tasks_total_is_real_total_not_page_len(task_manager_mock):
-    """#67 回归：`total` = **真实总数**（跨页），`count` = 本页条数。
-
-    旧实现把 `total` 写成 `len(tasks)` ⇒ 本用例在其下必红（total 会是 20）。
-    """
+    """#67 回归：`total` = **真实总数**（跨页），`count` = 本页条数。"""
     page = [_build_task(id=i) for i in range(1, 21)]  # 本页满 20 条
     task_manager_mock.list_tasks = AsyncMock(return_value=page)
     task_manager_mock.count_tasks = AsyncMock(return_value=37)  # 实际共 37 条
 
-    result = await taskService.list_tasks(team_id=1, assignee_id=11, limit=20)
+    result = await taskService.list_tasks(team_id=1, view="holding", owner_id=11, limit=20)
 
     assert result["count"] == 20
     assert result["total"] == 37  # 被 limit 截断可被察觉（total > count）
     task_manager_mock.count_tasks.assert_awaited_once_with(
-        team_id=1,
-        assignee_id=11,
-        reviewer_id=None,
-        status=None,
-        exclude_statuses=None,
-        agent_ids=None,
+        1, **_expected_filters(current_owner_id=11)
     )
 
 
@@ -615,18 +700,15 @@ async def test_list_tasks_counts_with_same_filters(task_manager_mock):
     task_manager_mock.list_tasks = AsyncMock(return_value=[])
     task_manager_mock.count_tasks = AsyncMock(return_value=0)
 
-    await taskService.list_tasks(team_id=1, assignee_id=11, open_only=True, limit=10)
+    await taskService.list_tasks(team_id=1, view="holding", owner_id=11, open_only=True, limit=10)
 
-    expected = dict(
-        team_id=1,
-        assignee_id=11,
-        reviewer_id=None,
-        status=None,
-        exclude_statuses=[TaskStatus.DONE, TaskStatus.CANCELLED],
-        agent_ids=None,
+    expected = _expected_filters(
+        current_owner_id=11, exclude_statuses=[TaskStatus.DONE, TaskStatus.CANCELLED]
     )
-    task_manager_mock.list_tasks.assert_awaited_once_with(limit=10, order=gtAgentTaskManager.ORDER_PRIORITY_FIRST, **expected)
-    task_manager_mock.count_tasks.assert_awaited_once_with(**expected)
+    task_manager_mock.list_tasks.assert_awaited_once_with(
+        1, limit=10, order=gtAgentTaskManager.ORDER_PRIORITY_FIRST, **expected
+    )
+    task_manager_mock.count_tasks.assert_awaited_once_with(1, **expected)
 
 
 @pytest.mark.asyncio
@@ -635,18 +717,15 @@ async def test_list_tasks_explicit_status_is_passed_to_both_queries(task_manager
     task_manager_mock.list_tasks = AsyncMock(return_value=[])
     task_manager_mock.count_tasks = AsyncMock(return_value=0)
 
-    await taskService.list_tasks(team_id=1, assignee_id=11, status="done", open_only=True)
-
-    expected = dict(
-        team_id=1,
-        assignee_id=11,
-        reviewer_id=None,
-        status=TaskStatus.DONE,
-        exclude_statuses=None,
-        agent_ids=None,
+    await taskService.list_tasks(
+        team_id=1, view="holding", owner_id=11, status="done", open_only=True
     )
-    task_manager_mock.list_tasks.assert_awaited_once_with(limit=20, order=gtAgentTaskManager.ORDER_PRIORITY_FIRST, **expected)
-    task_manager_mock.count_tasks.assert_awaited_once_with(**expected)
+
+    expected = _expected_filters(current_owner_id=11, status=TaskStatus.DONE)
+    task_manager_mock.list_tasks.assert_awaited_once_with(
+        1, limit=20, order=gtAgentTaskManager.ORDER_PRIORITY_FIRST, **expected
+    )
+    task_manager_mock.count_tasks.assert_awaited_once_with(1, **expected)
 
 
 @pytest.mark.asyncio
@@ -655,18 +734,17 @@ async def test_list_tasks_status_array_is_passed_as_list_to_both_queries(task_ma
     task_manager_mock.list_tasks = AsyncMock(return_value=[])
     task_manager_mock.count_tasks = AsyncMock(return_value=0)
 
-    await taskService.list_tasks(team_id=1, assignee_id=11, status=["TODO", "done"])
-
-    expected = dict(
-        team_id=1,
-        assignee_id=11,
-        reviewer_id=None,
-        status=[TaskStatus.TODO, TaskStatus.DONE],  # 大小写混合已归一
-        exclude_statuses=None,
-        agent_ids=None,
+    await taskService.list_tasks(
+        team_id=1, view="holding", owner_id=11, status=["TODO", "done"]
     )
-    task_manager_mock.list_tasks.assert_awaited_once_with(limit=20, order=gtAgentTaskManager.ORDER_PRIORITY_FIRST, **expected)
-    task_manager_mock.count_tasks.assert_awaited_once_with(**expected)
+
+    expected = _expected_filters(
+        current_owner_id=11, status=[TaskStatus.TODO, TaskStatus.DONE]  # 大小写混合已归一
+    )
+    task_manager_mock.list_tasks.assert_awaited_once_with(
+        1, limit=20, order=gtAgentTaskManager.ORDER_PRIORITY_FIRST, **expected
+    )
+    task_manager_mock.count_tasks.assert_awaited_once_with(1, **expected)
 
 
 @pytest.mark.asyncio
@@ -676,7 +754,6 @@ async def test_list_tasks_bare_status_string_is_not_iterated_per_character(task_
     `run_tool_call` 不做类型校验，模型可能仍按老习惯传裸字符串。若实现对列表
     直接 `for s in status`，字符串会被**逐字符迭代**成 `T` / `O` / `D` / `O`，
     报「非法状态 T」——一个看起来像用户输错、实际是代码 bug 的报错。
-    本用例同时钉住「单值走 ==、列表走 IN 单元素」两条路径产出等价的 DAL 参数。
     """
     task_manager_mock.list_tasks = AsyncMock(return_value=[])
     task_manager_mock.count_tasks = AsyncMock(return_value=0)
@@ -693,7 +770,7 @@ async def test_list_tasks_bare_status_string_is_not_iterated_per_character(task_
     assert single_kwargs["status"] == TaskStatus.TODO
     assert bare_kwargs["status"] == [TaskStatus.TODO]
     # 其余过滤条件必须完全一致（只有 status 的表达形式不同）
-    for key in ("team_id", "assignee_id", "reviewer_id", "exclude_statuses", "agent_ids", "limit", "order"):
+    for key in ("exclude_statuses", "current_owner_id", "participated_ids", "limit", "order"):
         assert single_kwargs[key] == bare_kwargs[key], key
     # 绝不出现「逐字符迭代」的痕迹
     assert "T" not in bare_kwargs["status"]
@@ -785,7 +862,7 @@ async def test_list_tasks_status_array_ignores_open_only(task_manager_mock):
 async def test_list_tasks_adds_assignee_and_reviewer_display_names(
     task_manager_mock, agent_manager_mock
 ):
-    """每个任务补 `assignee_name` / `reviewer_name`（display_name 口径）。"""
+    """每个任务补 `assignee_name` / `reviewer_name` / `current_owner_name`（display_name 口径）。"""
     task_manager_mock.list_tasks = AsyncMock(return_value=[
         _build_task(id=1, assignee_id=11, reviewer_id=20),
     ])
@@ -795,21 +872,20 @@ async def test_list_tasks_adds_assignee_and_reviewer_display_names(
         SimpleNamespace(id=20, display_name="小马哥"),
     ])
 
-    result = await taskService.list_tasks(team_id=1, scope="self", caller_id=11)
+    result = await taskService.list_tasks(team_id=1, view="participated", caller_id=11)
 
     task = result["tasks"][0]
     assert task["assignee_id"] == 11 and task["assignee_name"] == "李哥"
     assert task["reviewer_id"] == 20 and task["reviewer_name"] == "小马哥"
+    # #417：当前持棒人也补名字（前端口径与 get_task_detail 一致）
+    assert task["current_owner_id"] == 11 and task["current_owner_name"] == "李哥"
 
 
 @pytest.mark.asyncio
 async def test_list_tasks_resolves_agent_names_with_one_batched_query(
     task_manager_mock, agent_manager_mock
 ):
-    """**防 N+1 回归**：多个任务、多个不同 Agent，只允许一次 `get_agents_by_ids`。
-
-    改成逐条 `get_agent_by_id` 会让 20 条任务的列表多打几十次库，本用例直接计数拦下。
-    """
+    """**防 N+1 回归**：多个任务、多个不同 Agent，只允许一次 `get_agents_by_ids`。"""
     task_manager_mock.list_tasks = AsyncMock(return_value=[
         _build_task(id=1, assignee_id=11, reviewer_id=20),
         _build_task(id=2, assignee_id=12, reviewer_id=20),
@@ -823,11 +899,11 @@ async def test_list_tasks_resolves_agent_names_with_one_batched_query(
     ])
     agent_manager_mock.get_agents_by_ids = get_agents_by_ids
 
-    result = await taskService.list_tasks(team_id=1, scope="self", caller_id=6)
+    result = await taskService.list_tasks(team_id=1, view="participated", caller_id=6)
 
     assert result["count"] == 3
     get_agents_by_ids.assert_awaited_once()
-    # 去重后一次查完：{11, 20, 12}（按首次出现顺序），不是 3 条任务 × 2 个字段
+    # 去重后一次查完：{11, 20, 12}（按首次出现顺序），不是 3 条任务 × 3 个字段
     assert sorted(get_agents_by_ids.await_args.args[0]) == [11, 12, 20]
 
 
@@ -842,7 +918,7 @@ async def test_list_tasks_unknown_agent_falls_back_to_agent_id_placeholder(
     task_manager_mock.count_tasks = AsyncMock(return_value=1)
     agent_manager_mock.get_agents_by_ids = AsyncMock(return_value=[])  # 查不到
 
-    result = await taskService.list_tasks(team_id=1, scope="self", caller_id=99)
+    result = await taskService.list_tasks(team_id=1, view="participated", caller_id=99)
 
     task = result["tasks"][0]
     assert task["assignee_name"] == "Agent#99"
@@ -926,21 +1002,22 @@ async def test_list_tasks_blank_title_keyword_is_no_filter(
 
 
 @pytest.mark.asyncio
-async def test_list_tasks_title_keyword_keeps_scope_agent_filter(
-    task_manager_mock, agent_manager_mock
+async def test_list_tasks_title_keyword_keeps_view_agent_filter(
+    task_manager_mock, agent_manager_mock, stage_manager_mock
 ):
-    """标题关键字与 `scope` 是 AND：`agent_ids` 仍按可见范围收窄，不被关键字覆盖。"""
+    """标题关键字与 `view` 是 AND：`participated_ids` 仍按可见范围收窄，不被关键字覆盖。"""
     task_manager_mock.list_tasks = AsyncMock(return_value=[])
     task_manager_mock.count_tasks = AsyncMock(return_value=0)
+    stage_manager_mock.get_task_ids_by_stage_owner = AsyncMock(return_value=[])
 
     tree_patch, subs_patch = _patch_dept_tree(manager_id=6, subordinates={8, 9})
     with tree_patch, subs_patch:
         await taskService.list_tasks(
-            team_id=1, scope="team", caller_id=7, title_keyword="登录"
+            team_id=1, view="team", caller_id=7, title_keyword="登录"
         )
 
     kwargs = task_manager_mock.list_tasks.await_args.kwargs
-    assert kwargs["agent_ids"] == [7, 8, 9]
+    assert kwargs["participated_ids"] == [7, 8, 9]
     assert kwargs["title_keyword"] == "登录"
 
 
@@ -988,7 +1065,7 @@ async def test_create_task_publishes_task_created_and_event_appended(task_manage
         team_id=1,
         creator_id=11,
         title="broadcast test",
-        assignee_id=11,
+        stages=[11],
     )
 
     assert result["success"] is True
@@ -1011,7 +1088,7 @@ async def test_update_task_publishes_event_then_task_changed(task_manager_mock, 
     task = _build_task(status=TaskStatus.IN_PROGRESS, assignee_id=11, creator_id=11, reviewer_id=20)
     task_manager_mock.get_task = AsyncMock(return_value=task)
 
-    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, new_status="REVIEWING")
+    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, action="advance")
 
     assert result["success"] is True
     topics = [call.args[0].name for call in publish_mock.call_args_list]
@@ -1038,7 +1115,7 @@ async def test_create_task_does_not_publish_on_failure(task_manager_mock, publis
         team_id=1,
         creator_id=11,
         title="bad priority",
-        assignee_id=11,
+        stages=[11],
         priority="urgent",
     )
 
@@ -1051,7 +1128,7 @@ async def test_update_task_does_not_publish_on_failure(task_manager_mock, publis
     """更新任务失败时不应发布任何事件。"""
     task_manager_mock.get_task = AsyncMock(return_value=None)
 
-    result = await taskService.update_task(team_id=1, caller_id=11, task_id=999, new_status="IN_PROGRESS")
+    result = await taskService.update_task(team_id=1, caller_id=11, task_id=999, action="claim")
 
     assert result["success"] is False
     publish_mock.assert_not_called()
@@ -1062,20 +1139,20 @@ async def test_list_tasks_open_only_excludes_done_and_cancelled(task_manager_moc
     task_manager_mock.list_tasks = AsyncMock(return_value=[_build_task(id=3, status=TaskStatus.IN_PROGRESS)])
     task_manager_mock.count_tasks = AsyncMock(return_value=1)
 
-    result = await taskService.list_tasks(team_id=1, assignee_id=11, open_only=True, limit=10)
+    result = await taskService.list_tasks(
+        team_id=1, view="holding", owner_id=11, open_only=True, limit=10
+    )
 
     assert result["success"] is True
     assert result["count"] == 1
     assert result["total"] == 1
     task_manager_mock.list_tasks.assert_awaited_once_with(
-        team_id=1,
-        assignee_id=11,
-        reviewer_id=None,
-        status=None,
-        exclude_statuses=[TaskStatus.DONE, TaskStatus.CANCELLED],
-        agent_ids=None,
+        1,
         limit=10,
         order=gtAgentTaskManager.ORDER_PRIORITY_FIRST,
+        **_expected_filters(
+            current_owner_id=11, exclude_statuses=[TaskStatus.DONE, TaskStatus.CANCELLED]
+        ),
     )
 
 
@@ -1159,8 +1236,8 @@ async def test_resolve_visible_agent_ids_without_caller_has_no_scope():
 
 
 @pytest.mark.asyncio
-async def test_list_tasks_scope_team_root_leader_queries_without_range(task_manager_mock):
-    """Root Leader + `scope="team"` ⇒ 不加 agent_ids 限制，能拿到他人的任务。"""
+async def test_list_tasks_view_team_root_leader_queries_without_range(task_manager_mock):
+    """Root Leader + `view="team"` ⇒ 不加范围限制，能拿到他人的任务。"""
     task_manager_mock.list_tasks = AsyncMock(
         return_value=[_build_task(id=1, assignee_id=11), _build_task(id=2, assignee_id=99)]
     )
@@ -1168,51 +1245,44 @@ async def test_list_tasks_scope_team_root_leader_queries_without_range(task_mana
 
     tree_patch, subs_patch = _patch_dept_tree(manager_id=6, subordinates={7, 8})
     with tree_patch, subs_patch:
-        result = await taskService.list_tasks(team_id=1, scope="team", caller_id=6)
+        result = await taskService.list_tasks(team_id=1, view="team", caller_id=6)
 
     assert result["success"] is True
     assert result["total"] == 2
-    expected = dict(
-        team_id=1,
-        assignee_id=None,
-        reviewer_id=None,
-        status=None,
-        exclude_statuses=None,
-        agent_ids=None,
+    expected = _expected_filters()
+    task_manager_mock.list_tasks.assert_awaited_once_with(
+        1, limit=20, order=gtAgentTaskManager.ORDER_PRIORITY_FIRST, **expected
     )
-    task_manager_mock.list_tasks.assert_awaited_once_with(limit=20, order=gtAgentTaskManager.ORDER_PRIORITY_FIRST, **expected)
-    task_manager_mock.count_tasks.assert_awaited_once_with(**expected)
+    task_manager_mock.count_tasks.assert_awaited_once_with(1, **expected)
 
 
 @pytest.mark.asyncio
-async def test_list_tasks_scope_team_dept_manager_passes_visible_ids_to_both_queries(task_manager_mock):
-    """部门主管 + `scope="team"` ⇒ agent_ids = 自己 + 子孙；`total` 与列表同一口径。"""
+async def test_list_tasks_view_team_dept_manager_passes_visible_ids_to_both_queries(
+    task_manager_mock, stage_manager_mock
+):
+    """部门主管 + `view="team"` ⇒ participated_ids = 自己 + 子孙；`total` 与列表同一口径。"""
     task_manager_mock.list_tasks = AsyncMock(return_value=[_build_task(id=5, assignee_id=8)])
     task_manager_mock.count_tasks = AsyncMock(return_value=1)
+    stage_manager_mock.get_task_ids_by_stage_owner = AsyncMock(return_value=[5])
 
     tree_patch, subs_patch = _patch_dept_tree(manager_id=6, subordinates={8})
     with tree_patch, subs_patch:
-        result = await taskService.list_tasks(team_id=1, scope="team", caller_id=7)
+        result = await taskService.list_tasks(team_id=1, view="team", caller_id=7)
 
     assert result["success"] is True
-    expected = dict(
-        team_id=1,
-        assignee_id=None,
-        reviewer_id=None,
-        status=None,
-        exclude_statuses=None,
-        agent_ids=[7, 8],
+    expected = _expected_filters(participated_ids=[7, 8], stage_task_ids=[5])
+    task_manager_mock.list_tasks.assert_awaited_once_with(
+        1, limit=20, order=gtAgentTaskManager.ORDER_PRIORITY_FIRST, **expected
     )
-    task_manager_mock.list_tasks.assert_awaited_once_with(limit=20, order=gtAgentTaskManager.ORDER_PRIORITY_FIRST, **expected)
-    task_manager_mock.count_tasks.assert_awaited_once_with(**expected)
+    task_manager_mock.count_tasks.assert_awaited_once_with(1, **expected)
 
 
 @pytest.mark.asyncio
-async def test_list_tasks_scope_team_plain_member_is_rejected_not_downgraded(task_manager_mock):
-    """普通成员 + `scope="team"` 且无过滤器 ⇒ `scope_not_permitted`，**不静默降级为自己**。"""
+async def test_list_tasks_view_team_plain_member_is_rejected_not_downgraded(task_manager_mock):
+    """普通成员 + `view="team"` 且无过滤条件 ⇒ `scope_not_permitted`，**不静默降级**。"""
     tree_patch, subs_patch = _patch_dept_tree(manager_id=6, subordinates=set())
     with tree_patch, subs_patch:
-        result = await taskService.list_tasks(team_id=1, scope="team", caller_id=8)
+        result = await taskService.list_tasks(team_id=1, view="team", caller_id=8)
 
     assert result["success"] is False
     assert result["error_code"] == "scope_not_permitted"
@@ -1221,96 +1291,94 @@ async def test_list_tasks_scope_team_plain_member_is_rejected_not_downgraded(tas
 
 
 @pytest.mark.asyncio
-async def test_list_tasks_scope_team_member_with_filter_ignores_scope(task_manager_mock):
-    """普通成员带了 assignee ⇒ 忽略 scope、按过滤器查（常见路径不浪费一个回合）。"""
+async def test_list_tasks_view_team_member_with_filter_narrows_to_owner(
+    task_manager_mock, stage_manager_mock
+):
+    """普通成员 `view="team"` + 显式 owner_id ⇒ 收窄到该成员的 participated 范围。"""
     task_manager_mock.list_tasks = AsyncMock(return_value=[_build_task(id=5, assignee_id=8)])
     task_manager_mock.count_tasks = AsyncMock(return_value=1)
+    stage_manager_mock.get_task_ids_by_stage_owner = AsyncMock(return_value=[])
 
     tree_patch, subs_patch = _patch_dept_tree(manager_id=6, subordinates=set())
     with tree_patch, subs_patch:
-        result = await taskService.list_tasks(team_id=1, scope="team", caller_id=8, assignee_id=8)
+        result = await taskService.list_tasks(team_id=1, view="team", caller_id=8, owner_id=8)
 
     assert result["success"] is True
-    expected = dict(
-        team_id=1,
-        assignee_id=8,
-        reviewer_id=None,
-        status=None,
-        exclude_statuses=None,
-        agent_ids=None,
+    expected = _expected_filters(participated_ids=[8], stage_task_ids=[])
+    task_manager_mock.list_tasks.assert_awaited_once_with(
+        1, limit=20, order=gtAgentTaskManager.ORDER_PRIORITY_FIRST, **expected
     )
-    task_manager_mock.list_tasks.assert_awaited_once_with(limit=20, order=gtAgentTaskManager.ORDER_PRIORITY_FIRST, **expected)
-    task_manager_mock.count_tasks.assert_awaited_once_with(**expected)
+    task_manager_mock.count_tasks.assert_awaited_once_with(1, **expected)
 
 
 @pytest.mark.asyncio
-async def test_list_tasks_scope_none_keeps_web_behavior(task_manager_mock):
-    """`scope=None`（默认）+ 无过滤器 ⇒ 保持历史行为（不加范围限制，Web 列表接口依赖）。"""
+async def test_list_tasks_view_none_keeps_web_behavior(task_manager_mock):
+    """`view=None` 是 Web 团队页内部契约：不加任何视角过滤（`TeamTasksHandler` 依赖）。
+
+    服务层绝不能把 `view=None` 默认成 `"holding"` —— 那时 `caller_id=None` 会直接
+    报 `missing_target`（HTTP 500）。智能默认只在工具层 `tools.list_tasks` 做。
+    """
     task_manager_mock.list_tasks = AsyncMock(return_value=[])
     task_manager_mock.count_tasks = AsyncMock(return_value=0)
 
     result = await taskService.list_tasks(team_id=1, caller_id=8)
 
     assert result["success"] is True
-    expected = dict(
-        team_id=1,
-        assignee_id=None,
-        reviewer_id=None,
-        status=None,
-        exclude_statuses=None,
-        agent_ids=None,
+    assert "view" not in result
+    expected = _expected_filters()
+    task_manager_mock.list_tasks.assert_awaited_once_with(
+        1, limit=20, order=gtAgentTaskManager.ORDER_PRIORITY_FIRST, **expected
     )
-    task_manager_mock.list_tasks.assert_awaited_once_with(limit=20, order=gtAgentTaskManager.ORDER_PRIORITY_FIRST, **expected)
-    task_manager_mock.count_tasks.assert_awaited_once_with(**expected)
+    task_manager_mock.count_tasks.assert_awaited_once_with(1, **expected)
 
 
 @pytest.mark.asyncio
-async def test_list_tasks_scope_self_returns_self_related_only(task_manager_mock):
-    """`scope="self"` = 与我相关（我执行 **OR** 我验收）⇒ `agent_ids=[caller]`，无需过滤器。"""
+async def test_list_tasks_view_participated_returns_self_related_only(
+    task_manager_mock, stage_manager_mock
+):
+    """`view="participated"` = 我参与过（创建 / 当前持棒 / 任意节点负责人）。
+
+    v2 的 `scope="self"` 只看 `assignee_id OR reviewer_id`，会漏掉「我是中间节点负责人」
+    的任务；#417 用 `get_task_ids_by_stage_owner` 补上这一块（设计 §3.3）。
+    """
     task_manager_mock.list_tasks = AsyncMock(
         return_value=[_build_task(id=1, assignee_id=7), _build_task(id=2, assignee_id=9, reviewer_id=7)]
     )
     task_manager_mock.count_tasks = AsyncMock(return_value=2)
+    stage_manager_mock.get_task_ids_by_stage_owner = AsyncMock(return_value=[3])
 
-    result = await taskService.list_tasks(team_id=1, scope="self", caller_id=7)
+    result = await taskService.list_tasks(team_id=1, view="participated", caller_id=7)
 
     assert result["success"] is True
-    expected = dict(
-        team_id=1,
-        assignee_id=None,
-        reviewer_id=None,
-        status=None,
-        exclude_statuses=None,
-        agent_ids=[7],
+    # `participated` 也带「此刻棒在我手上」这一条（current_owner_id=target）
+    expected = _expected_filters(
+        current_owner_id=7, participated_ids=[7], stage_task_ids=[3]
     )
-    task_manager_mock.list_tasks.assert_awaited_once_with(limit=20, order=gtAgentTaskManager.ORDER_PRIORITY_FIRST, **expected)
-    task_manager_mock.count_tasks.assert_awaited_once_with(**expected)
+    task_manager_mock.list_tasks.assert_awaited_once_with(
+        1, limit=20, order=gtAgentTaskManager.ORDER_PRIORITY_FIRST, **expected
+    )
+    task_manager_mock.count_tasks.assert_awaited_once_with(1, **expected)
 
 
 @pytest.mark.asyncio
-async def test_list_tasks_scope_self_stacks_with_explicit_filters(task_manager_mock):
-    """scope 与精确过滤器同传 ⇒ 「范围内且满足过滤器」（AND），不报错。"""
+async def test_list_tasks_holding_stacks_with_explicit_filters(task_manager_mock):
+    """视角与过滤器同传 ⇒ 「范围内且满足过滤器」（AND），不报错。"""
     task_manager_mock.list_tasks = AsyncMock(return_value=[])
     task_manager_mock.count_tasks = AsyncMock(return_value=0)
 
-    await taskService.list_tasks(team_id=1, scope="self", caller_id=7, assignee_id=7)
+    await taskService.list_tasks(team_id=1, view="holding", caller_id=7, status=["TODO"])
 
-    expected = dict(
-        team_id=1,
-        assignee_id=7,
-        reviewer_id=None,
-        status=None,
-        exclude_statuses=None,
-        agent_ids=[7],
+    expected = _expected_filters(current_owner_id=7, status=[TaskStatus.TODO])
+    task_manager_mock.list_tasks.assert_awaited_once_with(
+        1, limit=20, order=gtAgentTaskManager.ORDER_PRIORITY_FIRST, **expected
     )
-    task_manager_mock.list_tasks.assert_awaited_once_with(limit=20, order=gtAgentTaskManager.ORDER_PRIORITY_FIRST, **expected)
-    task_manager_mock.count_tasks.assert_awaited_once_with(**expected)
+    task_manager_mock.count_tasks.assert_awaited_once_with(1, **expected)
 
 
 @pytest.mark.asyncio
-async def test_list_tasks_scope_self_without_caller_is_rejected(task_manager_mock):
-    """拿不到调用者身份时 `scope="self"` 无法算范围 ⇒ `missing_target`（不猜、不放全量）。"""
-    result = await taskService.list_tasks(team_id=1, scope="self", caller_id=None)
+async def test_list_tasks_holding_without_caller_is_rejected(task_manager_mock):
+    """拿不到调用者身份也没有 `owner_id` ⇒ `missing_target`（不猜、不放全量）。"""
+    result = await taskService.list_tasks(team_id=1, view="holding", caller_id=None)
 
     assert result["success"] is False
     assert result["error_code"] == "missing_target"
@@ -1318,37 +1386,34 @@ async def test_list_tasks_scope_self_without_caller_is_rejected(task_manager_moc
 
 
 @pytest.mark.asyncio
-async def test_list_tasks_scope_team_degraded_is_flagged(task_manager_mock):
+async def test_list_tasks_view_team_degraded_is_flagged(task_manager_mock, stage_manager_mock):
     """部门树缺失 ⇒ 降级为只看自己，但**必须**带 `scope_degraded` + message 告知调用方。"""
     task_manager_mock.list_tasks = AsyncMock(return_value=[_build_task(id=1, assignee_id=8)])
     task_manager_mock.count_tasks = AsyncMock(return_value=1)
+    stage_manager_mock.get_task_ids_by_stage_owner = AsyncMock(return_value=[])
 
     tree_patch, subs_patch = _patch_dept_tree(manager_id=None, subordinates=set())
     with tree_patch, subs_patch:
-        result = await taskService.list_tasks(team_id=1, scope="team", caller_id=8)
+        result = await taskService.list_tasks(team_id=1, view="team", caller_id=8)
 
     assert result["success"] is True
     assert result["scope_degraded"] is True
     assert "降级" in result["message"]
     task_manager_mock.list_tasks.assert_awaited_once_with(
-        team_id=1,
-        assignee_id=None,
-        reviewer_id=None,
-        status=None,
-        exclude_statuses=None,
-        agent_ids=[8],
+        1,
         limit=20,
         order=gtAgentTaskManager.ORDER_PRIORITY_FIRST,
+        **_expected_filters(participated_ids=[8], stage_task_ids=[]),
     )
 
 
 @pytest.mark.asyncio
-async def test_list_tasks_invalid_scope_is_rejected(task_manager_mock):
-    """非法 scope（Literal 之外的入口，如 Web 接口）⇒ `invalid_scope`，不落到全量查询。"""
-    result = await taskService.list_tasks(team_id=1, scope="all", caller_id=8)
+async def test_list_tasks_invalid_view_is_rejected(task_manager_mock):
+    """非法 view（Literal 之外的入口，如 Web 接口）⇒ `invalid_view`，不落到全量查询。"""
+    result = await taskService.list_tasks(team_id=1, view="all", caller_id=8)
 
     assert result["success"] is False
-    assert result["error_code"] == "invalid_scope"
+    assert result["error_code"] == "invalid_view"
     task_manager_mock.list_tasks.assert_not_called()
 
 
@@ -1358,86 +1423,108 @@ async def test_list_tasks_invalid_scope_is_rejected(task_manager_mock):
 
 
 @pytest.mark.asyncio
-async def test_update_task_no_reviewer_rejects_reviewing(task_manager_mock, event_manager_mock):
-    """未设验收人时，IN_PROGRESS → REVIEWING 必须被拒绝（no_reviewer）。"""
+async def test_update_task_advance_on_last_node_finishes_task(task_manager_mock, event_manager_mock):
+    """单节点链（无审核节点）末端 `advance` ⇒ 直接 DONE。
+
+    v2 的 `no_reviewer`（未设验收人不能提交审核）随「审核人」概念一起消失：
+    没有审核节点就没有「提交审核」这一步，交棒即完成。
+    """
     task = _build_task(status=TaskStatus.IN_PROGRESS, assignee_id=11, creator_id=11, reviewer_id=None)
     task_manager_mock.get_task = AsyncMock(return_value=task)
 
-    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, new_status="REVIEWING")
+    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, action="advance")
 
-    assert result["success"] is False
-    assert result["error_code"] == "no_reviewer"
-    event_manager_mock.append_event.assert_not_called()
+    assert result["success"] is True
+    assert result["task"]["status"] == "DONE"
+    event_manager_mock.append_event.assert_awaited_once()
 
 
 @pytest.mark.asyncio
-async def test_update_task_review_required_blocks_direct_done_from_in_progress(task_manager_mock, event_manager_mock):
-    """设验收人时，执行人不能从 IN_PROGRESS 直接 DONE（review_required）。"""
+async def test_update_task_advance_goes_to_review_not_done(task_manager_mock):
+    """有审核节点时，执行人 `advance` 只能交到审核节点（REVIEWING），不可能直接 DONE。
+
+    这条取代 v2 的 `review_required`：新模型里「跳过审核」在结构上就无法表达——
+    交棒只走向下一节点，没有任何参数能让执行人指定终点。
+    """
     task = _build_task(status=TaskStatus.IN_PROGRESS, assignee_id=11, creator_id=11, reviewer_id=20)
     task_manager_mock.get_task = AsyncMock(return_value=task)
 
-    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, new_status="DONE")
+    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, action="advance")
 
-    assert result["success"] is False
-    assert result["error_code"] == "review_required"
-    event_manager_mock.append_event.assert_not_called()
+    assert result["success"] is True
+    assert result["task"]["status"] == "REVIEWING"
+    assert result["task"]["current_stage"] == 1
 
 
 @pytest.mark.asyncio
-async def test_update_task_review_required_blocks_direct_done_from_todo(task_manager_mock):
-    """设验收人时，执行人不能从 TODO 直接 DONE（review_required）。"""
+async def test_update_task_advance_from_todo_hands_to_first_review(task_manager_mock):
+    """TODO 上直接 `advance`：跳过认领、把棒交给第一个审核节点（REVIEWING）。
+
+    v2 在这里报 `review_required`（不许 TODO→DONE）。新模型不允许「指定终点」，
+    所以 TODO 起手只有一个可去的地方——下一节点；本条钉住这个唯一去向。
+    """
     task = _build_task(status=TaskStatus.TODO, assignee_id=11, creator_id=11, reviewer_id=20)
     task_manager_mock.get_task = AsyncMock(return_value=task)
 
-    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, new_status="DONE")
+    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, action="advance")
 
-    assert result["success"] is False
-    assert result["error_code"] == "review_required"
+    assert result["success"] is True
+    assert result["task"]["status"] == "REVIEWING"
 
 
 @pytest.mark.asyncio
-async def test_update_task_pending_to_todo_allowed(task_manager_mock):
-    """依赖已满足时，可将 PENDING 推进为 TODO（系统推进边合法）。"""
-    task = _build_task(status=TaskStatus.PENDING, assignee_id=11, creator_id=11, reviewer_id=None)
+async def test_update_task_resume_unclaimed_hold_returns_todo(task_manager_mock):
+    """创建即搁置（从未认领）+ 无未完成依赖 ⇒ `resume` 回到 **TODO**，不是 IN_PROGRESS。
+
+    这是设计 §2.2 的耦合不变量：写 IN_PROGRESS 会让 `_is_claimed` 反推出「已开工」，
+    创建人就再也拿不回取消权（Bug ④ 的根因）。
+    """
+    task = _build_task(status=TaskStatus.ON_HOLD, assignee_id=11, creator_id=11, reviewer_id=None)
     task_manager_mock.get_task = AsyncMock(return_value=task)
-    
-    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, new_status="TODO")
+
+    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, action="resume")
 
     assert result["success"] is True
+    assert result["action"] == "resumed"
     assert result["task"]["status"] == "TODO"
 
 
 @pytest.mark.asyncio
 async def test_update_task_pending_to_on_hold_allowed(task_manager_mock):
-    """PENDING → ON_HOLD 合法。"""
+    """PENDING → ON_HOLD 合法（未认领，创建人可搁置）。"""
     task = _build_task(status=TaskStatus.PENDING, assignee_id=11, creator_id=11, reviewer_id=None)
     task_manager_mock.get_task = AsyncMock(return_value=task)
-    
-    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, new_status="ON_HOLD")
+
+    result = await taskService.update_task(
+        team_id=1, caller_id=11, task_id=1, action="hold", note="等上游"
+    )
 
     assert result["success"] is True
+    assert result["action"] == "held"
     assert result["task"]["status"] == "ON_HOLD"
 
 
 @pytest.mark.asyncio
 async def test_update_task_reviewing_to_cancelled_by_reviewer(task_manager_mock):
-    """验收人可取消 REVIEWING 任务（REVIEWING → CANCELLED）。"""
+    """验收人（= 已认领后的当前持棒人）可取消 REVIEWING 任务。"""
     task = _build_task(status=TaskStatus.REVIEWING, assignee_id=11, creator_id=30, reviewer_id=20)
     task_manager_mock.get_task = AsyncMock(return_value=task)
-    
-    result = await taskService.update_task(team_id=1, caller_id=20, task_id=1, new_status="CANCELLED")
+
+    result = await taskService.update_task(team_id=1, caller_id=20, task_id=1, action="cancel")
 
     assert result["success"] is True
     assert result["task"]["status"] == "CANCELLED"
 
 
 @pytest.mark.asyncio
-async def test_update_task_non_assignee_cannot_hold(task_manager_mock):
-    """非执行人推进 ON_HOLD 必须被拒绝（permission_denied）。"""
+async def test_update_task_non_holder_cannot_hold(task_manager_mock):
+    """既不是创建人也不是首棒负责人 ⇒ 不能搁置（permission_denied）。"""
     task = _build_task(status=TaskStatus.TODO, assignee_id=11, creator_id=11, reviewer_id=None)
     task_manager_mock.get_task = AsyncMock(return_value=task)
 
-    result = await taskService.update_task(team_id=1, caller_id=12, task_id=1, new_status="ON_HOLD")
+    result = await taskService.update_task(
+        team_id=1, caller_id=12, task_id=1, action="hold", note="我来搁置"
+    )
 
     assert result["success"] is False
     assert result["error_code"] == "permission_denied"
@@ -1655,26 +1742,32 @@ async def test_get_task_reports_events_total(task_manager_mock, event_manager_mo
 
 
 @pytest.mark.asyncio
-async def test_update_task_creator_cannot_approve_when_not_reviewer(task_manager_mock, event_manager_mock):
-    """creator（≠reviewer）不能验收：REVIEWING→DONE 只认 is_reviewer，钉住「去 creator 兜底」。"""
+async def test_update_task_creator_cannot_approve_when_not_reviewer(
+    task_manager_mock, event_manager_mock
+):
+    """创建人 ≠ 当前持棒人（棒在审核节点负责人手上）时不能交棒。
+
+    v2 是「creator 不能验收（不看 is_reviewer 兜底）」；#417 收口成唯一判定
+    「谁拿棒谁说话」，创建人身份不再自带任何流转权。
+    """
     task = _build_task(status=TaskStatus.REVIEWING, assignee_id=11, creator_id=11, reviewer_id=20)
     task_manager_mock.get_task = AsyncMock(return_value=task)
 
-    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, new_status="DONE")
+    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, action="advance")
 
     assert result["success"] is False
-    assert result["error_code"] == "permission_denied"
+    assert result["error_code"] == "not_current_stage_owner"
     event_manager_mock.append_event.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
-# #67：update_task 改版（new_status / 内联评论）
+# #67：update_task 改版（省略 action / 内联评论）
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_update_task_omit_new_status_creates_comment(task_manager_mock, event_manager_mock):
-    """省略 new_status ⇒ 评论事件（from/to 均 NULL）、状态不变、action=commented。"""
+async def test_update_task_omit_action_creates_comment(task_manager_mock, event_manager_mock):
+    """只给 note（省略 action）⇒ 评论事件（from/to 均 NULL）、状态不变、action=commented。"""
     task = _build_task(status=TaskStatus.IN_PROGRESS, assignee_id=11, creator_id=11, reviewer_id=20)
     task_manager_mock.get_task = AsyncMock(return_value=task)
     event_manager_mock.append_event = AsyncMock(return_value=SimpleNamespace(
@@ -1693,19 +1786,22 @@ async def test_update_task_omit_new_status_creates_comment(task_manager_mock, ev
 
 
 @pytest.mark.asyncio
-async def test_update_task_new_status_equal_current_is_comment(task_manager_mock, event_manager_mock):
-    """new_status == 当前状态 ⇒ 归评论（不建自环边）。"""
+async def test_update_task_comment_keeps_status_unchanged(task_manager_mock, event_manager_mock):
+    """`action="comment"`：只写一条事件，不动主表（`save_task` 不调用）。"""
     task = _build_task(status=TaskStatus.ON_HOLD, assignee_id=11, creator_id=11, reviewer_id=20)
     task_manager_mock.get_task = AsyncMock(return_value=task)
     event_manager_mock.append_event = AsyncMock(return_value=SimpleNamespace(
         id=8, task_id=1, actor_id=11, from_status=None, to_status=None, content="仍搁置",
     ))
 
-    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, new_status="ON_HOLD", note="仍搁置")
+    result = await taskService.update_task(
+        team_id=1, caller_id=11, task_id=1, action="comment", note="仍搁置"
+    )
 
     assert result["success"] is True
     assert result["action"] == "commented"
     task_manager_mock.save_task.assert_not_called()
+    assert event_manager_mock.append_event.await_args.kwargs["to_status"] is None
 
 
 @pytest.mark.asyncio
@@ -1715,7 +1811,9 @@ async def test_update_task_comment_requires_non_empty_note(task_manager_mock, ev
     task_manager_mock.get_task = AsyncMock(return_value=task)
     event_manager_mock.append_event = AsyncMock()
 
-    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, note="   ")
+    result = await taskService.update_task(
+        team_id=1, caller_id=11, task_id=1, action="comment", note="   "
+    )
 
     assert result["success"] is False
     assert result["error_code"] == "empty_note"
@@ -1723,26 +1821,31 @@ async def test_update_task_comment_requires_non_empty_note(task_manager_mock, ev
 
 
 @pytest.mark.asyncio
-async def test_update_task_transition_returns_action_transitioned(task_manager_mock):
+async def test_update_task_action_advance_returns_advanced(task_manager_mock):
+    """回执 `action` 是**动词结果**（advanced / rejected / held ...），不是 `transitioned`。"""
     task = _build_task(status=TaskStatus.IN_PROGRESS, assignee_id=11, creator_id=11, reviewer_id=20)
     task_manager_mock.get_task = AsyncMock(return_value=task)
-    
-    result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, new_status="REVIEWING", note="提交")
+
+    result = await taskService.update_task(
+        team_id=1, caller_id=11, task_id=1, action="advance", note="提交"
+    )
 
     assert result["success"] is True
-    assert result["action"] == "transitioned"
+    assert result["action"] == "advanced"
 
 
 @pytest.mark.asyncio
 async def test_update_task_terminal_rejects_transition(task_manager_mock, event_manager_mock):
-    """终态 DONE 传新状态 ⇒ 拒绝流转（invalid_transition）。"""
+    """终态 DONE 上传动作 ⇒ 拒绝流转（task_already_terminal）。"""
     task = _build_task(status=TaskStatus.DONE, assignee_id=11, creator_id=11, reviewer_id=20)
     task_manager_mock.get_task = AsyncMock(return_value=task)
 
-    result = await taskService.update_task(team_id=1, caller_id=20, task_id=1, new_status="IN_PROGRESS")
+    result = await taskService.update_task(
+        team_id=1, caller_id=20, task_id=1, action="advance"
+    )
 
     assert result["success"] is False
-    assert result["error_code"] == "invalid_transition"
+    assert result["error_code"] == "task_already_terminal"
     event_manager_mock.append_event.assert_not_called()
 
 
@@ -1783,28 +1886,33 @@ async def test_update_task_comment_allowed_for_any_team_member(task_manager_mock
 
 
 @pytest.mark.asyncio
-async def test_update_task_done_triggers_dependency_auto_progress(task_manager_mock, event_manager_mock):
+async def test_update_task_done_triggers_dependency_auto_progress(
+    task_manager_mock, event_manager_mock
+):
     """流转到 DONE 后应触发依赖自动推进（以 SYSTEM 身份，对下游 PENDING 置 TODO）。"""
     task = _build_task(status=TaskStatus.IN_PROGRESS, assignee_id=11, creator_id=11, reviewer_id=None)
     task_manager_mock.get_task = AsyncMock(return_value=task)
-    
-    with patch("service.taskService.auto_progress_dependents", new=AsyncMock(return_value=[7])) as mock_prog:
-        result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, new_status="DONE")
 
-    assert result["action"] == "transitioned"
+    with patch("service.taskService.auto_progress_dependents", new=AsyncMock(return_value=[7])) as mock_prog:
+        result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, action="advance")
+
+    assert result["action"] == "advanced"
+    assert result["task"]["status"] == "DONE"
     mock_prog.assert_awaited_once_with(1, 1)
 
 
 @pytest.mark.asyncio
-async def test_update_task_non_done_does_not_trigger_auto_progress(task_manager_mock, event_manager_mock):
-    """非 DONE 流转（如 IN_PROGRESS）不触发依赖推进。"""
+async def test_update_task_non_done_does_not_trigger_auto_progress(
+    task_manager_mock, event_manager_mock
+):
+    """非 DONE 流转（如认领）不触发依赖推进。"""
     task = _build_task(status=TaskStatus.TODO, assignee_id=11, creator_id=11, reviewer_id=None)
     task_manager_mock.get_task = AsyncMock(return_value=task)
-    
-    with patch("service.taskService.auto_progress_dependents", new=AsyncMock(return_value=[])) as mock_prog:
-        result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, new_status="IN_PROGRESS")
 
-    assert result["action"] == "transitioned"
+    with patch("service.taskService.auto_progress_dependents", new=AsyncMock(return_value=[])) as mock_prog:
+        result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, action="claim")
+
+    assert result["action"] == "claimed"
     mock_prog.assert_not_awaited()
 
 

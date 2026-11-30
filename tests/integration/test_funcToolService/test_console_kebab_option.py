@@ -17,7 +17,14 @@ import sys
 import pytest
 
 import service.ormService as ormService
-from dal.db import gtAgentManager, gtAgentTaskManager, gtRoleTemplateManager, gtTeamManager
+from constants import StageNodeType
+from dal.db import (
+    gtAgentManager,
+    gtAgentTaskManager,
+    gtAgentTaskStageManager,
+    gtRoleTemplateManager,
+    gtTeamManager,
+)
 from model.dbModel.gtAgent import GtAgent
 from model.dbModel.gtAgentTask import GtAgentTask
 from model.dbModel.gtRoleTemplate import GtRoleTemplate
@@ -99,14 +106,26 @@ class TestConsoleKebabEntry(ServiceTestCase):
         reviewer_id: int | None = None,
         creator_id: int | None = None,
     ) -> GtAgentTask:
+        """造任务并物化节点链（首棒 = assignee；给了 reviewer 就补一个审核节点）。
+
+        `current_owner_id` 必须与首棒一致，否则 `task ls` 的 holding 视角查不到它。
+        """
+        first = assignee_id if assignee_id is not None else self.ids["owner"]
         task = GtAgentTask(
             team_id=self.team_id,
             title=title,
-            assignee_id=assignee_id if assignee_id is not None else self.ids["owner"],
+            assignee_id=first,
             creator_id=creator_id if creator_id is not None else self.ids["owner"],
             reviewer_id=reviewer_id,
+            current_stage=0,
+            current_owner_id=first,
         )
-        return await create_task_with_event(task)
+        task = await create_task_with_event(task)
+        specs = [{"owner_id": first, "node_type": StageNodeType.EXECUTION}]
+        if reviewer_id is not None:
+            specs.append({"owner_id": reviewer_id, "node_type": StageNodeType.REVIEW})
+        await gtAgentTaskStageManager.create_stages(task.id, specs)
+        return task
 
     # ==================================================================
     # 判据 1：双向走通（kebab 主形态 + 兼容期旧名）
@@ -118,7 +137,7 @@ class TestConsoleKebabEntry(ServiceTestCase):
         await self._make_task(title="kebab-完全无关的标题")
 
         result = await self._call(
-            f"task ls --title-keyword 登录失败排查 --assignee {self.ids['owner']} --open-only"
+            f"task ls --title-keyword 登录失败排查 --owner-id {self.ids['owner']} --open-only"
         )
         assert result["success"] is True, f"kebab 主形态真入口失败：{result}"
         ids = {t["id"] for t in result["tasks"]}
@@ -132,7 +151,7 @@ class TestConsoleKebabEntry(ServiceTestCase):
         hit = await self._make_task(title="legacy-登录成功记录")
 
         result = await self._call(
-            f"task ls --title_keyword 登录成功 --assignee {self.ids['owner']} --open_only"
+            f"task ls --title_keyword 登录成功 --owner-id {self.ids['owner']} --open_only"
         )
         assert result["success"] is True, f"兼容期旧名真入口失败：{result}"
         ids = {t["id"] for t in result["tasks"]}
@@ -141,8 +160,8 @@ class TestConsoleKebabEntry(ServiceTestCase):
     async def test_both_forms_produce_identical_downstream_effect(self):
         """kebab 与旧名对**写操作**必须产出完全相同的库状态（形态差异不漏到下游）。
 
-        M1/M2 任一转换错位，两边的 reviewer_id 不会一致。
-        清除字段用 `reviewer_id`（ALLOWED_CLEAR_FIELDS 白名单成员；note 不在）。
+        M1/M2 任一转换错位，两边的节点链不会一致。
+        写操作用 `--append-stages`（数组型、真落库；`--remove-field` 随 v2 接口一起删除）。
         """
         await gtAgentManager.batch_save_agents(
             self.team_id,
@@ -156,27 +175,25 @@ class TestConsoleKebabEntry(ServiceTestCase):
         agents = await gtAgentManager.get_team_all_agents(self.team_id)
         worker_id = next(a.id for a in agents if a.name == "kebab_worker")
         reviewer_id = next(a.id for a in agents if a.name == "kebab_reviewer")
-        # owner 是 creator（创建人才能清 reviewer_id，#218 权限规则）；
-        # assignee=worker、reviewer=reviewer 三者互异。
+        # owner 是 creator（未认领时只有创建人能加签）；首棒 worker，加签的是 reviewer。
+        # 注意**不能**在建单时就带 reviewer 节点：那样加签会撞上「相邻同人自审」红线
+        # （节点 1 与节点 2 同人），被测的「两形态等价」就被前置校验挡掉了。
         a = await self._make_task(
-            title="kebab-写一致性", assignee_id=worker_id, reviewer_id=reviewer_id,
-            creator_id=self.ids["owner"],
+            title="kebab-写一致性", assignee_id=worker_id, creator_id=self.ids["owner"],
         )
         b = await self._make_task(
-            title="kebab-写一致性", assignee_id=worker_id, reviewer_id=reviewer_id,
-            creator_id=self.ids["owner"],
+            title="kebab-写一致性", assignee_id=worker_id, creator_id=self.ids["owner"],
         )
 
-        via_kebab = await self._call(f"task update {a.id} --remove-field reviewer_id")
-        via_legacy = await self._call(f"task update {b.id} --remove_field reviewer_id")
+        via_kebab = await self._call(f"task update {a.id} --append-stages {reviewer_id}")
+        via_legacy = await self._call(f"task update {b.id} --append_stages {reviewer_id}")
         assert via_kebab["success"] is True and via_legacy["success"] is True, (
             f"kebab={via_kebab} legacy={via_legacy}"
         )
-        row_a = await gtAgentTaskManager.get_task(a.id)
-        row_b = await gtAgentTaskManager.get_task(b.id)
-        assert row_a.reviewer_id is None and row_b.reviewer_id is None, (
-            f"两形态的库结果不一致：kebab={row_a.reviewer_id!r} legacy={row_b.reviewer_id!r}"
-        )
+        chain_a = await gtAgentTaskStageManager.get_stages_by_task(a.id)
+        chain_b = await gtAgentTaskStageManager.get_stages_by_task(b.id)
+        assert [s.owner_id for s in chain_a] == [worker_id, reviewer_id], chain_a
+        assert [s.owner_id for s in chain_b] == [worker_id, reviewer_id], chain_b
 
     async def test_help_via_real_entry_shows_kebab_only(self):
         """真入口 `help task ls`：只见 --title-keyword，不见 --title_keyword（M3）。"""

@@ -11,62 +11,67 @@ from service.funcToolService import tools
 from service.funcToolService.funcToolType import get_function_metadata
 
 
-def test_update_task_signature_uses_new_status_and_note():
-    """update_task 入参 = task_id / new_status / note / reviewer_id / clear_fields；无 result / block_reason / status。"""
+def test_update_task_signature_uses_action_and_node_ops():
+    """update_task 入参 = task_id / action / note / 节点编排 / 依赖。
+
+    #417 删除的 v2 参数：`new_status`（改 `action` 动词）、`reviewer_id` + `clear_fields`
+    （改 `reassign_stage`）、`workflow_action`（改 `action`）。`result` / `block_reason`
+    是更早删除的，仍不许回来。
+    """
     params = list(inspect.signature(tools.update_task).parameters)
     assert params == [
-        "task_id", "new_status", "note", "reviewer_id", "clear_fields",
-        # v3 单棒接力（step1 §5.2）：交棒/打回 + 节点链调整，全部可选
-        "workflow_action", "target_stage", "append_stages", "remove_stage_index",
-        "reassign_stage",
+        "task_id", "action", "note", "target_stage", "append_stages",
+        "remove_stage_index", "reassign_stage",
         # #298：依赖变更（省略=不改 / []=清空 / [..]=整体替换），追加在末尾
         "depends_on",
         "_context",
     ]
-    assert "result" not in params
-    assert "block_reason" not in params
-    assert "status" not in params
+    for gone in (
+        "result", "block_reason", "new_status", "status",
+        "reviewer_id", "clear_fields", "workflow_action",
+    ):
+        assert gone not in params, gone
 
 
-def test_update_task_reviewer_change_params_are_optional():
-    """新参数都有默认值：省略 ⇒ 老路径（回归底线，老调用方一行不改）。
+def test_update_task_action_is_optional_literal_enum():
+    """`action` 是 `Optional[Literal[...]]` 且有默认 None：不传 = 只做编排/评论。
 
-    `reviewer_id` 与 `clear_fields` 必须**不能**靠「传 null」表达撤销
-    （JSON schema 里「不传」与「传 null」不可区分），所以撤销走独立开关。
-
-    #195 起 `reviewer_id` 的 `type` 是 `["integer", "null"]`（注解 `Optional[int]`，
-    nullability 由 schema 自身表达，不再靠校验层豁免）。
+    schema 里 enum 必须与 `taskService.TASK_ACTIONS` **逐字同序**——两处漂移会让
+    模型看到的动词表与引擎实际接受的动词表不一致（多一个少一个都会现场报错）。
+    形态仍是 `anyOf[enum, null]`（不扁平化），这样「不传」与「传 null」都合法。
     """
+    import service.taskService as taskService
+
     sig = inspect.signature(tools.update_task)
-    assert sig.parameters["reviewer_id"].default is None
-    assert sig.parameters["clear_fields"].default is None
+    assert sig.parameters["action"].default is None
 
     meta = get_function_metadata("update_task", tools.update_task)
     props = meta["parameters"]["properties"]
-    assert props["reviewer_id"]["type"] == ["integer", "null"]
+    assert props["action"]["anyOf"] == [
+        {"enum": list(taskService.TASK_ACTIONS), "type": "string"},
+        {"type": "null"},
+    ]
+    assert list(taskService.TASK_ACTIONS) == [
+        "claim", "advance", "reject", "hold", "resume", "cancel", "comment",
+    ]
     assert meta["parameters"]["required"] == ["task_id"]
 
 
-def test_update_task_clear_fields_schema_is_array_with_enum():
-    """`clear_fields` 的 schema 由类型注解自动产出（不手写 JSON schema）。
+def test_update_task_append_stages_schema_is_nullable_array_of_int_or_object():
+    """`append_stages` 的 schema 由类型注解自动产出（不手写 JSON schema）。
 
-    声明形状：`{"type": ["array", "null"], "items": {"enum": ["reviewer_id"], "type": "string"}}`。
-    ⚠️ 这只是**给模型看的声明**，不是运行时校验 —— 野值拦截由
-    `test_task_reviewer_update.py::test_invalid_clear_field_is_rejected_by_runtime_check`
-    直接调真入口证明。这里只钉声明，不冒充拦截证据。
+    声明形状：`{"type": ["array", "null"], "items": {"anyOf": [{"type": "object"}, {"type": "integer"}]}}`
+    —— 整数简写（等价 REVIEW 节点）必须被 schema 明确允许，否则模型只能写完整对象。
 
-    #195 的两处变化（都有依据，不是顺手改的）：
-    1. `type` 变 `["array", "null"]`：注解是 `Optional[list[Literal['reviewer_id']]]`，
-       nullability 现在由 schema 自身表达；
-    2. `items` 多了 `"type": "string"`：TypeAdapter 对 `Literal['reviewer_id']` 产
-       `{"const": "reviewer_id", "type": "string"}`，生成器把 `const` 转成 `enum:[v]`
-       但保留 `type`（`_describe` 的错误文案靠 `enum`，`type` 是附加信息不是噪声）。
-       **`enum` 内容与顺序仍是硬检查项，一个字都不能少。**
+    ⚠️ 这只是**给模型看的声明**，不是运行时校验；野值/越权拦截在
+    `test_task_service.py` 的 `_apply_stage_update` 用例里钉。
     """
-    meta = get_function_metadata("update_task", tools.update_task)
-    schema = meta["parameters"]["properties"]["clear_fields"]
+    props = get_function_metadata("update_task", tools.update_task)["parameters"]["properties"]
+    schema = props["append_stages"]
     assert schema["type"] == ["array", "null"]
-    assert schema["items"]["enum"] == ["reviewer_id"]
+    assert {"type": "integer"} in schema["items"]["anyOf"]
+    assert {"type": "object"} in schema["items"]["anyOf"]
+    assert schema.get("description")
 
 
 def test_update_task_rejects_unknown_param_result():
@@ -80,10 +85,12 @@ def test_update_task_rejects_unknown_param_block_reason():
         tools.update_task(task_id=1, block_reason="x")  # type: ignore[call-arg]
 
 
-def test_list_tasks_signature_uses_assignee_and_reviewer():
+def test_list_tasks_signature_uses_view_and_owner():
+    """#417：`assignee` / `reviewer` / `scope` / `mine` 收敛为 `view` + `owner_id`。"""
     params = list(inspect.signature(tools.list_tasks).parameters)
-    assert "assignee" in params and "reviewer" in params
-    assert "assignee_id" not in params and "reviewer_id" not in params
+    assert "view" in params and "owner_id" in params
+    for gone in ("assignee", "reviewer", "assignee_id", "reviewer_id", "scope", "mine", "include_upcoming"):
+        assert gone not in params, gone
 
 
 def test_list_tasks_exposes_limit_with_none_default():
@@ -94,11 +101,7 @@ def test_list_tasks_exposes_limit_with_none_default():
     """
     params = list(inspect.signature(tools.list_tasks).parameters)
     assert params == [
-        "assignee", "reviewer", "scope", "status", "title_keyword",
-        "open_only", "limit",
-        # v3 待办视图（step1 §5.3）：mine / include_upcoming
-        "mine", "include_upcoming",
-        "_context",
+        "view", "owner_id", "status", "title_keyword", "open_only", "limit", "_context",
     ]
     assert inspect.signature(tools.list_tasks).parameters["limit"].default is None
 
@@ -117,19 +120,16 @@ def test_list_tasks_signature_has_open_only_default_true():
 def test_list_tasks_metadata_exposes_open_only_and_limit():
     """工具 schema 由 docstring 解析：properties 含 open_only / limit（均带说明），且全部非必填。
 
-    #195 起 `type` 的取值分成两种形态，这条用例**同时钉住两侧**，正好是本单的判别点：
+    #195 起 `type` 的取值分成两种形态，这条用例**同时钉住两侧**：
     - `open_only` 注解是 `bool`（不含 None）⇒ `type` 仍是单值 `"boolean"`，
       传 null **必须被拒**（改造前被 null 豁免放行，一路撞到数据库 NOT NULL）；
-    - `limit` / `title_keyword` 注解是 `Optional[...]` ⇒ `type` 是
+    - `limit` / `title_keyword` / `owner_id` 注解是 `Optional[...]` ⇒ `type` 是
       `["integer"|"string", "null"]`，传 null 仍放行。
-    若哪天有人把两者又统一成同一形态，这条必然红。
     """
     meta = get_function_metadata("list_tasks", tools.list_tasks)
     props = meta["parameters"]["properties"]
     assert set(props) == {
-        "assignee", "reviewer", "status", "title_keyword", "open_only", "scope", "limit",
-        # v3 待办视图：mine = 只看当前持棒人；include_upcoming 需与 mine 同用
-        "mine", "include_upcoming",
+        "view", "owner_id", "status", "title_keyword", "open_only", "limit",
     }
     assert props["open_only"]["type"] == "boolean"
     assert props["open_only"].get("description")
@@ -137,40 +137,34 @@ def test_list_tasks_metadata_exposes_open_only_and_limit():
     assert props["limit"].get("description")
     assert props["title_keyword"]["type"] == ["string", "null"]
     assert props["title_keyword"].get("description")
-    # v3：mine / include_upcoming 是 bool（非 Optional）⇒ type 单值 "boolean"
-    assert props["mine"]["type"] == "boolean"
-    assert props["include_upcoming"]["type"] == "boolean"
-    assert props["mine"].get("description")
+    assert props["owner_id"]["type"] == ["integer", "null"]
+    assert props["owner_id"].get("description")
     assert meta["parameters"]["required"] == []
 
 
-def test_list_tasks_scope_is_literal_enum_without_default():
-    """`scope` 是**过滤条件**之一：`Optional[Literal[...]]` 且**无默认值**。
+def test_list_tasks_view_is_literal_enum_without_default():
+    """`view` 是**视角**：`Optional[Literal[...]]` 且**无实际默认值**（None ⇒ 工具层补 holding）。
 
-    有默认值会让「传 scope」失去意义（不传也能跑）；现在三者都不传才报
-    `missing_target`，并在首段把规则一次说清。schema 出 enum，模型不容易传错。
-    这也是 #75 快照里 `schema` 字段的第一个真实 enum 用例（此前 26 个工具无 Literal）。
+    schema 出 enum，模型不容易传错；形态仍是 `anyOf[enum, null]`（**不扁平化**）——
+    扁平化成 `{"enum": [...], "type": ["string", "null"]}` 会让 jsonschema 对 null
+    先查 enum 而拒掉它。
     """
     sig = inspect.signature(tools.list_tasks)
-    assert sig.parameters["scope"].default is None
+    assert sig.parameters["view"].default is None
 
     meta = get_function_metadata("list_tasks", tools.list_tasks)
-    scope_schema = meta["parameters"]["properties"]["scope"]
-    # #195：`Optional[Literal[...]]` 保留 `anyOf` 形态（**不扁平化**），enum 在分支内。
-    # 扁平化成 `{"enum": [...], "type": ["string", "null"]}` 会让 jsonschema 对 null
-    # 先查 enum 而拒掉它 —— 那会把合法用法误杀（本单反向判据 4.2 抓到的）。
-    assert scope_schema["anyOf"] == [
-        {"enum": ["self", "team"], "type": "string"},
+    view_schema = meta["parameters"]["properties"]["view"]
+    assert view_schema["anyOf"] == [
+        {"enum": ["holding", "upcoming", "participated", "team"], "type": "string"},
         {"type": "null"},
     ]
-    assert scope_schema.get("description")
-    # 非必填：老调用方（只传 assignee）不受影响
-    assert "scope" not in meta["parameters"]["required"]
+    assert view_schema.get("description")
+    assert "view" not in meta["parameters"]["required"]
 
 
 @pytest.mark.asyncio
-async def test_list_tasks_scope_team_without_filters_is_forwarded(monkeypatch):
-    """`scope="team"` 且不给过滤器 ⇒ 不再报 missing_target，而是带上 caller_id 交给服务层判权限。"""
+async def test_list_tasks_view_team_without_filters_is_forwarded(monkeypatch):
+    """`view="team"` 且不给过滤器 ⇒ 带上 caller_id 交给服务层判权限（工具层不预判）。"""
     from service.roomService.core import ToolCallContext
     import service.taskService as taskService
 
@@ -182,24 +176,21 @@ async def test_list_tasks_scope_team_without_filters_is_forwarded(monkeypatch):
 
     monkeypatch.setattr(taskService, "list_tasks", _fake)
     ctx = ToolCallContext(agent_id=7, team_id=1, tool_name="list_tasks")
-    res = await tools.list_tasks(scope="team", _context=ctx)
+    res = await tools.list_tasks(view="team", _context=ctx)
 
     assert res["success"] is True
-    assert captured["scope"] == "team"
+    assert captured["view"] == "team"
+    assert captured["owner_id"] is None
     assert captured["caller_id"] == 7
-    assert captured["assignee_id"] is None and captured["reviewer_id"] is None
 
 
 @pytest.mark.asyncio
-async def test_list_tasks_auto_fills_scope_self_when_no_filter_at_all(monkeypatch):
-    """#315 P0（设计 §2.2 默认值归位）：过滤项**全缺**时不再报 `missing_target`，
-    而是在**工具函数内**补 `scope="self"`，并在返回体显式附带 `auto_filled_filters`。
+async def test_list_tasks_defaults_to_holding_when_no_view_given(monkeypatch):
+    """#417：省略 `view` ⇒ 工具层补 `holding`（「此刻棒在我手上」）。
 
-    改前（#62/#76 口径）：`list_tasks()` 无任何过滤项 ⇒ `success=False` +
-    `error_code="missing_target"`，要求调用方显式给 `scope`。
-    改后：口径不变（仍然**不会**静默变成全团队查询），但默认值从 console 层下沉到工具层，
-    且必须「补了就说」——`auto_filled_filters` + message 双重说明，直调工具与命令行
-    两条入口行为一致（设计 §2.2 第 2 条）。
+    智能默认**只在工具层**做（设计 §3.3 严格分层）：服务层 `view=None` 必须保持
+    「全团队、不加视角过滤」的 Web 契约，否则 `TeamTasksHandler`（`caller_id=None`）
+    会直接报 `missing_target`。本条同时钉住「默认值就是 holding」这一条。
     """
     from service.roomService.core import ToolCallContext
     import service.taskService as taskService
@@ -215,14 +206,14 @@ async def test_list_tasks_auto_fills_scope_self_when_no_filter_at_all(monkeypatc
     res = await tools.list_tasks(_context=ctx)
 
     assert res["success"] is True
-    assert captured["scope"] == "self", captured
-    assert res["auto_filled_filters"] == {"scope": "self"}, res
-    assert "--scope self" in res["message"], res
+    assert captured["view"] == "holding", captured
+    assert captured["owner_id"] is None
+    assert captured["caller_id"] == 8
 
 
 @pytest.mark.asyncio
-async def test_list_tasks_scope_self_alone_is_accepted(monkeypatch):
-    """只传 `scope="self"` 即可：不再要求 assignee/reviewer，`caller_id` 由上下文给。"""
+async def test_list_tasks_view_holding_alone_is_accepted(monkeypatch):
+    """只传 `view="holding"` 即可：`caller_id` 由上下文给，不需要额外过滤项。"""
     from service.roomService.core import ToolCallContext
     import service.taskService as taskService
 
@@ -234,12 +225,12 @@ async def test_list_tasks_scope_self_alone_is_accepted(monkeypatch):
 
     monkeypatch.setattr(taskService, "list_tasks", _fake)
     ctx = ToolCallContext(agent_id=8, team_id=1, tool_name="list_tasks")
-    res = await tools.list_tasks(scope="self", _context=ctx)
+    res = await tools.list_tasks(view="holding", _context=ctx)
 
     assert res["success"] is True
-    assert captured["scope"] == "self"
+    assert captured["view"] == "holding"
     assert captured["caller_id"] == 8
-    assert captured["assignee_id"] is None and captured["reviewer_id"] is None
+    assert captured["owner_id"] is None
 
 
 async def _call_tool_list_tasks(monkeypatch, **kwargs) -> dict:
@@ -255,7 +246,7 @@ async def _call_tool_list_tasks(monkeypatch, **kwargs) -> dict:
 
     monkeypatch.setattr(taskService, "list_tasks", _fake)
     ctx = ToolCallContext(agent_id=8, team_id=1, tool_name="list_tasks")
-    kwargs.setdefault("assignee", 8)
+    kwargs.setdefault("owner_id", 8)
     res = await tools.list_tasks(_context=ctx, **kwargs)
     assert res["success"] is True
     return captured
@@ -266,7 +257,8 @@ async def test_list_tasks_forwards_internal_default_limit(monkeypatch):
     """不传 limit ⇒ 仍透传内部默认 20（#62 的兼容口径不变），open_only 默认 True。"""
     captured = await _call_tool_list_tasks(monkeypatch)
 
-    assert captured["assignee_id"] == 8
+    assert captured["owner_id"] == 8
+    assert captured["view"] == "holding"
     assert captured["open_only"] is True
     assert captured["limit"] == tools.LIST_TASKS_DEFAULT_LIMIT == 20
 
@@ -328,7 +320,7 @@ async def test_list_tasks_echoes_effective_limit_in_result(monkeypatch):
 
     monkeypatch.setattr(taskService, "list_tasks", _fake)
     ctx = ToolCallContext(agent_id=8, team_id=1, tool_name="list_tasks")
-    res = await tools.list_tasks(assignee=8, limit=10000, _context=ctx)
+    res = await tools.list_tasks(owner_id=8, limit=10000, _context=ctx)
 
     assert res["limit"] == 50
 
@@ -498,12 +490,17 @@ async def test_list_tasks_forwards_title_keyword(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_list_tasks_title_keyword_alone_is_a_valid_target(monkeypatch):
-    """只传 `title_keyword` 也应被接受（不再强制 assignee/reviewer/scope）。"""
-    captured = await _call_tool_list_tasks(monkeypatch, assignee=None, title_keyword="登录")
+async def test_list_tasks_title_keyword_alone_switches_view_to_team(monkeypatch):
+    """只给 `title_keyword` ⇒ 工具层切到 `view="team"`（按标题搜全团队）。
+
+    这是 #417 唯一一处「省略 view 时的例外」：关键字通常是想找「我记得标题里有个词」
+    的任务，限制在 holding 会几乎必然空手而归。
+    """
+    captured = await _call_tool_list_tasks(monkeypatch, owner_id=None, title_keyword="登录")
 
     assert captured["title_keyword"] == "登录"
-    assert captured["assignee_id"] is None
+    assert captured["view"] == "team"
+    assert captured["owner_id"] is None
 
 
 @pytest.mark.asyncio
@@ -511,8 +508,8 @@ async def test_list_tasks_blank_title_keyword_counts_as_absent(monkeypatch):
     """纯空白关键字不算过滤条件：strip 后按「没给」处理 —— `LIKE '%%'` 会匹配全部任务，
     把它当成过滤条件等于静默取消过滤（「看起来查到了结果」正是要避免的）。
 
-    #315 P0 起「没给」的后果是补 `scope="self"` 并显式告知（`auto_filled_filters`），
-    而不是旧的 `missing_target`；透传给服务层的 `title_keyword` 必须是 None。
+    透传给服务层的 `title_keyword` 必须是 None；此时 view 仍是默认的 `holding`
+    （不是 `team`：`team` 只在**真的**给了关键字时才是「按标题搜全团队」）。
     """
     from service.roomService.core import ToolCallContext
     import service.taskService as taskService
@@ -526,11 +523,10 @@ async def test_list_tasks_blank_title_keyword_counts_as_absent(monkeypatch):
     monkeypatch.setattr(taskService, "list_tasks", _fake)
     ctx = ToolCallContext(agent_id=8, team_id=1, tool_name="list_tasks")
 
-    res = await tools.list_tasks(assignee=None, scope=None, title_keyword="   ", _context=ctx)
+    await tools.list_tasks(title_keyword="   ", _context=ctx)
 
     assert captured["title_keyword"] is None, captured
-    assert captured["scope"] == "self", captured
-    assert res["auto_filled_filters"] == {"scope": "self"}, res
+    assert captured["view"] == "holding", captured
 
 
 @pytest.mark.asyncio
@@ -590,14 +586,14 @@ def test_list_task_events_signature():
     assert params == ["task_id", "limit", "before_id", "_context"]
 
 
-def test_tool_metadata_exposes_new_status_only():
-    """工具 schema：properties 含 new_status/note、不含 result/block_reason；required 仅 task_id。"""
+def test_tool_metadata_exposes_action_and_note_only():
+    """工具 schema：properties 含 action / note、不含 result / block_reason / new_status。"""
     meta = get_function_metadata("update_task", tools.update_task)
     props = meta["parameters"]["properties"]
-    assert "new_status" in props
+    assert "action" in props
     assert "note" in props
-    assert "result" not in props
-    assert "block_reason" not in props
+    for gone in ("result", "block_reason", "new_status", "reviewer_id", "clear_fields", "workflow_action"):
+        assert gone not in props, gone
     assert meta["parameters"]["required"] == ["task_id"]
 
 

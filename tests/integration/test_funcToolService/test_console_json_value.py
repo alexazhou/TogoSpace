@@ -117,6 +117,8 @@ class TestConsoleJsonValueEntry(ServiceTestCase):
             assignee_id=self.ids[assignee],
             creator_id=self.ids["owner"],
             status=status,
+            current_stage=0,
+            current_owner_id=self.ids[assignee],
         )
         return await create_task_with_event(task)
 
@@ -175,9 +177,9 @@ class TestConsoleJsonValueEntry(ServiceTestCase):
         done = await self._make_task(status=TaskStatus.DONE, title="jv-布尔三向-done")
         todo = await self._make_task(status=TaskStatus.TODO, title="jv-布尔三向-todo")
 
-        a = await self._call(f"task ls --assignee {self.ids['bob']} --open_only=false")
-        b = await self._call(f"task ls --assignee {self.ids['bob']} --open_only --open_only=false")
-        c = await self._call(f"task ls --assignee {self.ids['bob']} --open_only")
+        a = await self._call(f"task ls --owner-id {self.ids['bob']} --open_only=false")
+        b = await self._call(f"task ls --owner-id {self.ids['bob']} --open_only --open_only=false")
+        c = await self._call(f"task ls --owner-id {self.ids['bob']} --open_only")
 
         assert a["success"] is True and b["success"] is True and c["success"] is True, (
             f"三向调用有失败：A={a} B={b} C={c}"

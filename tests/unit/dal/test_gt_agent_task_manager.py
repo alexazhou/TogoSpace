@@ -1,7 +1,8 @@
 """任务 DAL 回归测试。
 
 - #67：`priority` 权重表回归检查（显式映射 + 枚举全覆盖）。
-- #76：`agent_ids` 过滤（`assignee ∈ 集合` **OR** `reviewer ∈ 集合`）的真实 SQL 语义。
+- #76→#417：`participated_ids` 过滤（`creator ∈ 集合` OR `current_owner ∈ 集合`
+  OR `id ∈ stage_task_ids`）的真实 SQL 语义。
 - #81：`status` 单值（`==`）/ 列表（`IN`）两种过滤的真实 SQL 语义。
 """
 
@@ -49,7 +50,7 @@ def test_priority_weight_case_is_built_from_the_map():
 
 
 # ---------------------------------------------------------------------------
-# #76：`agent_ids` 过滤 —— 用真实 SQLite 内存库验 OR 语义（不是表达式文本断言）
+# #76→#417：`participated_ids` 过滤 —— 用真实 SQLite 内存库验 OR 语义（不是表达式文本断言）
 # ---------------------------------------------------------------------------
 
 
@@ -72,16 +73,21 @@ def task_db():
             db.close()
 
 
-def _seed_tasks(rows: list[tuple[int, int | None]]) -> None:
-    """按 (assignee_id, reviewer_id) 造任务；id 从 1 递增，team_id 固定 1。"""
-    for index, (assignee_id, reviewer_id) in enumerate(rows, start=1):
+def _seed_tasks(rows: list[tuple[int, int]]) -> None:
+    """按 (creator_id, current_owner_id) 造任务；id 从 1 递增，team_id 固定 1。
+
+    #417 的「参与过」口径只看 `creator_id` / `current_owner_id` / 节点表
+    （`assignee_id` / `reviewer_id` 已降为只读派生快照，不再参与过滤）。
+    """
+    for index, (creator_id, current_owner_id) in enumerate(rows, start=1):
         GtAgentTask.create(
             id=index,
             team_id=1,
             title=f"t{index}",
-            assignee_id=assignee_id,
-            creator_id=assignee_id,
-            reviewer_id=reviewer_id,
+            assignee_id=current_owner_id,
+            creator_id=creator_id,
+            reviewer_id=None,
+            current_owner_id=current_owner_id,
             status=TaskStatus.TODO,
         )
 
@@ -90,39 +96,74 @@ def _ids(query) -> list[int]:
     return sorted(task.id for task in query.execute())
 
 
-def test_agent_ids_includes_tasks_where_caller_is_reviewer(task_db):
-    """**OR 语义**：`agent_id=1` 作为验收人的任务必须出现（只过滤 assignee 会漏）。"""
-    _seed_tasks([(1, None), (2, 1), (3, 3)])
+def test_participated_ids_includes_tasks_where_caller_is_creator_or_holder(task_db):
+    """**OR 语义**：`creator ∈ ids` **OR** `current_owner ∈ ids` 都要命中。
 
-    assert _ids(gtAgentTaskManager._filtered_task_query(1, agent_ids=[1])) == [1, 2]
+    只过滤 `current_owner_id` 会漏掉「我建的单已经交出去了」，只过滤 `creator_id`
+    会漏掉「别人建给我干的活」。
+    """
+    _seed_tasks([(1, 1), (2, 1), (3, 3)])  # t1 我建我干 / t2 他建我干 / t3 与我无关
+
+    assert _ids(gtAgentTaskManager._filtered_task_query(1, participated_ids=[1])) == [1, 2]
 
 
-def test_agent_ids_does_not_leak_tasks_outside_the_set(task_db):
+def test_participated_ids_does_not_leak_tasks_outside_the_set(task_db):
     """集合外的任务不许出现（防「宁多勿少」式放宽）。"""
-    _seed_tasks([(1, None), (2, 1), (3, 3)])
+    _seed_tasks([(1, 1), (2, 1), (3, 3)])
 
-    assert _ids(gtAgentTaskManager._filtered_task_query(1, agent_ids=[2])) == [2]
-    assert _ids(gtAgentTaskManager._filtered_task_query(1, agent_ids=[1, 2])) == [1, 2]
+    assert _ids(gtAgentTaskManager._filtered_task_query(1, participated_ids=[2])) == [2]
+    assert _ids(gtAgentTaskManager._filtered_task_query(1, participated_ids=[1, 2])) == [1, 2]
 
 
-def test_agent_ids_none_keeps_unfiltered_behavior(task_db):
-    """`agent_ids=None` 时行为与新增参数前完全一致：只有 team_id 过滤。"""
-    _seed_tasks([(1, None), (2, 1), (3, 3)])
+def test_participated_ids_empty_matches_nothing(task_db):
+    """空集合 = 什么都没参与 ⇒ **恒假**（`view="team"` 在无可见范围时不能退化成全量）。"""
+    _seed_tasks([(1, 1), (2, 1), (3, 3)])
+
+    assert _ids(gtAgentTaskManager._filtered_task_query(1, participated_ids=[])) == []
+
+
+def test_participated_ids_unions_stage_task_ids(task_db):
+    """`stage_task_ids` 补上「我是中间/后续节点负责人」的任务（旧口径的硬伤）。
+
+    t2 的交棒对象是 agent 9：他既不是 `creator_id` 也不是 `current_owner_id`，
+    只有查节点表（`get_task_ids_by_stage_owner`）才认得出来。
+    """
+    _seed_tasks([(1, 1), (2, 1), (3, 3)])
+
+    # 不带 stage_task_ids：t3 没我的份
+    assert _ids(gtAgentTaskManager._filtered_task_query(1, participated_ids=[1])) == [1, 2]
+    # 带上（模拟「我是 t3 的中间节点负责人」）：t3 必须出现
+    assert _ids(
+        gtAgentTaskManager._filtered_task_query(1, participated_ids=[1], stage_task_ids=[3])
+    ) == [1, 2, 3]
+
+
+def test_participated_ids_none_keeps_unfiltered_behavior(task_db):
+    """`participated_ids=None` 时只有 team_id 过滤（Web 团队页 `view=None` 依赖这条）。"""
+    _seed_tasks([(1, 1), (2, 1), (3, 3)])
 
     assert _ids(gtAgentTaskManager._filtered_task_query(1)) == [1, 2, 3]
 
 
-def test_agent_ids_combines_with_explicit_assignee_as_and(task_db):
-    """精确过滤与 `agent_ids` 是 **AND**：(assignee=2) AND (assignee/reviewer ∈ {1,2}) ⇒ 只剩 t2。"""
-    _seed_tasks([(1, None), (2, 1), (3, 3)])
+def test_participated_ids_combines_with_current_owner_as_and(task_db):
+    """精确过滤与 `participated_ids` 是 **AND**。
 
-    assert _ids(gtAgentTaskManager._filtered_task_query(1, assignee_id=2, agent_ids=[1, 2])) == [2]
-    assert _ids(gtAgentTaskManager._filtered_task_query(1, assignee_id=3, agent_ids=[1, 2])) == []
+    t2 =（creator 2, current_owner 1）：`current_owner_id=1` 能命中它，但只有
+    `participated_ids=[2]`（我建的）也命中它 ⇒ 两者同给时交集只剩 t2。
+    """
+    _seed_tasks([(1, 1), (2, 1), (3, 3)])
+
+    assert _ids(
+        gtAgentTaskManager._filtered_task_query(1, current_owner_id=1, participated_ids=[2])
+    ) == [2]
+    assert _ids(
+        gtAgentTaskManager._filtered_task_query(1, current_owner_id=3, participated_ids=[1, 2])
+    ) == []
 
 
-def test_agent_ids_scopes_by_team(task_db):
-    """跨团队不串数据：agent_ids 只在 team 内生效。"""
-    _seed_tasks([(1, None)])
+def test_participated_ids_scopes_by_team(task_db):
+    """跨团队不串数据：participated_ids 只在 team 内生效。"""
+    _seed_tasks([(1, 1)])
     GtAgentTask.create(
         id=99,
         team_id=2,
@@ -130,27 +171,28 @@ def test_agent_ids_scopes_by_team(task_db):
         assignee_id=1,
         creator_id=1,
         reviewer_id=None,
+        current_owner_id=1,
         status=TaskStatus.TODO,
     )
 
-    assert _ids(gtAgentTaskManager._filtered_task_query(1, agent_ids=[1])) == [1]
+    assert _ids(gtAgentTaskManager._filtered_task_query(1, participated_ids=[1])) == [1]
 
 
-def test_self_scope_equals_assignee_or_reviewer_union(task_db):
-    """`scope="self"`（`agent_ids=[caller]`）必须等于「我执行 ∪ 我验收」，防两种查法口径分叉。
+def test_participated_scope_equals_creator_or_holder_union(task_db):
+    """`view="participated"`（`participated_ids=[caller]`）= 「我建 ∪ 我当前持棒 ∪ 我任一节点」。
 
-    注意：它**不等于** `assignee_id=caller` —— 我只当验收人的任务也要算进来，
-    这正是不能只按 assignee 过滤的原因。
+    与 v2 的 `assignee OR reviewer` 的关键差别：交棒后仍按**当前**持棒人命中，
+    中间节点负责人也不会被漏掉（那是 `stage_task_ids` 的职责）。
     """
-    _seed_tasks([(1, None), (2, 1), (3, 3)])  # t1 我执行 / t2 我验收 / t3 与我无关
+    _seed_tasks([(1, 1), (2, 1), (3, 3)])  # t1 我建我干 / t2 他建我干 / t3 与我无关
 
-    self_scope = set(_ids(gtAgentTaskManager._filtered_task_query(1, agent_ids=[1])))
-    assignee_side = set(_ids(gtAgentTaskManager._filtered_task_query(1, assignee_id=1)))
-    reviewer_side = set(_ids(gtAgentTaskManager._filtered_task_query(1, reviewer_id=1)))
+    participated = set(_ids(gtAgentTaskManager._filtered_task_query(1, participated_ids=[1])))
+    creator_side = {task.id for task in gtAgentTaskManager._filtered_task_query(
+        1, participated_ids=[1]
+    ).execute() if task.creator_id == 1}
 
-    assert self_scope == assignee_side | reviewer_side == {1, 2}
-    # 明确记录「超集」关系：只按 assignee 查会漏掉 t2
-    assert assignee_side == {1}
+    assert participated == {1, 2}
+    assert creator_side == {1}
 
 
 # ---------------------------------------------------------------------------
@@ -209,16 +251,16 @@ def test_status_empty_list_matches_nothing(task_db):
     assert _ids(gtAgentTaskManager._filtered_task_query(1, status=[])) == [1, 2]
 
 
-def test_status_list_combines_with_agent_ids_as_and(task_db):
-    """`status` 列表与 `agent_ids` 是 AND：可见范围收窄后仍只返回命中状态的任务。"""
+def test_status_list_combines_with_participated_ids_as_and(task_db):
+    """`status` 列表与 `participated_ids` 是 AND：范围收窄后仍只返回命中状态的任务。"""
     _seed_tasks_with_statuses([TaskStatus.TODO, TaskStatus.DONE])
     GtAgentTask.create(
         id=9, team_id=1, title="t9", assignee_id=2, creator_id=2, reviewer_id=None,
-        status=TaskStatus.DONE,
+        current_owner_id=2, status=TaskStatus.DONE,
     )
 
     query = gtAgentTaskManager._filtered_task_query(
-        1, status=[TaskStatus.DONE], agent_ids=[1]
+        1, status=[TaskStatus.DONE], participated_ids=[1]
     )
     assert _ids(query) == [2]
 
@@ -372,9 +414,9 @@ def test_unknown_order_raises_instead_of_silently_succeeding():
         gtAgentTaskManager._task_ordering("random")
 
 
-def test_count_and_list_share_agent_ids_scope(task_db):
+def test_count_and_list_share_participated_scope(task_db):
     """`count_tasks` 与 `list_tasks` 必须同口径（否则 `total` 与列表对不上）。"""
-    _seed_tasks([(1, None), (2, 1), (3, 3)])
+    _seed_tasks([(1, 1), (2, 1), (3, 3)])
 
-    query = gtAgentTaskManager._filtered_task_query(1, agent_ids=[1])
+    query = gtAgentTaskManager._filtered_task_query(1, participated_ids=[1])
     assert query.count() == len(_ids(query)) == 2

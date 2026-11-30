@@ -155,9 +155,10 @@ class TestHelpShapeAnnotation:
     def test_scalar_and_boolean_lines_are_untouched(self) -> None:
         """string / boolean 参数行**不加**形态注（加了是噪音，M3 的反向护栏）。"""
         lines = cs.describe_tool_params("list_tasks")
-        assignee_lines = [line for line in lines if line.startswith("--assignee")]
-        assert assignee_lines and "JSON" not in assignee_lines[0], (
-            f"标量参数行不该带形态标注：{assignee_lines[0]!r}"
+        # #417：`--assignee` 随 v2 兼容层删除；`--owner-id` 是同一位置的 integer 标量
+        owner_lines = [line for line in lines if line.startswith("--owner-id")]
+        assert owner_lines and "JSON" not in owner_lines[0], (
+            f"标量参数行不该带形态标注：{owner_lines[0]!r}"
         )
 
     def test_help_detail_derives_the_annotation(self) -> None:
@@ -207,12 +208,13 @@ class TestScalarDuplicateNoSuggestion:
     def test_scalar_duplicate_message_says_scalar_once(self) -> None:
         """integer 同样走「只能给一次」的提示，而不是任何逗号建议。"""
         spec = consoleRegistry.get_table().by_path["task ls"]
+        # #417：`--assignee` 已删除；`--owner-id` 是同一张表里的 integer 标量
         with pytest.raises(cp.ConsoleError) as caught:
-            cp._parse_options(spec, ["--assignee", "a", "--assignee", "b"])
+            cp._parse_options(spec, ["--owner-id", "1", "--owner-id", "2"])
         exc = caught.value
         assert exc.code == "duplicate_option"
         assert "只能给一次" in exc.message, f"没说清标量只能给一次：{exc.message!r}"
-        assert "--assignee a,b" not in exc.message
+        assert "--owner-id 1,2" not in exc.message
 
 
 # --------------------------------------------------------------------------- #
@@ -229,7 +231,7 @@ class TestBooleanLastExplicitValue:
         """
         spec = consoleRegistry.get_table().by_path["task ls"]
         _pos, opts, _src = cp._parse_options(
-            spec, ["--assignee", "X", "--open_only", "--open_only=false"]
+            spec, ["--owner-id", "1", "--open_only", "--open_only=false"]
         )
         assert opts["open_only"] is False, (
             f"布尔重复应把末次显式值落下（解析层即转布尔），实际 {opts['open_only']!r}"
@@ -238,7 +240,7 @@ class TestBooleanLastExplicitValue:
     def test_bare_flag_is_true_and_single_false_is_false(self) -> None:
         """单向：裸开关 ⇒ True；单次显式 false ⇒ False（同集没分开时的常红/恒绿防护）。"""
         spec = consoleRegistry.get_table().by_path["task ls"]
-        _pos, opts, _src = cp._parse_options(spec, ["--assignee", "X", "--open_only"])
+        _pos, opts, _src = cp._parse_options(spec, ["--owner-id", "1", "--open_only"])
         assert opts["open_only"] is True
-        _pos, opts, _src = cp._parse_options(spec, ["--assignee", "X", "--open_only=false"])
+        _pos, opts, _src = cp._parse_options(spec, ["--owner-id", "1", "--open_only=false"])
         assert opts["open_only"] is False

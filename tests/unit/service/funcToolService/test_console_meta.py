@@ -263,5 +263,7 @@ def test_help_detail_no_longer_says_only_the_last_wins() -> None:
 
     detail = ct._help_text(["help", "task", "update"])["text"]
     assert "只有最后一个生效" not in detail, f"#187-④ 的旧语义仍留在 help 里：{detail}"
-    assert "数组型选项可重复出现" in detail, f"新语义没写进 task update 的 help：{detail}"
+    # #417：数组型参数现在是 append-stages / depends-on，help 改成逐选项标注
+    # 「形态：CSV / JSON 数组 / 重复出现」，比一句笼统的「可重复出现」更可执行。
+    assert "或重复出现" in detail, f"数组型选项的形态提示没写进 help：{detail}"
     assert "duplicate_option" in detail, f"help 没给出标量重复的错误码：{detail}"
