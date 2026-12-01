@@ -1,0 +1,164 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { flushPromises, mount } from '@vue/test-utils';
+import i18n from '../../../i18n';
+import ResourcePreviewModal from '../ResourcePreviewModal.vue';
+import type { ResourceItem } from '../../../api/resources';
+import { fetchResourceContent } from '../../../api/resources';
+
+vi.mock('../../../api/resources', () => ({
+  fetchResourceContent: vi.fn(),
+}));
+
+const fetchContentMock = vi.mocked(fetchResourceContent);
+
+const createObjectURL = vi.fn(() => 'blob:mock-preview');
+const revokeObjectURL = vi.fn();
+
+function resource(overrides: Partial<ResourceItem> = {}): ResourceItem {
+  return {
+    id: 7,
+    team_id: 1,
+    creator_id: -1,
+    resource_path: '/reports/q4/sales.png',
+    mime_type: 'image/png',
+    size_bytes: 1234,
+    sha256: 'abc',
+    description: '',
+    created_at: '2026-12-02 02:00:00',
+    updated_at: '2026-12-02 02:00:00',
+    ...overrides,
+  };
+}
+
+function mountModal(props: Record<string, unknown> = {}) {
+  return mount(ResourcePreviewModal, {
+    props: { open: true, teamId: 1, resource: resource(), ...props },
+    global: { plugins: [i18n] },
+  });
+}
+
+function bodyQuery<T extends Element = HTMLElement>(selector: string): T | null {
+  return document.body.querySelector<T>(selector);
+}
+
+describe('ResourcePreviewModal', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    URL.createObjectURL = createObjectURL as unknown as typeof URL.createObjectURL;
+    URL.revokeObjectURL = revokeObjectURL as unknown as typeof URL.revokeObjectURL;
+  });
+
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  it('image: renders via ObjectURL from the authenticated blob (no raw backend URL)', async () => {
+    fetchContentMock.mockResolvedValue({
+      blob: new Blob(['png-bytes'], { type: 'image/png' }),
+      contentType: 'image/png',
+      fileName: 'sales.png',
+    });
+
+    mountModal();
+    await flushPromises();
+
+    const img = bodyQuery<HTMLImageElement>('.resource-preview__image');
+    expect(img).not.toBeNull();
+    expect(img?.getAttribute('src')).toBe('blob:mock-preview');
+    expect(fetchContentMock).toHaveBeenCalledWith(1, 7);
+    // 预览只从 Blob 造 URL，不存在指向 /content 的 <img src>
+    expect(document.body.innerHTML).not.toContain('/resources/7/content');
+  });
+
+  it('image: revokes the ObjectURL when the modal closes', async () => {
+    fetchContentMock.mockResolvedValue({
+      blob: new Blob(['png-bytes'], { type: 'image/png' }),
+      contentType: 'image/png',
+      fileName: 'sales.png',
+    });
+
+    const wrapper = mountModal();
+    await flushPromises();
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+
+    // footer 里的「关闭」按钮
+    const closeButton = Array.from(document.body.querySelectorAll('button'))
+      .find((button) => button.textContent?.trim() === i18n.global.t('common.close'));
+    expect(closeButton).toBeDefined();
+    closeButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await flushPromises();
+
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-preview');
+    expect(wrapper.emitted('close')).toHaveLength(1);
+  });
+
+  it('svg with <script>: shows source text and never creates an element that could execute', async () => {
+    const svgSource = '<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>';
+    fetchContentMock.mockResolvedValue({
+      blob: new Blob([svgSource], { type: 'text/plain' }),
+      // 后端把 SVG 降级成 text/plain；前端也必须按源码展示
+      contentType: 'text/plain',
+      fileName: 'evil.svg',
+    });
+
+    mountModal({ resource: resource({ resource_path: '/icons/evil.svg', mime_type: 'image/svg+xml' }) });
+    await flushPromises();
+
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(bodyQuery('.resource-preview__image')).toBeNull();
+    expect(bodyQuery('.resource-preview__text')?.textContent).toContain('<script>alert(1)</script>');
+    // 关键判据：源码里那段 <script> 没有被解析成 DOM 节点
+    expect(document.body.querySelector('script')).toBeNull();
+    expect(bodyQuery('.resource-chip--warn')).not.toBeNull();
+  });
+
+  it('download-only type does not fetch content until the user asks', async () => {
+    mountModal({ resource: resource({ resource_path: '/a/bundle.zip', mime_type: 'application/zip' }) });
+    await flushPromises();
+
+    expect(fetchContentMock).not.toHaveBeenCalled();
+    expect(bodyQuery('.resource-preview__state')?.textContent).toContain(
+      i18n.global.t('settings.resources.noPreview'),
+    );
+  });
+
+  it('surfaces a readable error when the content request fails', async () => {
+    fetchContentMock.mockRejectedValue(new Error('Request failed: 404 resource_not_found'));
+
+    mountModal();
+    await flushPromises();
+
+    expect(bodyQuery('.resource-preview__state--error')?.textContent).toContain('resource_not_found');
+  });
+
+  it('closes on Escape', async () => {
+    fetchContentMock.mockResolvedValue({
+      blob: new Blob(['x'], { type: 'image/png' }),
+      contentType: 'image/png',
+      fileName: 'sales.png',
+    });
+
+    const wrapper = mountModal();
+    await flushPromises();
+
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    await flushPromises();
+
+    expect(wrapper.emitted('close')).toHaveLength(1);
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-preview');
+  });
+
+  it('releases the ObjectURL on unmount as a backstop', async () => {
+    fetchContentMock.mockResolvedValue({
+      blob: new Blob(['x'], { type: 'image/png' }),
+      contentType: 'image/png',
+      fileName: 'sales.png',
+    });
+
+    const wrapper = mountModal();
+    await flushPromises();
+    wrapper.unmount();
+
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:mock-preview');
+  });
+});

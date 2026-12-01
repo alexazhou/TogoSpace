@@ -134,3 +134,23 @@ export {
   type McpServerEntry,
   type McpServerSavePayload,
 } from './mcp';
+
+export {
+  listResources,
+  uploadResource,
+  getResource,
+  fetchResourceContent,
+  deleteResource,
+  parseResourceList,
+  type ResourceItem,
+  type ResourceListQuery,
+  type ResourceListResult,
+  type ResourceUploadPayload,
+} from './resources';
+
+export {
+  requestFormData,
+  requestBlob,
+  parseContentDispositionFileName,
+  type BinaryResponse,
+} from './client';

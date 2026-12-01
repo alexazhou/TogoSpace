@@ -9,6 +9,7 @@ import ModelsSettingsSection from '../components/settings/ModelsSettingsSection.
 import RolesSettingsSection from '../components/settings/RolesSettingsSection.vue';
 import SkillsSettingsSection from '../components/settings/SkillsSettingsSection.vue';
 import McpServersSection from '../components/settings/McpServersSection.vue';
+import ResourcesSettingsSection from '../components/settings/ResourcesSettingsSection.vue';
 import SettingsNavSidebar from '../components/settings/SettingsNavSidebar.vue';
 import SystemMaintenanceSection from '../components/settings/SystemMaintenanceSection.vue';
 import AppearanceSettingsSection from '../components/settings/AppearanceSettingsSection.vue';
@@ -179,6 +180,12 @@ onMounted(() => {
 
         <McpServersSection
           v-else-if="currentSectionId === 'mcpServers'"
+          :breadcrumb-items="breadcrumbItems"
+          @navigate-breadcrumb="handleBreadcrumbNavigate"
+        />
+
+        <ResourcesSettingsSection
+          v-else-if="currentSectionId === 'resources'"
           :breadcrumb-items="breadcrumbItems"
           @navigate-breadcrumb="handleBreadcrumbNavigate"
         />

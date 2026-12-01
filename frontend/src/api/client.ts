@@ -51,129 +51,153 @@ export function makeWsUrl(path: string): string {
   return `${protocol}//${window.location.host}${path}`;
 }
 
-export async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
-  const requestUrl = makeUrl(path);
-  const displayUrl = makeDisplayUrl(path);
-  const token = getToken();
+type HeaderInit = RequestInit['headers'];
 
-  // 构建请求头，自动携带 token（豁免路径除外）
-  const headers: HeadersInit = {
-    'Content-Type': 'application/json',
-  };
-  if (init?.headers) {
-    // 合并传入的 headers
-    const initHeaders = init.headers;
-    if (initHeaders instanceof Headers) {
-      initHeaders.forEach((value, key) => {
-        (headers as Record<string, string>)[key] = value;
-      });
-    } else if (Array.isArray(initHeaders)) {
-      for (const [key, value] of initHeaders) {
-        (headers as Record<string, string>)[key] = value;
+function mergeIntoLooseHeaders(target: Record<string, string>, extra: HeaderInit): void {
+  if (!extra) {
+    return;
+  }
+  if (extra instanceof Headers) {
+    extra.forEach((value, key) => {
+      target[key] = value;
+    });
+    return;
+  }
+  if (Array.isArray(extra)) {
+    for (const [key, value] of extra) {
+      target[key] = value;
+    }
+    return;
+  }
+  Object.assign(target, extra);
+}
+
+/**
+ * 统一构造请求头，自动携带 token（豁免路径除外）。
+ *
+ * `jsonContentType=false` 时**不写** Content-Type：`multipart/form-data` 的 boundary 必须由
+ * 浏览器自己生成（手写会导致后端解析失败），二进制下载也不需要。
+ */
+function buildHeaders(path: string, extra: HeaderInit, jsonContentType: boolean): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (jsonContentType) {
+    headers['Content-Type'] = 'application/json';
+  }
+  mergeIntoLooseHeaders(headers, extra);
+
+  const token = getToken();
+  if (token && !isAuthExemptPath(path)) {
+    headers['Authorization'] = `Bearer ${token}`;
+  }
+  return headers;
+}
+
+/** 非 2xx 统一处理：解析错误体 → 401 触发 token 弹窗 → 代理不可用 → 全局错误提示。 */
+async function raiseForResponse(response: Response, displayUrl: string): Promise<never> {
+  const responseContentType = response.headers.get('content-type') || '';
+  let errorDetail = '';
+  let errorCode = '';
+
+  try {
+    if (responseContentType.includes('application/json')) {
+      const errorBody = await response.json() as {
+        error_desc?: unknown;
+        error_code?: unknown;
+        message?: unknown;
+      };
+      if (typeof errorBody.error_desc === 'string' && errorBody.error_desc.trim()) {
+        errorDetail = errorBody.error_desc.trim();
+      } else if (typeof errorBody.message === 'string' && errorBody.message.trim()) {
+        errorDetail = errorBody.message.trim();
+      } else if (typeof errorBody.error_code === 'string' && errorBody.error_code.trim()) {
+        errorDetail = errorBody.error_code.trim();
+      }
+      if (typeof errorBody.error_code === 'string' && errorBody.error_code.trim()) {
+        errorCode = errorBody.error_code.trim();
       }
     } else {
-      Object.assign(headers, initHeaders);
+      const errorText = (await response.text()).trim();
+      if (errorText) {
+        errorDetail = errorText;
+      }
     }
+  } catch {
+    errorDetail = '';
   }
-  if (token && !isAuthExemptPath(path)) {
-    (headers as Record<string, string>)['Authorization'] = `Bearer ${token}`;
+
+  // 鉴权失败：触发 token 输入
+  if (response.status === 401 && (errorCode === 'auth_required' || errorCode === 'auth_invalid')) {
+    showTokenDialog.value = true;
+    throw new Error('Auth required');
   }
+
+  const isProxyConnectionFailure = errorCode === 'BACKEND_UNAVAILABLE'
+    || response.headers.get('x-proxy-error') === 'backend-unavailable';
+
+  if (isProxyConnectionFailure) {
+    showGlobalRequestError({
+      title: t('error.cannotConnectTitle'),
+      path: displayUrl,
+      statusCode: response.status,
+      detail: t('error.cannotConnectDetail'),
+    });
+    throw new Error('Backend unavailable');
+  }
+
+  showGlobalRequestError({
+    title: t('error.requestFailedTitle'),
+    path: displayUrl,
+    statusCode: response.status,
+    detail: errorDetail,
+  });
+  throw new Error(
+    errorDetail
+      ? `Request failed: ${response.status} ${errorDetail}`
+      : `Request failed: ${response.status}`,
+  );
+}
+
+const PASS_THROUGH_ERROR_PREFIXES = ['Request failed:', 'Invalid JSON response:'];
+const PASS_THROUGH_ERROR_MESSAGES = ['Auth required', 'Backend unavailable'];
+
+/** 已经弹过全局提示的业务错误，不再被 catch 分支二次误报成「连不上后端」。 */
+function isHandledError(error: unknown): boolean {
+  if (!(error instanceof Error)) {
+    return false;
+  }
+  if (PASS_THROUGH_ERROR_MESSAGES.includes(error.message)) {
+    return true;
+  }
+  return PASS_THROUGH_ERROR_PREFIXES.some((prefix) => error.message.startsWith(prefix));
+}
+
+/**
+ * 统一的 fetch 封装：只负责「发请求 + 非 2xx 报错 + 网络异常归因」，不解析成功响应体。
+ * `requestJson` / `requestFormData` / `requestBlob` 三者的差异只在响应体如何消费。
+ */
+async function performFetch(
+  path: string,
+  init: RequestInit,
+  jsonContentType: boolean,
+): Promise<{ response: Response; displayUrl: string }> {
+  const requestUrl = makeUrl(path);
+  const displayUrl = makeDisplayUrl(path);
 
   try {
     // headers 必须放在 ...init 之后：调用方传了 init.headers 时，若先放 headers
     // 会被整个覆盖，导致 Authorization 丢失（POST 携带 Content-Type 即触发 401）。
     const response = await fetch(requestUrl, {
       ...init,
-      headers,
+      headers: buildHeaders(path, init.headers, jsonContentType),
     });
-    const responseContentType = response.headers.get('content-type') || '';
 
     if (!response.ok) {
-      let errorDetail = '';
-      let errorCode = '';
-
-      try {
-        if (responseContentType.includes('application/json')) {
-          const errorBody = await response.json() as {
-            error_desc?: unknown;
-            error_code?: unknown;
-            message?: unknown;
-          };
-          if (typeof errorBody.error_desc === 'string' && errorBody.error_desc.trim()) {
-            errorDetail = errorBody.error_desc.trim();
-          } else if (typeof errorBody.message === 'string' && errorBody.message.trim()) {
-            errorDetail = errorBody.message.trim();
-          } else if (typeof errorBody.error_code === 'string' && errorBody.error_code.trim()) {
-            errorDetail = errorBody.error_code.trim();
-          }
-          if (typeof errorBody.error_code === 'string' && errorBody.error_code.trim()) {
-            errorCode = errorBody.error_code.trim();
-          }
-        } else {
-          const errorText = (await response.text()).trim();
-          if (errorText) {
-            errorDetail = errorText;
-          }
-        }
-      } catch {
-        errorDetail = '';
-      }
-
-      // 鉴权失败：触发 token 输入
-      if (response.status === 401 && (errorCode === 'auth_required' || errorCode === 'auth_invalid')) {
-        showTokenDialog.value = true;
-        throw new Error('Auth required');
-      }
-
-      const isProxyConnectionFailure = errorCode === 'BACKEND_UNAVAILABLE'
-        || response.headers.get('x-proxy-error') === 'backend-unavailable';
-
-      if (isProxyConnectionFailure) {
-        showGlobalRequestError({
-          title: t('error.cannotConnectTitle'),
-          path: displayUrl,
-          statusCode: response.status,
-          detail: t('error.cannotConnectDetail'),
-        });
-        throw new Error('Backend unavailable');
-      }
-
-      showGlobalRequestError({
-        title: t('error.requestFailedTitle'),
-        path: displayUrl,
-        statusCode: response.status,
-        detail: errorDetail,
-      });
-      throw new Error(
-        errorDetail
-          ? `Request failed: ${response.status} ${errorDetail}`
-          : `Request failed: ${response.status}`,
-      );
+      await raiseForResponse(response, displayUrl);
     }
 
-    if (!responseContentType.includes('application/json')) {
-      const errorDetail = t('error.invalidJsonDetail');
-      showGlobalRequestError({
-        title: t('error.requestFailedTitle'),
-        path: displayUrl,
-        statusCode: response.status,
-        detail: errorDetail,
-      });
-      throw new Error(`Invalid JSON response: ${response.status}`);
-    }
-
-    return response.json() as Promise<T>;
+    return { response, displayUrl };
   } catch (error) {
-    if (error instanceof Error && error.message.startsWith('Request failed:')) {
-      throw error;
-    }
-    if (error instanceof Error && error.message === 'Auth required') {
-      throw error;
-    }
-    if (error instanceof Error && error.message === 'Backend unavailable') {
-      throw error;
-    }
-    if (error instanceof Error && error.message.startsWith('Invalid JSON response:')) {
+    if (isHandledError(error)) {
       throw error;
     }
 
@@ -184,6 +208,94 @@ export async function requestJson<T>(path: string, init?: RequestInit): Promise<
     });
     throw error;
   }
+}
+
+async function readJsonResponse<T>(response: Response, displayUrl: string): Promise<T> {
+  const responseContentType = response.headers.get('content-type') || '';
+
+  if (!responseContentType.includes('application/json')) {
+    const errorDetail = t('error.invalidJsonDetail');
+    showGlobalRequestError({
+      title: t('error.requestFailedTitle'),
+      path: displayUrl,
+      statusCode: response.status,
+      detail: errorDetail,
+    });
+    throw new Error(`Invalid JSON response: ${response.status}`);
+  }
+
+  return response.json() as Promise<T>;
+}
+
+export async function requestJson<T>(path: string, init?: RequestInit): Promise<T> {
+  const { response, displayUrl } = await performFetch(path, init ?? {}, true);
+  return readJsonResponse<T>(response, displayUrl);
+}
+
+/**
+ * `multipart/form-data` 上传。Content-Type 交给浏览器（boundary 自动生成），只补 Authorization。
+ */
+export async function requestFormData<T>(path: string, form: FormData, init?: RequestInit): Promise<T> {
+  const { response, displayUrl } = await performFetch(
+    path,
+    { method: 'POST', ...init, body: form },
+    false,
+  );
+  return readJsonResponse<T>(response, displayUrl);
+}
+
+export interface BinaryResponse {
+  blob: Blob;
+  /** 已去掉 `; charset=...` 的裸 MIME。 */
+  contentType: string;
+  /** 来自 `Content-Disposition`，取不到时为空串。 */
+  fileName: string;
+}
+
+/**
+ * RFC 5987 / RFC 6266 的 `Content-Disposition` 文件名解析。
+ * 优先 `filename*=UTF-8''...`（后端对中文名走这条），退化为 `filename="..."`。
+ */
+export function parseContentDispositionFileName(header: string | null): string {
+  if (!header) {
+    return '';
+  }
+
+  const extended = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(header);
+  if (extended) {
+    const raw = extended[1].trim().replace(/^"|"$/g, '');
+    try {
+      return decodeURIComponent(raw);
+    } catch {
+      return raw;
+    }
+  }
+
+  const quoted = /filename\s*=\s*"([^"]*)"/i.exec(header);
+  if (quoted) {
+    return quoted[1].trim();
+  }
+
+  const plain = /filename\s*=\s*([^;]+)/i.exec(header);
+  return plain ? plain[1].trim() : '';
+}
+
+/**
+ * 带鉴权头的二进制拉取（资源预览 / 下载专用）。
+ *
+ * 桌面端页面源是 `tauri://localhost`，原生 `<img src>` / `<a href>` 打后端是跨源且不带
+ * Authorization（必然 401），所以内容流必须走这里拿 Blob，再 `ObjectURL` 消费。
+ */
+export async function requestBlob(path: string, init?: RequestInit): Promise<BinaryResponse> {
+  const { response } = await performFetch(path, { method: 'GET', ...init }, false);
+  const blob = await response.blob();
+  const rawContentType = response.headers.get('content-type') || blob.type || 'application/octet-stream';
+
+  return {
+    blob,
+    contentType: rawContentType.split(';')[0].trim(),
+    fileName: parseContentDispositionFileName(response.headers.get('content-disposition')),
+  };
 }
 
 function isAuthExemptPath(path: string): boolean {
