@@ -516,10 +516,11 @@ class TestTaskDependsOnUpdate(ServiceTestCase):
     async def test_event_failure_publishes_nothing(self):
         """#423：事务内异常 ⇒ 回滚，且**一条推送都不许发**（推送必须在 `atomic()` 块外）。
 
-        回滚本身已有用例覆盖；缺的是「回滚 ⇒ 不推送」这半句 —— 推送若被挪进事务块，
-        前端会先收到 `TASK_EVENT_APPENDED`、随后库里却没有这条事件（推了但没落库）。
-        判据咬合力：把 `_publish_event_appended(...)` 移进 `atomic()` 块内即转红（下面
-        `assert published == []` 会看到 1 次调用）。
+        回滚本身已有用例覆盖；缺的是「回滚 ⇒ 不推送」这半句 —— 推送若先于落库发出，
+        前端会先收到事件、随后库里却没有它（推了但没落库）。
+        判据的**确切敏感度**（实测过）：在 `atomic()` 块内、`append_event` **之前**插入一次
+        推送 ⇒ 本用例转红。把块尾的 `_publish_event_appended` 挪到块内 `append_event`
+        之后则**观测不到**（`append_event` 先抛，推送不执行），那种挪法本用例拦不住。
         """
         dep = await self._make_task(status=TaskStatus.PENDING, title="前置")
         task = await self._make_task(status=TaskStatus.PENDING)

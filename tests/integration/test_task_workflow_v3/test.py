@@ -1551,8 +1551,10 @@ class TestReviewFix253(_WorkflowCase):
         「已换人」重建列表、随后库里仍是旧负责人 —— 界面与库不一致，而且两边都报成功。
 
         上一条用例只断言「库回滚」，不断言推送；本用例补这一半。
-        判据咬合力：把 `_publish_task_changed(task, task.status.value)` 挪进 `atomic()` 块内
-        （即 `test_s3_reassign_stage_rolls_back_on_event_failure` 仍绿、本用例转红）。
+        判据的**确切敏感度**（实测过，别夸大）：在 `atomic()` 块内、**写库之前**插入一次
+        `_publish_task_changed` ⇒ 本用例转红、上一条仍绿。反之，「把块尾的
+        `_publish_task_changed` 挪到 `append_event` 之后（块内）」是**观测不到**的 ——
+        `append_event` 先抛，推送根本没执行；那种挪法本用例拦不住，也不该声称拦得住。
         """
         from unittest import mock
 
