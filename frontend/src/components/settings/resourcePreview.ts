@@ -95,7 +95,8 @@ export function resolveEffectiveKind(
 }
 
 /** 该资源是否必须按源码文本展示（用于给用户一句安全提示）。 */
-export function isSourceOnlyKind(mimeType: string, resourcePath: string): boolean {  const mime = normalizedMime(mimeType);
+export function isSourceOnlyKind(mimeType: string, resourcePath: string): boolean {
+  const mime = normalizedMime(mimeType);
   const extension = resourceExtension(resourcePath);
   return extension === 'svg'
     || extension === 'html'
