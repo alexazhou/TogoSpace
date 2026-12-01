@@ -19,6 +19,7 @@ from constants import (
     EVENT_CONTENT_MAX_CHARS,
     EVENT_TRUNCATED_SUFFIX,
     SpecialAgent,
+    StageNodeType,
     TaskPriority,
     TaskStatus,
 )
@@ -26,6 +27,7 @@ from dal.db import (
     gtAgentManager,
     gtAgentTaskEventManager,
     gtAgentTaskManager,
+    gtAgentTaskStageManager,
     gtDeptManager,
     gtRoleTemplateManager,
     gtTeamManager,
@@ -867,3 +869,157 @@ class TestListTasksTitleKeywordRealDb(ServiceTestCase):
         assert res["limit"] == 1
 
 
+
+class TestListTasksParticipatedViewRealDb(ServiceTestCase):
+    """`view="participated"` 的**真实库**链路：不得塌陷成 `holding`（架构组复核缺陷）。
+
+    为什么单列真库类：单元用例用 `AsyncMock` 截获 DAL kwargs，只能证明「参数透传对了」；
+    #417 的缺陷恰恰是**参数传错了**——`participated` 多传了 `current_owner_id`，而 DAL 里
+    `current_owner_id` 与 `participated_ids` 是两个独立 `where()`（AND，见
+    `test_participated_ids_combines_with_current_owner_as_and`），于是 `participated ≡ holding`，
+    「我建已交棒」「我是中间节点负责人」两类单被 AND 掉；旧单测还把错口径断言成了规范。
+    真库上跑，任何一层再退化都会变红。
+    """
+
+    TEAM = "participated_view_real_team"
+
+    @classmethod
+    async def async_setup_class(cls):
+        db_path = cls._get_test_db_path()
+        await ormService.startup(db_path)
+
+        team = await gtTeamManager.save_team(GtTeam(name=cls.TEAM))
+        cls.team_id = team.id
+        template = await gtRoleTemplateManager.save_role_template(
+            GtRoleTemplate(name="participated_view_role", soul="soul")
+        )
+        await gtAgentManager.batch_save_agents(
+            team.id,
+            [
+                GtAgent(team_id=team.id, name="pv_me", role_template_id=template.id),
+                GtAgent(team_id=team.id, name="pv_other", role_template_id=template.id),
+                GtAgent(team_id=team.id, name="pv_third", role_template_id=template.id),
+            ],
+        )
+        agents = {a.name: a.id for a in await gtAgentManager.get_team_all_agents(team.id)}
+        me, other, third = agents["pv_me"], agents["pv_other"], agents["pv_third"]
+        cls.me, cls.other, cls.third = me, other, third
+
+        # t1 我建我干：creator=me 且棒在我手上 ⇒ holding 唯一应命中的一条
+        cls.t_holding = await cls._make_task(
+            "participated-holding",
+            creator=me,
+            current_owner=me,
+            current_stage=0,
+            stages=[
+                {"owner_id": me, "node_type": StageNodeType.EXECUTION},
+                {"owner_id": third, "node_type": StageNodeType.REVIEW},
+            ],
+        )
+        # t2 我建已交棒：creator=me，棒已交到 third
+        cls.t_handed = await cls._make_task(
+            "participated-handed",
+            creator=me,
+            current_owner=third,
+            current_stage=1,
+            stages=[
+                {"owner_id": me, "node_type": StageNodeType.EXECUTION},
+                {"owner_id": third, "node_type": StageNodeType.REVIEW},
+            ],
+        )
+        # t3 我是中间节点负责人：creator=other、棒在 other，我是节点 1 的负责人
+        cls.t_middle = await cls._make_task(
+            "participated-middle",
+            creator=other,
+            current_owner=other,
+            current_stage=0,
+            stages=[
+                {"owner_id": other, "node_type": StageNodeType.EXECUTION},
+                {"owner_id": me, "node_type": StageNodeType.EXECUTION},
+            ],
+        )
+        # t4 完全无关：creator / 持棒 / 全部节点都不含 me ⇒ 任何视角都不得命中
+        cls.t_unrelated = await cls._make_task(
+            "participated-unrelated",
+            creator=other,
+            current_owner=other,
+            current_stage=0,
+            stages=[
+                {"owner_id": other, "node_type": StageNodeType.EXECUTION},
+                {"owner_id": third, "node_type": StageNodeType.REVIEW},
+            ],
+        )
+
+    @classmethod
+    async def async_teardown_class(cls):
+        await ormService.shutdown()
+
+    @classmethod
+    async def _make_task(
+        cls, title: str, *, creator: int, current_owner: int, current_stage: int, stages: list
+    ) -> GtAgentTask:
+        task = GtAgentTask(
+            team_id=cls.team_id,
+            title=title,
+            assignee_id=stages[0]["owner_id"],
+            creator_id=creator,
+            status=TaskStatus.IN_PROGRESS,
+            current_stage=current_stage,
+            current_owner_id=current_owner,
+        )
+        task = await create_task_with_event(task)
+        await gtAgentTaskStageManager.create_stages(task.id, stages)
+        return task
+
+    async def _ids(self, **view_kwargs) -> set:
+        res = await taskService.list_tasks(
+            team_id=self.team_id,
+            owner_id=self.me,
+            caller_id=self.me,
+            open_only=False,
+            limit=50,
+            **view_kwargs,
+        )
+        assert res["success"] is True, res
+        return {t["id"] for t in res["tasks"]}
+
+    async def test_participated_hits_creator_handed_off_and_middle_stage_owner(self):
+        """`participated` 三类全中：我建我干 / 我建已交棒 / 我是中间节点负责人。"""
+        ids = await self._ids(view="participated")
+
+        assert ids == {self.t_holding.id, self.t_handed.id, self.t_middle.id}
+        assert self.t_unrelated.id not in ids, "完全无关的任务不得出现在参与面里"
+
+    async def test_holding_only_hits_task_currently_in_my_hand(self):
+        """**反向对照**：`holding` 只命中「此刻棒在我手上」的一条。
+
+        没有这条对照，「participated 塌陷成 holding」会以「两个视图都返回非空」的形式
+        静默通过。
+        """
+        ids = await self._ids(view="holding")
+
+        assert ids == {self.t_holding.id}
+        assert self.t_handed.id not in ids
+        assert self.t_middle.id not in ids
+
+    async def test_participated_is_strict_superset_of_holding_by_exactly_two(self):
+        """`participated ⊋ holding`，且差集**恰为**那两类单（指认差异，不只看非空）。"""
+        participated = await self._ids(view="participated")
+        holding = await self._ids(view="holding")
+
+        assert holding < participated, "participated 必须是 holding 的严格超集"
+        assert participated - holding == {self.t_handed.id, self.t_middle.id}
+
+    async def test_participated_total_matches_list(self):
+        """`total`（跨页总数）与列表同一口径：3 条。"""
+        res = await taskService.list_tasks(
+            team_id=self.team_id,
+            view="participated",
+            owner_id=self.me,
+            caller_id=self.me,
+            open_only=False,
+            limit=50,
+        )
+
+        assert res["count"] == 3
+        assert res["total"] == 3

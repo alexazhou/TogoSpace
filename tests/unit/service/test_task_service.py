@@ -1350,10 +1350,11 @@ async def test_list_tasks_view_participated_returns_self_related_only(
     result = await taskService.list_tasks(team_id=1, view="participated", caller_id=7)
 
     assert result["success"] is True
-    # `participated` 也带「此刻棒在我手上」这一条（current_owner_id=target）
-    expected = _expected_filters(
-        current_owner_id=7, participated_ids=[7], stage_task_ids=[3]
-    )
+    # `participated` **不带** `current_owner_id`：DAL 里它与 `participated_ids` 是两个
+    # 独立 `where()` ⇒ AND，带上就等于 holding，会把「我建已交棒」「我是中间节点负责人」
+    # 两类单过滤掉（架构组复核缺陷；反向对照见真库用例
+    # `TestListTasksParticipatedViewRealDb`）。
+    expected = _expected_filters(participated_ids=[7], stage_task_ids=[3])
     task_manager_mock.list_tasks.assert_awaited_once_with(
         1, limit=20, order=gtAgentTaskManager.ORDER_PRIORITY_FIRST, **expected
     )

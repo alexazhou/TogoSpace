@@ -2153,7 +2153,13 @@ async def list_tasks(
                 "message": f"view=\"{normalized_view}\" 需要 owner_id 或调用者身份（caller_id 不可得）",
                 "error_code": "missing_target",
             }
-        current_owner_filter = target_id
+        # `current_owner_id` **只给 holding / upcoming 两支**。DAL 里 `participated_ids`
+        # 与 `current_owner_id` 是两个独立 `where()`（AND，见
+        # `test_participated_ids_combines_with_current_owner_as_and`），若 participated
+        # 也传它，整体就退化成 `current_owner == target`——「我建已交棒」「我是中间
+        # 节点负责人」两类单会被 AND 掉，participated 塌陷成 holding（架构组复核缺陷）。
+        if normalized_view in ("holding", "upcoming"):
+            current_owner_filter = target_id
         if normalized_view == "upcoming":
             upcoming_task_ids = await gtAgentTaskStageManager.get_task_ids_by_upcoming_owner(target_id)
         elif normalized_view == "participated":
