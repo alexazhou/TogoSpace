@@ -90,6 +90,10 @@ def _filtered_task_query(
     仍按旧 assignee 命中。`stage_task_ids` 由调用方用
     `gtAgentTaskStageManager.get_task_ids_by_stage_owner` 算好传进来，DAL 不做跨表子查询。
 
+    `stage_task_ids` 与 `participated_ids` **正交**（两者都可独立生效）：`participated_ids`
+    给出时它并入上面的 OR 条件；`participated_ids is None` 时它单独作为 `id IN (...)` 过滤。
+    `None` 与空列表语义不同——`None` = 不按该维度过滤，空列表 = 该维度无命中（恒假）。
+
     `current_owner_id` 是「当前持棒人」精确过滤；`upcoming_task_ids` 是「后续节点
     WAITING 且负责人是我」的任务 id，二者同时给出时取 **OR**（`view="upcoming"`）。
 
@@ -117,6 +121,13 @@ def _filtered_task_query(
         if stage_task_ids:
             condition = condition | (GtAgentTask.id.in_(stage_task_ids))
         query = query.where(condition)
+    elif stage_task_ids is not None:
+        # `participated_ids` 未给 ⇒ 只按「节点负责人命中」过滤（两参数正交）。修复前本段嵌在
+        # 上面的 `if` 里，单独传 `stage_task_ids` 会被静默丢弃并返回全团队。空列表语义与空
+        # `participated_ids` 对齐：恒假（不能直接 `id.in_([])`，方言相关）。
+        query = query.where(
+            GtAgentTask.id.in_(stage_task_ids) if stage_task_ids else peewee.SQL("0 = 1")
+        )
 
     if current_owner_id is not None:
         if upcoming_task_ids:

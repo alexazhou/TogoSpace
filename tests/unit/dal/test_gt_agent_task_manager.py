@@ -4,6 +4,7 @@
 - #76→#417：`participated_ids` 过滤（`creator ∈ 集合` OR `current_owner ∈ 集合`
   OR `id ∈ stage_task_ids`）的真实 SQL 语义。
 - #81：`status` 单值（`==`）/ 列表（`IN`）两种过滤的真实 SQL 语义。
+- #423：`stage_task_ids` 与 `participated_ids` 正交（单独传也生效，不再被静默丢弃）。
 """
 
 from __future__ import annotations
@@ -143,6 +144,34 @@ def test_participated_ids_none_keeps_unfiltered_behavior(task_db):
     _seed_tasks([(1, 1), (2, 1), (3, 3)])
 
     assert _ids(gtAgentTaskManager._filtered_task_query(1)) == [1, 2, 3]
+
+
+def test_stage_task_ids_alone_filters_without_participated_ids(task_db):
+    """#423：`stage_task_ids` 与 `participated_ids` **正交** —— 单独给也必须生效。
+
+    修复前该参数被嵌在 `if participated_ids is not None:` 分支里，单独传会被**静默丢弃**
+    （直接返回全团队），而签名却把它暴露成独立可选参数 ⇒ 调用方按签名传参被无声忽略。
+    判据咬合力：删掉 `elif stage_task_ids is not None:` 整段即转红（返回 [1, 2, 3]）。
+    """
+    _seed_tasks([(1, 1), (2, 1), (3, 3)])
+
+    assert _ids(gtAgentTaskManager._filtered_task_query(1, stage_task_ids=[1, 3])) == [1, 3]
+    # `None`（不按该维度过滤）与空列表（该维度无命中 ⇒ 恒假）语义不同
+    assert _ids(gtAgentTaskManager._filtered_task_query(1)) == [1, 2, 3]
+    assert _ids(gtAgentTaskManager._filtered_task_query(1, stage_task_ids=[])) == []
+
+
+def test_stage_task_ids_with_empty_participated_ids_keeps_union_semantics(task_db):
+    """空集合 `participated_ids` + `stage_task_ids`：`0 = 1` **OR** `id IN (...)` ⇒ 仍返回 stage 任务。
+
+    锁住现状：改「正交」时若把这段误写成并列 `where()`（AND），空集合分支会从「返回
+    stage 任务」静默变成「返回空」——那是本单不该有的行为变化。
+    """
+    _seed_tasks([(1, 1), (2, 1), (3, 3)])
+
+    assert _ids(
+        gtAgentTaskManager._filtered_task_query(1, participated_ids=[], stage_task_ids=[2, 3])
+    ) == [2, 3]
 
 
 def test_participated_ids_combines_with_current_owner_as_and(task_db):
