@@ -1509,6 +1509,144 @@ class TestReviewFix253(_WorkflowCase):
             "事件写入失败后主表 reviewer_id 已被改（半状态）"
         )
 
+    async def test_s3_append_stages_rollback_publishes_no_task_changed(self):
+        """#424：`append_stages` 事务内抛异常 ⇒ 回滚，且**不得推送 `TASK_CHANGED`**。
+
+        上一条只断言「库回滚」，不断言推送。推送若落进 `atomic()` 块内且在写库之前，
+        前端会先按「节点已追加」刷新列表、随后库里没有这次追加 —— 界面与库不一致，
+        而且两边都报成功。
+
+        判据的**确切敏感度**（实测过，别按更宽的理解）：在 `atomic()` 块内、**写库之前**
+        插入一次 `_publish_task_changed` ⇒ 本用例转红。把块尾推送挪到块内
+        `append_event` **之后**则观测不到（它先抛，推送不执行），那种挪法本用例拦不住。
+        """
+        from unittest import mock
+
+        team_id, alice, bob = await self._agents()
+        created = await taskService.create_task(
+            team_id=team_id, creator_id=alice, title="S3-append回滚不推送", stages=[bob],
+        )
+        assert created["success"] is True, created
+        task_id = created["task_id"]
+        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, action="claim")
+        published: list = []
+
+        with mock.patch(
+            "service.messageBus.publish", lambda topic, **kw: published.append(topic.name)
+        ):
+            with mock.patch.object(
+                taskService.gtAgentTaskEventManager, "append_event",
+                side_effect=RuntimeError("injected-append-event-failure"),
+            ):
+                with pytest.raises(RuntimeError):
+                    await taskService.update_task(
+                        team_id=team_id, caller_id=bob, task_id=task_id,
+                        append_stages=[{"owner_id": alice, "node_type": "REVIEW", "name": "补审核"}],
+                    )
+
+        assert published == [], f"回滚后不应有任何推送，实际：{published}"
+        assert "TASK_CHANGED" not in published
+
+    async def test_s3_remove_stage_index_rollback_publishes_no_task_changed(self):
+        """#424：`remove_stage_index` 事务内抛异常 ⇒ 回滚，且**不得推送 `TASK_CHANGED`**。
+
+        「删节点」比「加节点」更危险：列表若被提前刷新成「节点已删」，而库里节点还在，
+        前端会按已删的链去渲染持棒人。敏感度同上一条（只挡「写库前先推送」）。
+        """
+        from unittest import mock
+
+        team_id, alice, bob = await self._agents()
+        created = await taskService.create_task(
+            team_id=team_id, creator_id=alice, title="S3-remove回滚不推送", stages=[bob, alice],
+        )
+        assert created["success"] is True, created
+        task_id = created["task_id"]
+        stages_before = await self._stages(task_id)
+        published: list = []
+
+        with mock.patch(
+            "service.messageBus.publish", lambda topic, **kw: published.append(topic.name)
+        ):
+            with mock.patch.object(
+                taskService.gtAgentTaskEventManager, "append_event",
+                side_effect=RuntimeError("injected-remove-event-failure"),
+            ):
+                with pytest.raises(RuntimeError):
+                    # 未认领时只有创建人可删节点（认领后限持棒人），此处用创建人
+                    await taskService.update_task(
+                        team_id=team_id, caller_id=alice, task_id=task_id, remove_stage_index=1,
+                    )
+
+        assert published == [], f"回滚后不应有任何推送，实际：{published}"
+        assert await self._stages(task_id) == stages_before, "回滚后节点链应一字未动"
+
+    async def test_s3_append_stages_publishes_task_changed_after_commit(self):
+        """#424：**正常路径**——追加成功必须推 `TASK_EVENT_APPENDED` + `TASK_CHANGED` 各一次。
+
+        为什么要单独断：``TASK_CHANGED` 是 Web 任务列表刷新的唯一凭据，少了它前端列表
+        会停在上一次状态（时间线因为有 `TASK_EVENT_APPENDED` 还在动，所以肉眼看起来
+        「只有列表不动」）。删掉这一行推送在 `#424` 之前**全量 3868 全绿**（无任何守护）。
+
+        判据咬合力：删掉 `append_stages` 分支的 `_publish_task_changed(...)` ⇒ 本用例转红。
+        """
+        from unittest import mock
+
+        team_id, alice, bob = await self._agents()
+        created = await taskService.create_task(
+            team_id=team_id, creator_id=alice, title="S3-append正常推送", stages=[bob],
+        )
+        task_id = created["task_id"]
+        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, action="claim")
+        calls: list = []
+
+        with mock.patch(
+            "service.messageBus.publish",
+            lambda topic, **kw: calls.append((topic.name, kw)),
+        ):
+            added = await taskService.update_task(
+                team_id=team_id, caller_id=bob, task_id=task_id,
+                append_stages=[{"owner_id": alice, "node_type": "REVIEW", "name": "补审核"}],
+            )
+
+        assert added["success"] is True, added
+        assert [name for name, _ in calls] == ["TASK_EVENT_APPENDED", "TASK_CHANGED"], (
+            f"追加节点应恰好推这两条（事件在前、列表刷新在后），实际 {[n for n, _ in calls]}"
+        )
+        changed = [kw for name, kw in calls if name == "TASK_CHANGED"][0]
+        assert changed["task"].id == task_id
+        # 节点数变了但状态没变：old_status 必须等于当前状态，前端才知道是「链变了」
+        assert changed["old_status"] == changed["task"].status.value
+
+    async def test_s3_remove_stage_index_publishes_task_changed_after_commit(self):
+        """#424：**正常路径**——删除节点成功同样必须推 `TASK_EVENT_APPENDED` + `TASK_CHANGED`。
+
+        与上一条同一处缺口（`#424` 之前删掉这行推送也是全量全绿）。
+        判据咬合力：删掉 `remove_stage_index` 分支的 `_publish_task_changed(...)` ⇒ 转红。
+        """
+        from unittest import mock
+
+        team_id, alice, bob = await self._agents()
+        created = await taskService.create_task(
+            team_id=team_id, creator_id=alice, title="S3-remove正常推送", stages=[bob, alice],
+        )
+        task_id = created["task_id"]
+        calls: list = []
+
+        with mock.patch(
+            "service.messageBus.publish",
+            lambda topic, **kw: calls.append((topic.name, kw)),
+        ):
+            removed = await taskService.update_task(
+                team_id=team_id, caller_id=alice, task_id=task_id, remove_stage_index=1,
+            )
+
+        assert removed["success"] is True, removed
+        assert [name for name, _ in calls] == ["TASK_EVENT_APPENDED", "TASK_CHANGED"], (
+            f"删除节点应恰好推这两条，实际 {[n for n, _ in calls]}"
+        )
+        changed = [kw for name, kw in calls if name == "TASK_CHANGED"][0]
+        assert changed["task"].id == task_id
+
     async def test_s3_reassign_stage_rolls_back_on_event_failure(self):
         """`reassign_stage` 写事件失败时，节点负责人与主表快照都要回滚。"""
         from unittest import mock
