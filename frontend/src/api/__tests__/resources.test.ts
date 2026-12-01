@@ -12,7 +12,7 @@ import {
   parseResourceList,
   uploadResource,
 } from '../resources';
-import { parseContentDispositionFileName } from '../client';
+import { parseContentDispositionFileName, requestFormData, requestJson } from '../client';
 
 function jsonResponse(payload: unknown, status = 200): Response {
   return new Response(JSON.stringify(payload), {
@@ -230,5 +230,97 @@ describe('parseContentDispositionFileName', () => {
   it('returns empty string when absent or unparsable', () => {
     expect(parseContentDispositionFileName(null)).toBe('');
     expect(parseContentDispositionFileName('attachment')).toBe('');
+  });
+});
+
+describe('buildHeaders（经公开 API 覆盖取头边界）', () => {
+  beforeEach(() => {
+    clearGlobalRequestError();
+    clearToken();
+    showTokenDialog.value = false;
+    vi.restoreAllMocks();
+  });
+
+  it('merges a Headers instance without losing Authorization', async () => {
+    setToken('tok');
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await requestJson('/teams/list.json', { headers: new Headers({ 'X-Trace': 'abc' }) });
+
+    const headers = (fetchMock.mock.calls[0] as [string, RequestInit])[1].headers as Record<string, string>;
+    expect(headers['X-Trace']).toBe('abc');
+    expect(headers.Authorization).toBe('Bearer tok');
+    expect(headers['Content-Type']).toBe('application/json');
+  });
+
+  it('merges array-of-pairs headers', async () => {
+    setToken('tok');
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await requestJson('/teams/list.json', { headers: [['X-A', '1'], ['X-B', '2']] });
+
+    const headers = (fetchMock.mock.calls[0] as [string, RequestInit])[1].headers as Record<string, string>;
+    expect(headers).toMatchObject({ 'X-A': '1', 'X-B': '2', Authorization: 'Bearer tok' });
+  });
+
+  it('skips Authorization for the auth-exempt path even when a token exists', async () => {
+    setToken('tok');
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await requestJson('/system/status.json');
+
+    const headers = (fetchMock.mock.calls[0] as [string, RequestInit])[1].headers as Record<string, string>;
+    expect(headers.Authorization).toBeUndefined();
+  });
+
+  it('omits Authorization when there is no token', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await requestJson('/teams/list.json');
+
+    const headers = (fetchMock.mock.calls[0] as [string, RequestInit])[1].headers as Record<string, string>;
+    expect(headers.Authorization).toBeUndefined();
+    expect(headers['Content-Type']).toBe('application/json');
+  });
+
+  it('never invents a Content-Type for multipart, but keeps a caller-supplied one', async () => {
+    setToken('tok');
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse({ ok: true }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const form = new FormData();
+    form.append('file', new File(['a'], 'a.txt'));
+    await requestFormData('/teams/1/resources/upload.json', form, { headers: { 'X-Trace': 'abc' } });
+
+    const headers = (fetchMock.mock.calls[0] as [string, RequestInit])[1].headers as Record<string, string>;
+    expect(headers['Content-Type']).toBeUndefined();
+    expect(headers['X-Trace']).toBe('abc');
+    expect(headers.Authorization).toBe('Bearer tok');
+  });
+});
+
+describe('parseContentDispositionFileName 边界', () => {
+  it('returns the raw value when the RFC 5987 payload has invalid percent-encoding', () => {
+    expect(parseContentDispositionFileName("attachment; filename*=UTF-8''bad%zz.txt")).toBe('bad%zz.txt');
+  });
+
+  it('keeps semicolons inside a quoted filename', () => {
+    expect(parseContentDispositionFileName('attachment; filename="a;b.pdf"')).toBe('a;b.pdf');
+  });
+
+  it('ignores trailing parameters after the quoted filename', () => {
+    expect(parseContentDispositionFileName('attachment; filename="report.pdf"; size=10')).toBe('report.pdf');
+  });
+
+  it('splits charset parameters in the extended form', () => {
+    expect(parseContentDispositionFileName("attachment; filename*=UTF-8''%E4%B8%AD.txt; size=3")).toBe('中.txt');
+  });
+
+  it('returns empty for a value-less filename parameter', () => {
+    expect(parseContentDispositionFileName('attachment; filename=')).toBe('');
   });
 });

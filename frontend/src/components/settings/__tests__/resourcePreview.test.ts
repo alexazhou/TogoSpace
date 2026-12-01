@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { formatBytes, isSourceOnlyKind, resolvePreviewKind, resourceExtension } from '../resourcePreview';
+import {
+  formatBytes,
+  isSourceOnlyKind,
+  resolveEffectiveKind,
+  resolvePreviewKind,
+  resourceExtension,
+} from '../resourcePreview';
 
 describe('resolvePreviewKind', () => {
   it('never renders SVG as an image, even when the backend returns image/svg+xml', () => {
@@ -48,6 +54,36 @@ describe('resolvePreviewKind', () => {
 
   it('tolerates charset parameters and casing', () => {
     expect(resolvePreviewKind('IMAGE/PNG; charset=binary', '/a/b.png')).toBe('image');
+  });
+});
+
+describe('resolveEffectiveKind（回包类型对初判的矫正）', () => {
+  it('keeps pdf only when the response really is application/pdf', () => {
+    expect(resolveEffectiveKind('pdf', 'application/pdf')).toBe('pdf');
+    expect(resolveEffectiveKind('pdf', 'APPLICATION/PDF; charset=binary')).toBe('pdf');
+  });
+
+  it('downgrades pdf to text when the response is text/html (same-origin blob would execute scripts)', () => {
+    expect(resolveEffectiveKind('pdf', 'text/html')).toBe('text');
+    expect(resolveEffectiveKind('pdf', 'text/plain')).toBe('text');
+  });
+
+  it('downgrades pdf to download for non-text, non-pdf responses', () => {
+    expect(resolveEffectiveKind('pdf', 'application/octet-stream')).toBe('download');
+    expect(resolveEffectiveKind('pdf', 'image/png')).toBe('download');
+    expect(resolveEffectiveKind('pdf', '')).toBe('download');
+  });
+
+  it('leaves image / text / download initial kinds untouched', () => {
+    expect(resolveEffectiveKind('image', 'text/html')).toBe('image');
+    expect(resolveEffectiveKind('text', 'application/pdf')).toBe('text');
+    expect(resolveEffectiveKind('download', 'text/plain')).toBe('download');
+  });
+
+  it('the risky combination really is reachable through the initial dispatch', () => {
+    // 库里 mime=text/html、路径却是 .pdf ⇒ 初判成 pdf，必须靠回包矫正挡住
+    expect(resolvePreviewKind('text/html', '/reports/report.pdf')).toBe('pdf');
+    expect(resolveEffectiveKind('pdf', 'text/html')).toBe('text');
   });
 });
 

@@ -112,6 +112,74 @@ describe('ResourcePreviewModal', () => {
     expect(bodyQuery('.resource-chip--warn')).not.toBeNull();
   });
 
+  it('pdf-looking path but text/html response: no iframe, source shown (same-origin blob would run scripts)', async () => {
+    fetchContentMock.mockResolvedValue({
+      blob: new Blob(['<script>window.PDF_EXECUTED=true</script>'], { type: 'text/html' }),
+      contentType: 'text/html',
+      fileName: 'report.pdf',
+    });
+
+    // 库里 mime 是 text/html（declared mime 被尊重），路径却是 .pdf ⇒ 初判为 pdf
+    mountModal({ resource: resource({ resource_path: '/reports/report.pdf', mime_type: 'text/html' }) });
+    await flushPromises();
+
+    expect(document.body.querySelector('iframe')).toBeNull();
+    expect(createObjectURL).not.toHaveBeenCalled();
+    expect(bodyQuery('.resource-preview__text')?.textContent).toContain('PDF_EXECUTED');
+    expect(document.body.querySelector('script')).toBeNull();
+  });
+
+  it('real pdf (application/pdf response) still renders in the iframe', async () => {
+    fetchContentMock.mockResolvedValue({
+      blob: new Blob(['%PDF-1.4'], { type: 'application/pdf' }),
+      contentType: 'application/pdf',
+      fileName: 'report.pdf',
+    });
+
+    mountModal({ resource: resource({ resource_path: '/reports/report.pdf', mime_type: 'application/pdf' }) });
+    await flushPromises();
+
+    const iframe = document.body.querySelector<HTMLIFrameElement>('iframe');
+    expect(iframe).not.toBeNull();
+    expect(iframe?.getAttribute('src')).toBe('blob:mock-preview');
+  });
+
+  it('download: revoke happens AFTER anchor.click() (WebKit download hand-off is async)', async () => {
+    fetchContentMock.mockResolvedValue({
+      blob: new Blob(['zip'], { type: 'application/zip' }),
+      contentType: 'application/zip',
+      fileName: 'bundle.zip',
+    });
+    const order: string[] = [];
+    // 判据不是"revoke 被调用过"，而是**它发生在 click 之后的那个宏任务里**：
+    // WebKit 的下载交接是异步的，同步 revoke 会把下载取消掉。这里在 click 里排一个 0ms
+    // 定时器当"下一个宏任务"的界标——同步 revoke 会插在界标之前，异步 revoke 排在之后。
+    const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {
+      order.push('click');
+      setTimeout(() => order.push('next-macrotask'), 0);
+    });
+    revokeObjectURL.mockImplementation(() => {
+      order.push('revoke');
+    });
+
+    mountModal({ resource: resource({ resource_path: '/archives/bundle.zip', mime_type: 'application/zip' }) });
+    await flushPromises();
+
+    const downloadButton = Array.from(document.body.querySelectorAll('button'))
+      .find((button) => button.textContent?.trim() === i18n.global.t('settings.resources.download'));
+    expect(downloadButton).toBeDefined();
+    downloadButton?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    await flushPromises();
+    // 等 setTimeout(…, 0) 落地
+    await new Promise((resolve) => setTimeout(resolve, 20));
+
+    expect(clickSpy).toHaveBeenCalled();
+    expect(order).toEqual(['click', 'next-macrotask', 'revoke']);
+
+    clickSpy.mockRestore();
+    revokeObjectURL.mockImplementation(() => undefined);
+  });
+
   it('download-only type does not fetch content until the user asks', async () => {
     mountModal({ resource: resource({ resource_path: '/a/bundle.zip', mime_type: 'application/zip' }) });
     await flushPromises();

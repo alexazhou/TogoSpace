@@ -157,7 +157,14 @@ async function raiseForResponse(response: Response, displayUrl: string): Promise
   );
 }
 
-const PASS_THROUGH_ERROR_PREFIXES = ['Request failed:', 'Invalid JSON response:'];
+/**
+ * 已经弹过全局提示的业务错误，不再被 catch 分支二次误报成「连不上后端」。
+ *
+ * 只列 `performFetch` 自己能抛出的错误：`Request failed:` 来自 `raiseForResponse`。
+ * （`Invalid JSON response:` 由 `readJsonResponse` 在 fetch 成功之后抛，根本不经过这里的
+ * catch；早先把它列进来是死条目，会让人误判「哪些错误会原样透传」。）
+ */
+const PASS_THROUGH_ERROR_PREFIXES = ['Request failed:'];
 const PASS_THROUGH_ERROR_MESSAGES = ['Auth required', 'Backend unavailable'];
 
 /** 已经弹过全局提示的业务错误，不再被 catch 分支二次误报成「连不上后端」。 */

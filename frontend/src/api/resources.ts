@@ -48,6 +48,12 @@ function asRecord(value: unknown): Record<string, unknown> | null {
     : null;
 }
 
+/**
+ * 从响应里取数组。**找不到数组字段时返回空数组**——这是有意的宽容，但有个已知缺口：
+ * 若后端出现「HTTP 200 + 错误体」（非 2xx 已被 `raiseForResponse` 拦住，所以今天不会发生），
+ * 界面会显示「0 条」而不是报错。等 #434 定稿把形状收窄成唯一 `{resources, total}` 时，
+ * 这里应改成「形状不匹配即抛错」。
+ */
 function pickArray(payload: unknown): unknown[] {
   if (Array.isArray(payload)) {
     return payload;

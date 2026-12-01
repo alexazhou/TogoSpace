@@ -71,9 +71,31 @@ export function resolvePreviewKind(mimeType: string, resourcePath: string): Reso
   return 'download';
 }
 
+/**
+ * 拿到**回包** `Content-Type` 之后对初判结果的矫正。
+ *
+ * 为什么必须有：`<iframe :src="objectUrl">` 里的 blob 与页面同源，若回包其实是 `text/html`，
+ * 里面 `<script>` 会在应用上下文里执行。初判只看元数据（`mime_type` + 扩展名），而元数据可能
+ * 与回包不一致——上传时 declared MIME 会被当作具体值尊重，于是出现「库里 `text/html`、路径以
+ * `.pdf` 结尾」这种组合。所以 **pdf 必须由回包类型自证**：不是 `application/pdf` 一律降级
+ * （`text/*` 走源码、其余走下载）。图片分支不需要同款矫正：`<img>` 拿到 HTML blob 只会显示
+ * 破图，不会执行脚本。
+ */
+export function resolveEffectiveKind(
+  initial: ResourcePreviewKind,
+  responseContentType: string,
+): ResourcePreviewKind {
+  const mime = normalizedMime(responseContentType);
+
+  if (initial === 'pdf' && !mime.startsWith('application/pdf')) {
+    return mime.startsWith('text/') ? 'text' : 'download';
+  }
+
+  return initial;
+}
+
 /** 该资源是否必须按源码文本展示（用于给用户一句安全提示）。 */
-export function isSourceOnlyKind(mimeType: string, resourcePath: string): boolean {
-  const mime = normalizedMime(mimeType);
+export function isSourceOnlyKind(mimeType: string, resourcePath: string): boolean {  const mime = normalizedMime(mimeType);
   const extension = resourceExtension(resourcePath);
   return extension === 'svg'
     || extension === 'html'

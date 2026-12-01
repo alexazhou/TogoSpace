@@ -4,7 +4,7 @@ import { useI18n } from 'vue-i18n';
 import type { ResourceItem } from '../../api/resources';
 import { fetchResourceContent } from '../../api/resources';
 import ModalDialog from '../ui/ModalDialog.vue';
-import { formatBytes, isSourceOnlyKind, resolvePreviewKind, type ResourcePreviewKind } from './resourcePreview';
+import { formatBytes, isSourceOnlyKind, resolveEffectiveKind, resolvePreviewKind, type ResourcePreviewKind } from './resourcePreview';
 
 const props = defineProps<{
   open: boolean;
@@ -86,6 +86,10 @@ async function loadContent(): Promise<void> {
     serverFileName.value = content.fileName;
     loadedSize.value = content.blob.size;
 
+    // 初判只依赖元数据，回包类型才是 blob 的真实类型：pdf 必须是回包自证的 application/pdf，
+    // 否则降级（详见 resolveEffectiveKind 的注释——`<iframe>` + blob 同源 = 可执行面）。
+    kind.value = resolveEffectiveKind(kind.value, content.contentType);
+
     if (kind.value === 'text') {
       const slice = content.blob.size > MAX_TEXT_PREVIEW_BYTES
         ? content.blob.slice(0, MAX_TEXT_PREVIEW_BYTES)
@@ -124,7 +128,8 @@ async function downloadResource(): Promise<void> {
     document.body.appendChild(anchor);
     anchor.click();
     anchor.remove();
-    URL.revokeObjectURL(url);
+    // 桌面壳是 WebKit：下载交接是异步的，同步 revoke 有把下载取消掉的风险（Chromium 上无感）。
+    setTimeout(() => URL.revokeObjectURL(url), 0);
   } catch (error) {
     errorMessage.value = error instanceof Error && error.message
       ? error.message
