@@ -1,4 +1,6 @@
+# IDE 配置（frontend/.idea、tauri/.idea 等子目录下的同样不入库）
 .idea
+**/.idea/
 # 虚拟环境：.venv 以及跨架构构建用的 .venv-arm64 等
 .venv*
 __pycache__
