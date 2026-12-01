@@ -1521,6 +1521,11 @@ class TestReviewFix253(_WorkflowCase):
         `append_event` **之后**（M5 实测）⇒ **本用例仍绿**，因为 `append_event` 先抛、
         推送根本没执行；那种挪法由同组的
         `test_s3_append_stages_publishes_task_changed_after_commit` 靠推送**顺序**翻转抓住。
+
+        **已知残余（M7 实测，本单不覆盖）**：把 `_publish_event_appended` 与
+        `_publish_task_changed` **两条一起**挪进 `atomic()` 块内、且保持原顺序 ⇒ 本组 7 条
+        全绿。靠「异常发生在推送之后」观测不到它，要覆盖必须注入**提交失败**（在
+        `commit` 上打桩）或用事务边界探针。已在 #424 交付说明里登记，未自行扩展。
         """
         from unittest import mock
 
