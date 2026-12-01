@@ -5,7 +5,7 @@
 **物理布局**
 
     <RESOURCES_ROOT>/                 # appPaths.RESOURCES_ROOT（派生自 STORAGE_ROOT）
-    ├── .staging/                     # 上传临时区；startup 清空残留
+    ├── .staging/                     # 上传临时区；startup 只回收过期残留（#436）
     └── team_<team_id>/<uuid前2位>/<uuid><ext>
 
 **写删一致性（两个方向都守）**
@@ -38,6 +38,7 @@ import logging
 import os
 import shutil
 import tarfile
+import time
 import uuid
 from typing import Callable, Optional
 
@@ -57,6 +58,22 @@ s_status = ServiceStatusInfo(name="resourceService")
 
 #: 上传临时目录（相对 RESOURCES_ROOT）。隐藏目录，避免与 `team_<id>/` 同名冲突。
 STAGING_DIR_NAME = ".staging"
+
+#: `.staging/` 残留的**过期判定阈值**（秒）：只有 mtime 早于「现在 − 该阈值」的条目才会被
+#: `_clean_staging()` 删除（#436）。
+#:
+#: 为什么需要阈值而不是「启动就清空」：`.staging/` 在 `STORAGE_ROOT` 下，而 `STORAGE_ROOT`
+#: 可能被**多个进程/实例共享**（并行测试就是日常的多进程场景）。无条件清空会把别的进程
+#: **正在写**的临时文件删掉，那个进程的 `os.replace` 随即 `FileNotFoundError`（实测过
+#: `POST upload.json` 500）。所以只能回收「明显已经没人管」的残留。
+#:
+#: 为什么是 30 分钟：需要覆盖「一次入库的最长耗时」。一次入库 = 写临时盘 + 非空/超限校验 +
+#: SHA-256 + `os.replace`；单文件上限由 `max_resource_size_mb` 配置（默认 50MB）约束，
+#: 其中最慢的一步是容器环境的 `docker cp` TAR 流传输。以文档量级估：50MB 即便按 10MB/s
+#: 的慢盘算也只有 5 秒级，30 分钟留了两个数量级以上的余量，同时还能让真正的残留（被杀进程
+#: 留下的 ≤50MB 文件）在半小时内被回收。阈值取得过大（如 24h）会让残留占盘过久，取得过小
+#: （如 1 分钟）则会把「慢盘 + 大文件 + CPU 争抢」下的正常入库误判成残留。
+STAGING_STALE_SECONDS = 30 * 60
 
 # ── 错误码：tools / controller 直接复用这些常量，不要各写一份字面量 ──────────────
 ERR_RESOURCE_NOT_FOUND = "resource_not_found"
@@ -106,17 +123,20 @@ def _reset() -> None:
 
 @serviceUtil.service_start_wrapper(s_status, on_error=_reset)
 async def startup() -> None:
-    """建目录（含 `.staging/`）并清掉上次进程残留的临时文件。
+    """建目录（含 `.staging/`）并回收**过期**的残留临时文件。
 
     残留来源是「进程在 `.staging` 写完、`os.replace` 之前被杀」：那种文件既没有库记录
     也没有最终路径，只能靠启动清扫回收——不扫就会一直占盘且永远没人引用。
+
+    只回收**超过 `STAGING_STALE_SECONDS` 未修改**的条目：`STORAGE_ROOT` 可能被多个进程
+    共享，无条件清空会删掉别人正在写的临时文件（#436）。
     """
     root = resources_root()
     os.makedirs(root, exist_ok=True)
     os.makedirs(_staging_dir(), exist_ok=True)
     removed = await asyncio.to_thread(_clean_staging)
     if removed:
-        logger.info("resourceService: 清理 .staging 残留 %d 项", removed)
+        logger.info("resourceService: 清理 .staging 过期残留 %d 项", removed)
 
 
 @serviceUtil.service_stop_wrapper(s_status)
@@ -228,19 +248,36 @@ async def _team_workdir(team_id: int) -> str:
 # ─────────────────────────────────────────────────────────────────────────────
 
 
-def _clean_staging() -> int:
-    """删除 `.staging/` 下所有条目，返回删除数量（不跟随软链接）。"""
+def _clean_staging(now: Optional[float] = None) -> int:
+    """删除 `.staging/` 下**已过期**（mtime 早于 `now - STAGING_STALE_SECONDS`）的条目。
+
+    返回删除数量；不跟随软链接（软链接按链接自身判定 mtime，`unlink` 只删链接）。
+
+    `now` 只给单测注入时钟用：过期判定的边界（刚好等于阈值的条目）要能精确构造，
+    靠 `time.sleep` 去等阈值既不快也不可靠。生产调用点不传。
+
+    为什么不是「删全部」：见 `STAGING_STALE_SECONDS` 的注释——共享 `STORAGE_ROOT` 时，
+    别的进程正在写的 `.tmp` 会被无条件清空删掉，它的 `os.replace` 随即失败。
+    `FileNotFoundError` 单独接住：并发的另一个进程可能已经把同一个条目清掉，
+    那不是错误，也不该计进返回值。
+    """
     staging = _staging_dir()
     if not os.path.isdir(staging):
         return 0
+    cutoff = (time.time() if now is None else now) - STAGING_STALE_SECONDS
     removed = 0
     for entry in os.listdir(staging):
         path = os.path.join(staging, entry)
         try:
+            if os.lstat(path).st_mtime > cutoff:
+                # 刚被写过 ⇒ 可能正被别的进程使用，本轮不回收
+                continue
             if os.path.isdir(path) and not os.path.islink(path):
                 shutil.rmtree(path)
             else:
                 os.unlink(path)
+        except FileNotFoundError:
+            continue
         except OSError:
             logger.warning("清理 .staging 残留失败: %s", path, exc_info=True)
             continue

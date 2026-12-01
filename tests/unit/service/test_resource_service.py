@@ -15,7 +15,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -333,19 +335,102 @@ def test_blob_path_rejects_escape(env):
         assert err.value.error_code == resourceService.ERR_RESOURCE_PATH_INVALID, bad
 
 
+def _age(path, seconds: int) -> None:
+    """把条目 mtime 改成「`seconds` 秒之前」，用于精确构造过期/未过期两种残留。"""
+    stamp = time.time() - seconds
+    os.utime(path, (stamp, stamp))
+
+
 async def test_startup_cleans_staging_leftovers(env):
-    """startup 清掉上次进程残留的 `.staging` 文件（否则永久占盘且无人引用）。"""
+    """startup 回收**过期**的 `.staging` 残留（否则永久占盘且无人引用）。
+
+    #436 起判定加了年龄阈值（`STAGING_STALE_SECONDS`）：被杀进程留下的残留早就不再有
+    mtime 更新，所以这条用例把 mtime 推到阈值之外 —— 它验的是「过期残留确实会被回收」
+    这一侧；「新鲜条目不许动」那一侧见下一条用例，两条必须成对（只测这一侧的话，
+    「一个都不删」也能绿）。
+    """
     staging = env.root / resourceService.STAGING_DIR_NAME
     staging.mkdir()
     (staging / "leftover.tmp").write_bytes(b"x")
     (staging / "sub").mkdir()
     (staging / "sub" / "nested.tmp").write_bytes(b"y")
+    stale = resourceService.STAGING_STALE_SECONDS + 60
+    _age(staging / "leftover.tmp", stale)
+    _age(staging / "sub", stale)
 
     await resourceService.startup()
     try:
         assert sorted(p.name for p in staging.iterdir()) == []
     finally:
         await resourceService.shutdown()  # 保证 s_status 回到非活跃态，别污染同 worker 的生命周期用例
+
+
+async def test_startup_keeps_fresh_staging_entries_from_other_processes(env):
+    """**#436 的造红判据**：新鲜条目（可能正被别的进程写）一个都不许删。
+
+    `STORAGE_ROOT` 可能被多个进程共享（并行测试就是多进程场景）。旧实现无条件清空
+    `.staging/`，实测导致另一个进程的 `_ingest` 在 `os.replace` 处
+    `FileNotFoundError`（`POST upload.json` 500）。这条用例模拟「另一进程正在写」：
+    文件存在且 mtime 是刚刚。
+    """
+    staging = env.root / resourceService.STAGING_DIR_NAME
+    staging.mkdir()
+    inflight = staging / "other-process.tmp"
+    inflight.write_bytes(b"in flight")
+    nested_dir = staging / "other-process-dir"
+    nested_dir.mkdir()
+    (nested_dir / "part.tmp").write_bytes(b"y")
+
+    removed = await asyncio.to_thread(resourceService._clean_staging)
+
+    assert removed == 0, "新鲜的临时条目被当成残留删掉了"
+    assert inflight.exists(), "另一进程正在写的临时文件被删 ⇒ 它的 os.replace 会 FileNotFoundError"
+    assert (nested_dir / "part.tmp").exists()
+
+
+async def test_clean_staging_reclaims_only_entries_past_the_threshold(env):
+    """阈值两侧的**边界**：刚过期（阈值 +1s）被删，未过期（阈值 −1s）留下。
+
+    与前两条互补：前两条各自只看一侧，这条把两侧放在**同一次调用**里比，能抓出
+    「阈值方向写反」或「整段跳过」这类错误（那种错在前两条里会表现为一条红一条绿，
+    但若两条的构造同时错了方向，仍可能双绿）。
+    """
+    staging = env.root / resourceService.STAGING_DIR_NAME
+    staging.mkdir()
+    stale = staging / "stale.tmp"
+    fresh = staging / "fresh.tmp"
+    stale.write_bytes(b"old")
+    fresh.write_bytes(b"new")
+    _age(stale, resourceService.STAGING_STALE_SECONDS + 1)
+    _age(fresh, resourceService.STAGING_STALE_SECONDS - 1)
+
+    removed = await asyncio.to_thread(resourceService._clean_staging)
+
+    assert removed == 1, f"应只回收过期那一条，实际回收 {removed} 条"
+    assert not stale.exists(), "超过阈值的残留没有被回收（清理功能被削弱了）"
+    assert fresh.exists(), "未过期的条目被误删"
+
+
+async def test_clean_staging_symlink_uses_link_own_mtime(env):
+    """软链接按**链接自身**的 mtime 判定，且只 `unlink` 链接、不动目标。"""
+    staging = env.root / resourceService.STAGING_DIR_NAME
+    staging.mkdir()
+    target = env.root / "team_1" / "real.bin"
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"keep me")
+    link = staging / "link.tmp"
+    link.symlink_to(target)
+    # 必须 `follow_symlinks=False`：默认的 `os.utime` 会把目标文件的 mtime 改掉，
+    # 而实现是按**链接自身**的 mtime 判定的（`os.lstat`）—— 用默认值这条用例会
+    # 「测的是目标、判的是链接」，两种实现都能绿，等于没判据（本轮实测踩到）。
+    stamp = time.time() - (resourceService.STAGING_STALE_SECONDS + 60)
+    os.utime(link, (stamp, stamp), follow_symlinks=False)
+
+    removed = await asyncio.to_thread(resourceService._clean_staging)
+
+    assert removed == 1
+    assert not link.exists() and not link.is_symlink()
+    assert target.exists(), "清理软链接时把目标文件删了"
 
 
 async def test_delete_all_team_resources_clears_records_and_directory(env):
