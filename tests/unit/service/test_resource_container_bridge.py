@@ -138,31 +138,39 @@ def test_extract_accepts_regular_file_and_uses_basename():
 
 
 @pytest.mark.parametrize(
-    ("members", "expected_code"),
+    ("members", "expected_code", "message_fragment"),
     [
         # 目录：`docker cp` 对目录是**成功**返回（打包成目录成员），不拦就会"上传成功且内容为空"
-        ((("etc", tarfile.DIRTYPE, b""),), resourceService.ERR_RESOURCE_SOURCE_INVALID),
+        ((("etc", tarfile.DIRTYPE, b""),), resourceService.ERR_RESOURCE_SOURCE_INVALID, "目录"),
         # 软链接：`docker cp` 把 symlink 打包成 symlink 成员，不拦就等于绕过 realpath 校验
-        ((("link.csv", tarfile.SYMTYPE, b""),), resourceService.ERR_RESOURCE_SOURCE_INVALID),
+        ((("link.csv", tarfile.SYMTYPE, b""),), resourceService.ERR_RESOURCE_SOURCE_INVALID, "软链接"),
         # 硬链接同理
-        ((("hard.csv", tarfile.LNKTYPE, b""),), resourceService.ERR_RESOURCE_SOURCE_INVALID),
+        ((("hard.csv", tarfile.LNKTYPE, b""),), resourceService.ERR_RESOURCE_SOURCE_INVALID, "软链接"),
         # 空文件
-        ((("empty.csv", tarfile.REGTYPE, b""),), resourceService.ERR_RESOURCE_EMPTY),
+        ((("empty.csv", tarfile.REGTYPE, b""),), resourceService.ERR_RESOURCE_EMPTY, "空文件"),
         # 多成员（路径是目录但被 docker 打成多个成员时的兜底）
         (
             (("a.csv", tarfile.REGTYPE, b"1"), ("b.csv", tarfile.REGTYPE, b"2")),
             resourceService.ERR_RESOURCE_SOURCE_INVALID,
+            "单个文件",
         ),
         # 超限
-        ((("big.csv", tarfile.REGTYPE, b"x" * 64),), resourceService.ERR_RESOURCE_TOO_LARGE),
+        ((("big.csv", tarfile.REGTYPE, b"x" * 64),), resourceService.ERR_RESOURCE_TOO_LARGE, "上限"),
     ],
 )
-def test_extract_rejects_non_regular_members(members, expected_code):
+def test_extract_rejects_non_regular_members(members, expected_code, message_fragment):
+    """每条判据都要能指认**是哪一条**挡住的。
+
+    只断言 error_code 会漏掉一类"看起来对、其实是别的分支兜住"的情况：软链接的
+    error_code 与"非普通文件"完全一样，把 symlink 那条判据删掉后，`not member.isfile()`
+    会接着挡住它，用例仍然全绿——判据已经死了却没人知道。所以同时钉住文案。
+    """
     payload = _tar_with(*members)
     limit = 32 if expected_code == resourceService.ERR_RESOURCE_TOO_LARGE else 1024
     with pytest.raises(TogoException) as err:
         resourceService.extract_single_tar_member(payload, limit_bytes=limit)
     assert err.value.error_code == expected_code
+    assert message_fragment in err.value.error_message, err.value.error_message
 
 
 def test_extract_rejects_garbage_payload():
