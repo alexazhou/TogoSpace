@@ -38,7 +38,7 @@ _SRC = _REPO_ROOT / "src"
 # 注解实现所在模块名，用于钉 caplog 的 logger（serviceUtil 用 logging.getLogger(__name__)）。
 _UTIL_LOGGER = "service.serviceUtil"
 
-# 本次范围内必须接入注解的 12 个进程级服务（设计文档 §6）。
+# 本次范围内必须接入注解的 13 个进程级服务（设计文档 §6；#433 追加 resourceService）。
 # key: 虚线模块名（用于 import），value: 相对 src 的文件路径（用于 AST 解析）。
 _SERVICE_MODULES: dict[str, str] = {
     "service.messageBus": "service/messageBus.py",
@@ -53,6 +53,7 @@ _SERVICE_MODULES: dict[str, str] = {
     "service.skillService": "service/skillService.py",
     "service.teamService": "service/teamService.py",
     "service.roleTemplateService": "service/roleTemplateService.py",
+    "service.resourceService": "service/resourceService.py",
 }
 
 _STARTUP_DECORATOR = "service_start_wrapper"
@@ -69,6 +70,7 @@ _RESOURCE_SERVICES: frozenset[str] = frozenset(
         "service.roomService.core",
         "service.schedulerService",
         "service.skillService",
+        "service.resourceService",
     }
 )
 

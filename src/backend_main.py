@@ -27,6 +27,7 @@ from service import (
     persistenceService,
     ormService,
     presetService,
+    resourceService,
 )
 import service.skillService as skillService
 import appPaths
@@ -227,6 +228,10 @@ async def main(
     await roomService.startup()
     await schedulerService.startup()
     await presetService.startup()
+    # 资源服务：建 RESOURCES_ROOT（含 .staging/）并清掉上次进程残留的临时文件。
+    # 放在 ormService 之后、preset 导入之前——它不依赖 DB 内容，但必须在任何
+    # 上传/下载路径可用之前完成（工具与 HTTP 接口都会直接用这个目录）。
+    await resourceService.startup()
     skillService.startup()
     logger.info("[启动] 阶段 1/4 完成")
 
@@ -280,6 +285,7 @@ async def main(
         await persistenceService.shutdown()
         await ormService.shutdown()
         funcToolService.shutdown()
+        await resourceService.shutdown()
         skillService.shutdown()
         roomService.shutdown()
         await presetService.shutdown()

@@ -28,6 +28,7 @@ import service.skillService as skillService
 import service.presetService as presetService
 import service.teamService as teamService
 import service.roleTemplateService as roleTemplateService
+import service.resourceService as resourceService
 from dal.db import gtAgentManager, gtTeamManager, gtRoomManager, gtRoleTemplateManager
 from model.dbModel.gtAgent import GtAgent
 from model.dbModel.gtRoom import GtRoom
@@ -373,6 +374,7 @@ class ServiceTestCase:
         "ormService",
         "funcToolService",
         "skillService",
+        "resourceService",
         "roomService",
         "llmService",
         "messageBus",
@@ -396,6 +398,7 @@ class ServiceTestCase:
             "ormService": ormService,
             "funcToolService": funcToolService,
             "skillService": skillService,
+            "resourceService": resourceService,
             "roomService": roomService,
             "llmService": llmService,
             "messageBus": messageBus,
