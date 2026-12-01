@@ -43,7 +43,11 @@ def test_0023_schema_columns_and_unique_index(tmp_path: Path) -> None:
     db_path = tmp_path / "mcp.db"
     applied = db.migrate_database(db_path, migrations_dir=MIGRATIONS_DIR)
     assert MIGRATION_0023 in applied
-    assert applied.index(MIGRATION_0023) == len(applied) - 1, "0023 必须是最后一个迁移"
+    # 原断言是「0023 必须是最后一个迁移」（`applied[-1] == 0023`）——那是当时的**事实**，
+    # 不是 0023 的契约：主干每加一个迁移它都会红一次（#433 的 0024 就是第一例）。
+    # 这里钉住真正要保的东西：0023 紧跟在 0022 之后应用（编号顺序没被顶掉）。
+    assert applied.index(MIGRATION_0023) == applied.index("0022_add_agent_task_stages.sql") + 1
+    assert applied == sorted(applied), "迁移按文件名顺序应用"
 
     columns = _columns(db_path)
     assert set(columns) == {
@@ -83,7 +87,10 @@ def test_0023_runs_on_db_that_already_executed_0022(tmp_path: Path) -> None:
     assert "0023_add_mcp_servers.sql" not in applied, "up_to=23 不得提前执行 0023"
 
     applied2 = db.migrate_database(db_path, migrations_dir=MIGRATIONS_DIR)
-    assert applied2 == [MIGRATION_0023]
+    # 要保的是「0023 是补跑的第一个」（它此前的账本一字不动、没有跳号），
+    # 而不是「补跑只有 0023」：后者等价于「0023 是主干最后一个迁移」，
+    # 每加一个新迁移都得改这一行（#433 的 0024 就是第一例），且改不改都与 0023 无关。
+    assert applied2[0] == MIGRATION_0023
 
     with sqlite3.connect(str(db_path)) as conn:
         tables = {row[0] for row in conn.execute(

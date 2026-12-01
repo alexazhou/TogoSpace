@@ -273,6 +273,9 @@ class SettingConfig(BaseModel):
     bind_port: int = 8180       # HTTP 服务绑定端口
     auto_check_update: bool = True  # 启动时自动检查更新
     auto_vision_fallback: bool = True  # 主模型不支持视觉时，自动调用视觉模型识别图片（默认开启）
+    # 单个团队资源文件的大小上限（MB）。物理目录固定派生自 STORAGE_ROOT（appPaths.RESOURCES_ROOT），
+    # 不做成可配项；≤0 视为配置异常，服务层回落默认值并告警。
+    max_resource_size_mb: int = 50
     light_theme: str = "light-white"  # 亮色模式默认主题预设
     dark_theme: str = "dark-blue"     # 暗色模式默认主题预设
     dev: DevConfig = Field(default_factory=DevConfig)

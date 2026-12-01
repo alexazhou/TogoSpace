@@ -46,6 +46,7 @@ ASSETS_DIR: str
 DATA_DIR: str
 LOGS_DIR: str
 WORKSPACE_ROOT: str
+RESOURCES_ROOT: str
 CONFIG_DIR: str
 PRESET_DIR: str
 
@@ -62,6 +63,11 @@ if _ENV_STORAGE_ROOT:
 DATA_DIR = os.path.join(STORAGE_ROOT, "data")
 LOGS_DIR = os.path.join(STORAGE_ROOT, "logs", "backend")
 WORKSPACE_ROOT = os.path.join(STORAGE_ROOT, "workspace")
+# 团队资源物理文件根目录（#433）。派生自 STORAGE_ROOT 而不是做成配置字段：
+# 它必须与 DATA_DIR / WORKSPACE_ROOT 同源，否则「换 STORAGE_ROOT 换整套可写目录」
+# 这条既有语义会被打破（打包/开发/Docker 三套环境都靠它隔离），单独可配只会制造
+# 「库在 A、文件在 B」的半残状态。需要换位置就换 STORAGE_ROOT。
+RESOURCES_ROOT = os.path.join(STORAGE_ROOT, "resources")
 BUILTIN_SKILLS_DIR = os.path.join(ASSETS_DIR, "skills")
 USER_SKILLS_DIR = os.path.join(STORAGE_ROOT, "skills")
 CONFIG_DIR = STORAGE_ROOT
