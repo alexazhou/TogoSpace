@@ -32,7 +32,7 @@ Agent 工具 / console resource ─► funcToolService/tools.py ──┘       
 
 ### 2.1 物理存储目录
 
-`appPaths.py` 新增 `RESOURCES_ROOT = STORAGE_ROOT/resources`（测试环境自动隔离至 `test_data/resources`），`SettingConfig` 新增单文件上限 `max_resource_size_mb`（默认 `50`）：
+`appPaths.py` 新增 `RESOURCES_ROOT = STORAGE_ROOT/resources`（派生常量，不做成配置字段：它必须与 `DATA_DIR` / `WORKSPACE_ROOT` 同源，否则「换 `STORAGE_ROOT` 换整套可写目录」这条既有隔离语义会被打破），`SettingConfig` 新增单文件上限 `max_resource_size_mb`（默认 `50`）：
 
 ```text
 STORAGE_ROOT/resources/
@@ -118,7 +118,7 @@ STORAGE_ROOT/resources/
 | 模块路径 | 改动概要 |
 |---|---|
 | `assets/migrate/0024_add_team_resources.sql` | 新建 `team_resources` 表与索引 |
-| `src/appPaths.py`、`src/util/configUtil/configTypes.py` | 新增 `RESOURCES_ROOT` 与 `max_resource_size_mb` 配置 |
+| `src/appPaths.py`、`src/util/configUtil/configTypes.py` | 新增 `RESOURCES_ROOT` 派生常量与 `max_resource_size_mb` 配置 |
 | `src/util/resourceUtil.py` | `resource_path` 规范化与补全、MIME 推断、宿主路径边界检查 |
 | `src/model/dbModel/gtResource.py`、`src/dal/db/gtResourceManager.py` | ORM 模型与数据库 CRUD / 前缀半开区间查询 |
 | `src/service/resourceService.py`、`src/service/teamService.py`、`src/backend_main.py` | 资源核心业务逻辑、宿主/容器文件桥接、服务启停与团队清理联动 |

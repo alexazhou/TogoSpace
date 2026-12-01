@@ -32,7 +32,7 @@ flowchart LR
 - `src/dal/db/gtResourceManager.py`（新建）、`src/dal/db/__init__.py`（修改）
 
 **子任务**：
-- [ ] 新增 `RESOURCES_ROOT`；`SettingConfig` 新增 `resources_root`（测试环境指向 `test_data/resources`）与 `max_resource_size_mb`（默认 50）
+- [ ] 新增 `RESOURCES_ROOT`（**派生常量**，不做 `SettingConfig` 字段——理由见 step2 §2.1）；`SettingConfig` 新增 `max_resource_size_mb`（默认 50）
 - [ ] 迁移建表 `team_resources` 及三个复合索引
 - [ ] `GtResource` 模型，`JSON_EXCLUDE = ["storage_rel_path"]`
 - [ ] DAL：插入、按 ID + team 查询、删除、按团队批量删除、列表查询（`prefix` / `mime_type` 前缀用半开区间，`creator_id`、`keyword` 过滤，分页 + 总数）
