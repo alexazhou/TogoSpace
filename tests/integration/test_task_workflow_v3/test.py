@@ -1543,6 +1543,46 @@ class TestReviewFix253(_WorkflowCase):
             task_before["assignee_id"], task_before["current_owner_id"],
         ), "事件写入失败后主表 assignee_id / current_owner_id 已被改（半状态）"
 
+    async def test_s3_reassign_stage_rollback_publishes_no_task_changed(self):
+        """#423：`reassign_stage` 事务内抛异常 ⇒ 回滚，且**不得推送 `TASK_CHANGED`**。
+
+        `TASK_CHANGED` 是 Web 任务列表刷新的唯一凭据（`_apply_stage_update` 在事务外补发
+        它，只有 `TASK_EVENT_APPENDED` 不够）。推送若落进 `atomic()` 块内，前端会先按
+        「已换人」重建列表、随后库里仍是旧负责人 —— 界面与库不一致，而且两边都报成功。
+
+        上一条用例只断言「库回滚」，不断言推送；本用例补这一半。
+        判据咬合力：把 `_publish_task_changed(task, task.status.value)` 挪进 `atomic()` 块内
+        （即 `test_s3_reassign_stage_rolls_back_on_event_failure` 仍绿、本用例转红）。
+        """
+        from unittest import mock
+
+        team_id, alice, bob = await self._agents()
+        created = await taskService.create_task(
+            team_id=team_id,
+            creator_id=alice,
+            title="S3-reassign回滚不推送",
+            stages=[bob],
+        )
+        assert created["success"] is True, created
+        task_id = created["task_id"]
+        published: list = []
+
+        with mock.patch(
+            "service.messageBus.publish", lambda topic, **kw: published.append(topic.name)
+        ):
+            with mock.patch.object(
+                taskService.gtAgentTaskEventManager, "append_event",
+                side_effect=RuntimeError("injected-reassign-event-failure"),
+            ):
+                with pytest.raises(RuntimeError):
+                    await taskService.update_task(
+                        team_id=team_id, caller_id=alice, task_id=task_id,
+                        reassign_stage={"stage_index": 0, "owner_id": alice},
+                    )
+
+        assert published == [], f"回滚后不应有任何推送，实际：{published}"
+        assert "TASK_CHANGED" not in published
+
 
 class TestFirstActiveTask253(_WorkflowCase):
     """#253 S-5：多级 EXECUTION 链下，旧持棒人不该被 `get_first_active_task` 命中。
