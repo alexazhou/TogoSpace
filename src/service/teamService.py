@@ -8,7 +8,7 @@ from model.dbModel.gtAgent import GtAgent
 from model.dbModel.gtDept import GtDept
 from model.dbModel.gtRoom import GtRoom
 from model.dbModel.gtTeam import GtTeam
-from service import deptService, roomService, schedulerService, agentService, containerService, serviceUtil
+from service import deptService, roomService, schedulerService, agentService, containerService, resourceService, serviceUtil
 from model.coreModel.serviceStatus import ServiceStatusInfo
 from util import assertUtil, fileUtil, workspaceUtil
 
@@ -245,6 +245,13 @@ async def delete_team(name: str) -> None:
 
     await gtTeamManager.delete_team(name)
 
+    # 团队没了，它的资源也必须一起消失：只删配置不删资源，等于把一批再也没人
+    # 能列出、却能通过已知 id 访问的文件永久留在盘上（`team_<id>/` 还会被下一个
+    # 复用同一 id 的团队"继承"）。放在 delete_team 之后，是因为资源清理失败不该
+    # 阻断团队删除——它已经在自己的实现里把失败点降级为日志。
+    if team is not None:
+        await resourceService.delete_all_team_resources(team.id)
+
     logger.info(f"Team '{name}' 已删除")
 
 
@@ -278,7 +285,7 @@ async def clear_team_data(team_id: int) -> dict[str, int]:
     保留团队配置（成员、房间结构、部门结构）。
 
     Returns:
-        删除统计 {"tasks": n, "histories": n, "messages": n, ..., "memories": n}
+        删除统计 {"tasks": n, "histories": n, "messages": n, ..., "memories": n, "resources": n}
     """
     # 1. 停止运行时
     await stop_team_runtime(team_id)
@@ -292,6 +299,9 @@ async def clear_team_data(team_id: int) -> dict[str, int]:
     activities_deleted = await gtAgentActivityManager.delete_activities_by_team(team_id)
     # 长期记忆随团队数据一起清空：重置后 Agent 必须彻底回到初始态，不残留旧项目规则
     memories_deleted = await gtAgentMemoryManager.delete_memories_by_team(team_id)
+    # 资源也属于「团队运行数据」：清空后团队回到干净初始态，物理文件一并删掉
+    # （`team_<id>/` 整目录删，库里没记录的历史遗留文件也能一次性清掉）。
+    resources_deleted = (await resourceService.delete_all_team_resources(team_id))["records"]
 
     # 3. 删除所有非 DEPT 房间（保留部门树管理的房间）
     all_rooms = await gtRoomManager.get_rooms_by_team(team_id)
@@ -310,6 +320,7 @@ async def clear_team_data(team_id: int) -> dict[str, int]:
         "rooms": rooms_deleted,
         "activities": activities_deleted,
         "memories": memories_deleted,
+        "resources": resources_deleted,
     }
 
     logger.info(f"Team ID={team_id} 数据已清空: {result}")

@@ -361,15 +361,22 @@ async def test_delete_team_cleans_containers_after_runtime_stopped(monkeypatch):
     async def _delete(_name: str):
         order.append("delete_db")
 
+    async def _clean_resources(team_id: int) -> dict:
+        order.append(f"clean_resources:{team_id}")
+        return {"records": 0, "files": 0, "dir_removed": True}
+
     monkeypatch.setattr(teamService.gtTeamManager, "get_team", _get_team)
     monkeypatch.setattr(teamService.gtTeamManager, "delete_team", _delete)
     monkeypatch.setattr(teamService, "stop_team_runtime", _stop)
     monkeypatch.setattr(teamService.agentService, "switch_team_agents_to_host", AsyncMock())
     monkeypatch.setattr(teamService.containerService, "delete_team_containers_safely", _clean)
+    monkeypatch.setattr(teamService.resourceService, "delete_all_team_resources", _clean_resources)
 
     await teamService.delete_team("demo")
 
-    assert order == ["stop_runtime", "clean:7", "delete_db"]
+    # #433：资源清理排在「团队已从库里删掉」之后 —— 资源清理失败不该阻断团队删除，
+    # 但顺序反了就会在删库失败时留下没有任何记录的团队磁盘目录。
+    assert order == ["stop_runtime", "clean:7", "delete_db", "clean_resources:7"]
 
 
 @pytest.mark.asyncio
@@ -388,6 +395,10 @@ async def test_delete_team_deletes_db_even_when_cleanup_raises(monkeypatch):
     monkeypatch.setattr(teamService.gtTeamManager, "delete_team", _delete)
     monkeypatch.setattr(teamService, "stop_team_runtime", AsyncMock())
     monkeypatch.setattr(teamService.agentService, "switch_team_agents_to_host", AsyncMock())
+    monkeypatch.setattr(
+        teamService.resourceService, "delete_all_team_resources",
+        AsyncMock(return_value={"records": 0, "files": 0, "dir_removed": True}),
+    )
     monkeypatch.setattr(
         containerCore, "delete_team_containers",
         AsyncMock(side_effect=RuntimeError("docker gone")),
