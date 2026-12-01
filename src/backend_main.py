@@ -263,7 +263,14 @@ async def main(
     else:
         await schedulerService.start_schedule()
 
-    web_server = tornado.httpserver.HTTPServer(route.application)
+    # 请求体上限按资源单文件上限放大（#434）：tornado 默认 100MB 且不会自己拒绝，
+    # 超限时上传的资源在 `_ingest` 里才被拒 —— 那时整个文件已经进了内存。
+    # 这里放大到 `max_resource_size_bytes()`（默认 50MB）之上再留一倍余量：multipart
+    # 有边界与字段开销，且同一请求可能同时带 `resource_path` / `description`。
+    # 上限本身不改变业务判定：超限仍是 `resource_too_large`，只是拒得更早。
+    resource_limit = resourceService.max_resource_size_bytes()
+    max_body_size = resource_limit + resource_limit // 2 + 1024 * 1024
+    web_server = tornado.httpserver.HTTPServer(route.application, max_body_size=max_body_size)
     try:
         web_server.listen(bind_port, bind_host)
         # 只在**真正 bind 成功之后**打这行（#274 N-3）：迁移守卫拒绝启动时不该出现任何

@@ -91,13 +91,15 @@ STORAGE_ROOT/resources/
 | `download_resource` | `resource download <id>` | 可选 `--dest-path`、`--overwrite`；落地到当前宿主或容器工作区 |
 | `delete_resource` | `resource rm <id>` | 按正整数 ID 删除该 Agent 自己创建的资源 |
 
+**整数选项的值域例外**：console 的 `integer` 选项默认按「正整数」收敛（id 语义），而 `--creator-id -1`（`-1` = Operator 的创建者 id）与 `--offset 0`（第一页）是合法值。这两个参数在 `Arg(Target(..., allow_non_positive=True))` 上声明例外；同一命令的 `--limit` 与位置槽 `<id>` 仍只收正整数。
+
 ### 4.2 HTTP 接口（`resourceController.py`）
 
 全部继承 `BaseHandler`（自动接入 Token 鉴权与演示模式只读拦截）：
 
 | 方法与路由 | 说明 |
 |---|---|
-| `GET /teams/(\d+)/resources/list.json` | 支持 `prefix` / `mime_type` / `creator_id` / `keyword` / `limit` / `offset` 查询 |
+| `GET /teams/(\d+)/resources/list.json` | 支持 `prefix` / `mime_type` / `creator_id` / `keyword` / `limit` / `offset` 查询；返回 `{"resources": [...], "total": N}`（`total` 是**筛选后**总数，不是本页条数） |
 | `POST /teams/(\d+)/resources/upload.json` | `multipart/form-data` 上传（`file`、`resource_path?`、`description?`），返回 `GtResource` |
 | `GET /teams/(\d+)/resources/(\d+).json` | 查询单条资源元数据 |
 | `GET /teams/(\d+)/resources/(\d+)/content` | 分块输出文件内容流（下载文件名取 `resource_path` 末段；HTML/SVG/脚本类强制降级防 XSS） |

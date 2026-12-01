@@ -4,7 +4,7 @@ import os
 import tornado.web
 
 import appPaths
-from controller import roleTemplateController, agentController, roomController, wsController, teamController, deptController, configController, activityController, settingController, systemController, initController, superviseController, thirdPartyController, taskController, mcpController
+from controller import roleTemplateController, agentController, roomController, wsController, teamController, deptController, configController, activityController, settingController, systemController, initController, superviseController, thirdPartyController, taskController, mcpController, resourceController
 
 _FRONTEND_DIST = os.path.join(appPaths.ASSETS_DIR, "frontend")
 
@@ -135,6 +135,13 @@ application = tornado.web.Application([
     (r"/teams/(\d+)/rooms/(\d+)/delete.json",       roomController.TeamRoomDeleteHandler),
     (r"/teams/(\d+)/rooms/(\d+)/agents/list.json",  roomController.TeamRoomAgentsHandler),
     (r"/teams/(\d+)/rooms/(\d+)/agents/modify.json",roomController.TeamRoomAgentsModifyHandler),
+
+    # Team Resources（资源管理，#434）
+    (r"/teams/(\d+)/resources/list.json",           resourceController.TeamResourceListHandler),
+    (r"/teams/(\d+)/resources/upload.json",         resourceController.TeamResourceUploadHandler),
+    (r"/teams/(\d+)/resources/(\d+).json",          resourceController.TeamResourceDetailHandler),
+    (r"/teams/(\d+)/resources/(\d+)/content",       resourceController.TeamResourceContentHandler),
+    (r"/teams/(\d+)/resources/(\d+)/delete.json",   resourceController.TeamResourceDeleteHandler),
 
     # Dept Tree
     (r"/teams/(\d+)/dept_tree.json",                deptController.DeptTreeDetailHandler),

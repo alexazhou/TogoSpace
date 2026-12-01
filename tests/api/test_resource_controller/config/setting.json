@@ -1,0 +1,31 @@
+{
+  "development_mode": true,
+  "auth": {
+    "enabled": true,
+    "token": "test_access_token"
+  },
+  "llm_providers": [
+    {
+      "name": "test",
+      "type": "openai",
+      "api_key": "test-api-key",
+      "enable": true,
+      "urls": {
+        "openai": "http://127.0.0.1:19876/v1/chat/completions"
+      },
+      "models": [
+        {
+          "name": "test-model",
+          "protocol": "openai"
+        }
+      ]
+    }
+  ],
+  "default_models": {
+    "primary": "test-model@test",
+    "lite": "test-model@test",
+    "vision": "",
+    "advanced": ""
+  },
+  "version": "v2"
+}
