@@ -3,7 +3,7 @@
     "description": "团队/组织/成员/房间/角色模板的管理控制台，用命令行完成管理操作。",
     "parameters": {
       "command": {
-        "description": "要执行的命令。资源名：dept(部门) / agent(成员) / room(房间) / role(角色模板) / task(协作任务) / container(容器)。示例：'dept ls'、'agent create --from payload'、'dept get 7'、'task ls --status TODO'、'task update 187 --remove-field reviewer_id'、'container note a1b2c3d4e5f6 \"跑前端构建\"'。输入 'help' 查看全部命令；任意命令加 --help / -h 可看该命令的参数清单。",
+        "description": "要执行的命令。资源名：dept(部门) / agent(成员) / room(房间) / role(角色模板) / task(协作任务) / container(容器)。示例：'dept ls'、'agent create --from payload'、'dept get 7'、'task ls --status TODO'、'task update 187 --action advance --note \"已完成\"'、'container note a1b2c3d4e5f6 \"跑前端构建\"'。输入 'help' 查看全部命令；任意命令加 --help / -h 可看该命令的参数清单。",
         "schema": {
           "type": "string"
         }

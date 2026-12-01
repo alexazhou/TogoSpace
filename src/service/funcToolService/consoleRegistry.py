@@ -215,7 +215,7 @@ class ResolvedCommand:
         `consoleCommands.to_kebab` 的移除触发条件）：
         - kebab 形态（`--clear-fields` → `clear_fields`）：help 展示的主形态；
         - 真名形态（`--clear_fields` → `clear_fields`）：兼容期别名；
-        - 手写短别名（`--kw` → `title_keyword` / `--remove-field` → `clear_fields`）。
+        - 手写短别名（`--kw` → `title_keyword` / `--tz` → `timezone`）。
         冲突即炸：静默选边只会让其中一种写法悄悄失效。
         """
         mapping: dict[str, str] = {}

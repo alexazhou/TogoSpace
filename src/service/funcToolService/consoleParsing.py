@@ -4,7 +4,7 @@
 
 选项白名单与「哪些选项是不带值的开关」不在这里手写：两者都从 `ResolvedCommand` 派生，而它又从被转发工具的 JSON Schema 派生，手写一份就会和签名各说一套。`--dry-run` 这类新增布尔参数因此自动成为开关，不会被当成「需要值的选项」把下一个 token 吃掉。权限也不在这里判（#160 起）：`console` 自己不再重算一遍权限，而是把调用转发给等价的原工具，由唯一执行入口 `AgentToolRegistry.execute_tool_call` 鉴权，这样「原工具调不了、console 却能调」的错位在结构上不可能出现。
 
-切词只用 `shlex`，不 `eval`、不调 shell（D5）；内联 JSON 与 `--from payload` 二选一且互斥（D1、CC3）。选项名支持双轨（真名 + `Arg.alias`），白名单同时认两者，但 `options` 里存用户写下的原名——既有用例把 `options["remove-field"]` 当契约钉住了，归一留给路由层。
+切词只用 `shlex`，不 `eval`、不调 shell（D5）；内联 JSON 与 `--from payload` 二选一且互斥（D1、CC3）。选项名支持双轨（kebab 形态 + `Arg.alias`），白名单同时认两者，但 `options` 里存用户写下的原名（`--kw` 存成 `kw`、`--title-keyword` 存成 `title-keyword`），归一留给路由层。
 """
 
 from __future__ import annotations
@@ -174,7 +174,7 @@ def _parse_options(
 ) -> tuple[list[str], dict[str, Any], str | None]:
     """把 token 拆成 (位置参数, 选项, 输入来源)；`--from` 单独提取，不进 `options`。
 
-    同一个选项重复出现不能直接覆盖，否则前一个值被悄悄丢掉；别名与真名混写（`--remove-field a --clear_fields b`）还要归一，不然转发参数里会留两个同义键。去重按换算后的目标名计数：数组型按出现顺序聚合、标量型报 `duplicate_option`、布尔开关幂等（末次生效），聚合键取首次写下的原名。
+    同一个选项重复出现不能直接覆盖，否则前一个值被悄悄丢掉；别名与真名混写（`--kw a --title_keyword b`）还要归一，不然转发参数里会留两个同义键。去重按换算后的目标名计数：数组型按出现顺序聚合、标量型报 `duplicate_option`、布尔开关幂等（末次生效），聚合键取首次写下的原名。
 
     别在这里拆逗号：CSV 拆分与去重保序由 `consoleTool._split_csv` 做，本层只把每次出现的原始字符串按顺序存进列表。
     """

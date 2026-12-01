@@ -100,7 +100,9 @@ async def can_cancel(task: GtAgentTask, caller_id: int) -> bool:
     """caller 是否有权取消该任务（`action="cancel"`）—— 与执行侧同源 `_is_claimed`。
 
     - **认领之前**（含「创建即搁置且从未开工」）：仅创建人；
-    - **认领之后**：仅当前持棒人（`current_owner_id`，缺失时退化到 `assignee_id`）。
+    - **认领之后**：仅当前持棒人——由 `_holder_of` 判定：主表 `current_owner_id` 优先，缺失时
+      取纠偏后的当前节点 `owner_id`（节点链未物化的历史行由 `_synth_stages_for` 合成，
+      此时它才等于 `assignee_id`）。
 
     本函数是 **async**：认领判定在歧义态需要查事件表（见 `_is_claimed`）。
     """

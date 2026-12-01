@@ -896,7 +896,8 @@ async def test_optional_enum_param_keeps_null_accepted() -> None:
 # 否则模型会继续按 `assignee_id` / `new_status` / `reviewer_id` 调用并全部报错。
 # 复核方式：在 `5b3d8a54` 的父节点（`0a20b575`）与改后代码上各现算结构化快照并 diff，
 # 变化的工具只有 `["create_task","update_task","list_tasks"]`。
-BASELINE_TEXT_DIGEST = "4a13f15845357496f189d447d8fb69375a6f13c810afd8bf86bbfe6bc203a01c"
+# #432：`console` 的 `command` 示例换掉 `--remove-field` 死链（模型照抄必报 `unknown_option`）⇒ digest 重算；工具数 49 / 参数数 155 / required 全部不变，只动 `console.parameters.command.description` 一处。
+BASELINE_TEXT_DIGEST = "f65209579cd75eb856e6f6bc10e8541c389d0171de1b30129eef5fe64d5ac628"
 
 
 def _text_digest() -> tuple[str, int, int]:
