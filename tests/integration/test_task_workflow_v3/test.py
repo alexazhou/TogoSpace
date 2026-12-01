@@ -1600,6 +1600,12 @@ class TestReviewFix253(_WorkflowCase):
         另外它顺带挡住「把该推送挪进 `atomic()` 块内、`append_event` 之后」这一类改法
         （M5 实测：顺序变成 CHANGED 在 EVENT_APPENDED 之前 ⇒ 转红）——回滚用例对那种
         挪法看不见，这条能看见。
+
+        **顺序口径**：断言顺序与既有的 `tests/unit/service/test_task_service.py:1095`
+        （`topics == ["TASK_EVENT_APPENDED", "TASK_CHANGED"]`）同口径，不是本用例新增的
+        严格性。4 处推送点都是「先事件、后列表刷新」这一模式，断顺序等于断「模式没被破坏」。
+        **若将来设计明确允许两者调换**，改这里为集合断言（`set(names) == {...}`），
+        并把上面「顺序翻转也算缺陷」那句一起改掉，别只改断言留错注释。
         """
         from unittest import mock
 
@@ -1635,6 +1641,7 @@ class TestReviewFix253(_WorkflowCase):
         与上一条同一处缺口（`#424` 之前删掉这行推送也是全量全绿）。
         判据咬合力：删掉 `remove_stage_index` 分支的 `_publish_task_changed(...)` ⇒ 转红。
         同样顺带挡住「挪进 `atomic()` 块内、`append_event` 之后」（M6 实测转红）。
+        顺序口径同 `test_task_service.py:1095`（先事件、后列表刷新）；设计若允许调换则改集合断言。
         """
         from unittest import mock
 
