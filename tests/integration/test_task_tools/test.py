@@ -876,9 +876,14 @@ class TestListTasksParticipatedViewRealDb(ServiceTestCase):
     为什么单列真库类：单元用例用 `AsyncMock` 截获 DAL kwargs，只能证明「参数透传对了」；
     #417 的缺陷恰恰是**参数传错了**——`participated` 多传了 `current_owner_id`，而 DAL 里
     `current_owner_id` 与 `participated_ids` 是两个独立 `where()`（AND，见
-    `test_participated_ids_combines_with_current_owner_as_and`），于是 `participated ≡ holding`，
-    「我建已交棒」「我是中间节点负责人」两类单被 AND 掉；旧单测还把错口径断言成了规范。
-    真库上跑，任何一层再退化都会变红。
+    `test_participated_ids_combines_with_current_owner_as_and`），于是 `participated ≡ holding`。
+    旧单测还把错口径断言成了规范，所以「两层各自绿」挡不住它。
+
+    本类把参与的**三种身份拆开**，各自独立断言（红时能指认是哪一种丢了）：
+      A 仅创建人（creator=me，节点全不含我，棒在别人手上）
+      B 仅历史持棒人（我曾是节点 0 负责人，棒已交到别人）
+      C 仅未来节点负责人（我是节点 1 负责人，棒还在节点 0 的别人手上）
+    外加 `holding` 反向对照与一条完全无关的任务做排除。
     """
 
     TEAM = "participated_view_real_team"
@@ -905,7 +910,7 @@ class TestListTasksParticipatedViewRealDb(ServiceTestCase):
         me, other, third = agents["pv_me"], agents["pv_other"], agents["pv_third"]
         cls.me, cls.other, cls.third = me, other, third
 
-        # t1 我建我干：creator=me 且棒在我手上 ⇒ holding 唯一应命中的一条
+        # t_holding：creator=me 且棒在我手上 ⇒ holding 唯一应命中的一条
         cls.t_holding = await cls._make_task(
             "participated-holding",
             creator=me,
@@ -916,10 +921,21 @@ class TestListTasksParticipatedViewRealDb(ServiceTestCase):
                 {"owner_id": third, "node_type": StageNodeType.REVIEW},
             ],
         )
-        # t2 我建已交棒：creator=me，棒已交到 third
-        cls.t_handed = await cls._make_task(
-            "participated-handed",
+        # A 仅创建人：我建的，但节点全不含我、棒在 other 手上 ⇒ 只能靠 creator_id 命中
+        cls.t_creator_only = await cls._make_task(
+            "participated-creator-only",
             creator=me,
+            current_owner=other,
+            current_stage=0,
+            stages=[
+                {"owner_id": other, "node_type": StageNodeType.EXECUTION},
+                {"owner_id": third, "node_type": StageNodeType.REVIEW},
+            ],
+        )
+        # B 仅历史持棒人：我曾是节点 0 负责人，棒已交到 third（current_stage=1）
+        cls.t_past_holder = await cls._make_task(
+            "participated-past-holder",
+            creator=other,
             current_owner=third,
             current_stage=1,
             stages=[
@@ -927,9 +943,9 @@ class TestListTasksParticipatedViewRealDb(ServiceTestCase):
                 {"owner_id": third, "node_type": StageNodeType.REVIEW},
             ],
         )
-        # t3 我是中间节点负责人：creator=other、棒在 other，我是节点 1 的负责人
-        cls.t_middle = await cls._make_task(
-            "participated-middle",
+        # C 仅未来节点负责人：我是节点 1 负责人，棒还在节点 0 的 other 手上
+        cls.t_future_node = await cls._make_task(
+            "participated-future-node",
             creator=other,
             current_owner=other,
             current_stage=0,
@@ -938,7 +954,7 @@ class TestListTasksParticipatedViewRealDb(ServiceTestCase):
                 {"owner_id": me, "node_type": StageNodeType.EXECUTION},
             ],
         )
-        # t4 完全无关：creator / 持棒 / 全部节点都不含 me ⇒ 任何视角都不得命中
+        # D 完全无关：creator / 持棒 / 全部节点都不含我 ⇒ 任何视角都不得命中
         cls.t_unrelated = await cls._make_task(
             "participated-unrelated",
             creator=other,
@@ -983,35 +999,57 @@ class TestListTasksParticipatedViewRealDb(ServiceTestCase):
         assert res["success"] is True, res
         return {t["id"] for t in res["tasks"]}
 
-    async def test_participated_hits_creator_handed_off_and_middle_stage_owner(self):
-        """`participated` 三类全中：我建我干 / 我建已交棒 / 我是中间节点负责人。"""
+    async def test_participated_hits_creator_only(self):
+        """A 仅创建人：creator=me、节点全不含我、棒在别人手上 ⇒ 必须命中。"""
         ids = await self._ids(view="participated")
 
-        assert ids == {self.t_holding.id, self.t_handed.id, self.t_middle.id}
-        assert self.t_unrelated.id not in ids, "完全无关的任务不得出现在参与面里"
+        assert self.t_creator_only.id in ids, "「我建已交棒」的单被 AND 掉了（participated 塌陷成 holding）"
+
+    async def test_participated_hits_past_holder(self):
+        """B 仅历史持棒人：我曾是节点 0 负责人，棒已交出 ⇒ 必须命中。"""
+        ids = await self._ids(view="participated")
+
+        assert self.t_past_holder.id in ids, "「我是历史持棒人」的单被 AND 掉了"
+
+    async def test_participated_hits_future_node_owner(self):
+        """C 仅未来节点负责人：我是节点 1 负责人、棒还在节点 0 ⇒ 必须命中。"""
+        ids = await self._ids(view="participated")
+
+        assert self.t_future_node.id in ids, "「我是中间/未来节点负责人」的单被 AND 掉了"
+
+    async def test_participated_excludes_unrelated(self):
+        """D 完全无关的任务不得出现在参与面里（防止视图退化成「全团队」）。"""
+        ids = await self._ids(view="participated")
+
+        assert self.t_unrelated.id not in ids
 
     async def test_holding_only_hits_task_currently_in_my_hand(self):
         """**反向对照**：`holding` 只命中「此刻棒在我手上」的一条。
 
-        没有这条对照，「participated 塌陷成 holding」会以「两个视图都返回非空」的形式
-        静默通过。
+        它在修复前也是绿的 ⇒ 只证明「修复没把 holding 弄坏」，**不能**证明 participated 被修好；
+        两类断言必须分开看。
         """
         ids = await self._ids(view="holding")
 
         assert ids == {self.t_holding.id}
-        assert self.t_handed.id not in ids
-        assert self.t_middle.id not in ids
+        assert self.t_creator_only.id not in ids
+        assert self.t_past_holder.id not in ids
+        assert self.t_future_node.id not in ids
 
-    async def test_participated_is_strict_superset_of_holding_by_exactly_two(self):
-        """`participated ⊋ holding`，且差集**恰为**那两类单（指认差异，不只看非空）。"""
+    async def test_participated_superset_of_holding_by_exactly_three_identities(self):
+        """`holding ⊂ participated`，且差集**恰为那三种身份**（指认差异，不只看非空）。"""
         participated = await self._ids(view="participated")
         holding = await self._ids(view="holding")
 
         assert holding < participated, "participated 必须是 holding 的严格超集"
-        assert participated - holding == {self.t_handed.id, self.t_middle.id}
+        assert participated - holding == {
+            self.t_creator_only.id,
+            self.t_past_holder.id,
+            self.t_future_node.id,
+        }
 
     async def test_participated_total_matches_list(self):
-        """`total`（跨页总数）与列表同一口径：3 条。"""
+        """`total`（跨页总数）与列表同一口径：4 条。"""
         res = await taskService.list_tasks(
             team_id=self.team_id,
             view="participated",
@@ -1021,5 +1059,5 @@ class TestListTasksParticipatedViewRealDb(ServiceTestCase):
             limit=50,
         )
 
-        assert res["count"] == 3
-        assert res["total"] == 3
+        assert res["count"] == 4
+        assert res["total"] == 4
