@@ -7,6 +7,7 @@
 """
 import asyncio
 import json
+import os
 import re
 import threading
 import time
@@ -21,6 +22,67 @@ MOCK_LLM_API_PATH = "/v1/chat/completions"
 MOCK_LLM_ANTHROPIC_PATH = "/v1/messages"
 MOCK_LLM_PORT = 19876
 MOCK_LLM_RESPONSE_DELAY_SEC = 0.05
+
+# ── 消费侧量具（旁路，仅记录；**默认开启**，显式置 MOCK_LLM_CONSUME_LOG=0/false 才关）──
+# 判据 b1 依赖它，默认关 ⇒ 默认配置下判据失效（CI 没有自定义 env）⇒ 这里必须默认开。
+_CONSUME_LOG_ENABLED = os.environ.get("MOCK_LLM_CONSUME_LOG", "1").strip().lower() not in ("0", "false", "off")
+_CONSUME_LOG: list[dict] = []
+_CONSUME_SEQ = 0
+# 候选房间名（逗号分隔）：用于在**原始请求体文本**里做字面匹配，避免依赖 _infer_room_name
+_ROOM_CANDIDATES = [n.strip() for n in os.environ.get("MOCK_LLM_ROOM_NAMES", "").split(",") if n.strip()]
+
+
+def _record_consume(app, room_name, source: str, response, payload_text: str = "",
+                    exhausted: str | None = None) -> None:
+    """记录「这次请求取了哪条预置 / 用了默认响应」。只写内存，不参与任何取值决策。"""
+    global _CONSUME_SEQ
+    if not _CONSUME_LOG_ENABLED:
+        return
+    _CONSUME_SEQ += 1
+    try:
+        preset_id = (response or {}).get("id")
+    except Exception:
+        preset_id = None
+    _CONSUME_LOG.append({
+        "seq": _CONSUME_SEQ,
+        "room": room_name,  # 参与取值决策的房间名（可能不准，仅留证）
+        "payload_rooms": [n for n in _ROOM_CANDIDATES if n in payload_text],  # 字面命中（归属依据）
+        "source": source,  # room / global / default（default = 该房间已注册但队列已耗尽）
+        "exhausted": exhausted,
+        "preset_id": preset_id,
+    })
+
+
+class ConsumeLogHandler(tornado.web.RequestHandler):
+    """GET /consume_log —— 只读返回消费侧记录（量具读数出口）。"""
+
+    async def get(self):
+        self.set_header("Content-Type", "application/json")
+        rejected = [r for r in _CONSUME_LOG if r.get("source") == "reject"]
+        self.write(json.dumps({"enabled": _CONSUME_LOG_ENABLED, "rejected_count": len(rejected),
+                               "records": list(_CONSUME_LOG)}, ensure_ascii=False))
+
+
+class RoomQueuesHandler(tornado.web.RequestHandler):
+    """GET 注册表（房间→剩几条）/ DELETE 反注册并清空。teardown 靠它撤销隔离。"""
+
+    async def get(self):
+        queues = _get_room_queues(self.application)
+        self.set_header("Content-Type", "application/json")
+        self.write(json.dumps({"rooms": {n: q.qsize() for n, q in queues.items()}}, ensure_ascii=False))
+
+    async def delete(self):
+        global _CONSUME_SEQ
+        room_name = (self.get_argument("room", "") or "").strip()
+        queues = _get_room_queues(self.application)
+        queue = queues.pop(room_name, None)
+        # 消费记录随之清空（**用生命周期而非容量上限**：上限会把 b1 要查的记录挤掉 ⇒ 假红）
+        _CONSUME_LOG.clear()
+        _CONSUME_SEQ = 0
+        while queue is not None and not queue.empty():
+            queue.get_nowait()
+        self.set_header("Content-Type", "application/json")
+        self.write(json.dumps({"removed": room_name, "rooms": list(queues)}, ensure_ascii=False))
 
 
 def get_mock_llm_port() -> int:
@@ -164,15 +226,98 @@ def _infer_room_name(
     return room_name
 
 
+def _get_room_queues(app) -> Dict[str, asyncio.Queue]:
+    """取（必要时创建）按房间分流的响应队列表。"""
+    queues = getattr(app, "response_queues", None)
+    if queues is None:
+        queues = {}
+        app.response_queues = queues
+    return queues
+
+
+def _room_queue(app, room_name: Optional[str]) -> Optional[asyncio.Queue]:
+    """按房间名取专属队列；空名或未注册返回 None（= 回落全局，与分流前一致）。"""
+    if not room_name:
+        return None
+    return _get_room_queues(app).get(room_name)
+
+
+_ROOM_KEY_RE = re.compile(r"^\s*roomName:\s*(?P<room>[^\s#]+)\s*$", re.M)
+# ⚠️ 措辞耦合：依赖产品 prompt 文案（`roomName: X` / `【房间《X》】`）。产品改措辞而这里
+# 没跟上 ⇒ 请求「认不出」⇒ 500 `mock_room_unresolved` ⇒ 用例硬红。刻意如此：静默回落
+# `general` 会让「预置被别的房间取走」原地重演（比硬红难查）。改文案必须同步改这里。
+_ROOM_MARK_RES = (
+    re.compile(r"【房间《(?P<room>[^》]{1,80})》】"),
+    re.compile(r"在 (?P<room>[^ ，。,、\n]{1,80}) 房间发言"),
+    re.compile(r"(?P<room>[^ ，。,、《》\s]{1,80}) 房间"),
+)
+
+
+def _resolve_room_for_routing(app, messages, system_text: str, payload_text: str) -> str | None:
+    """严格解析本次请求的房间名；认不出返回 None（调用方 500，不回落 general）。"""
+    texts = [payload_text or ""] + [
+        m.get("content") for m in (messages or []) if isinstance(m.get("content"), str)
+    ]
+    for text in reversed(texts):  # 最近消息优先，避免历史房间名误导
+        if not text:
+            continue
+        m = _ROOM_KEY_RE.search(text)
+        if m:
+            return m.group("room").strip("'\"")
+        for pat in _ROOM_MARK_RES:
+            hit = pat.search(text)
+            if hit:
+                return hit.group("room").strip()
+    # 兜底：已注册房间名在原始请求体里字面命中（分隔符精确，避免 general 命中 general_2）
+    text = payload_text or ""
+    hits = [
+        n for n in _get_room_queues(app)
+        if re.search(r"(?<![\w\u4e00-\u9fff])" + re.escape(n) + r"(?![\w\u4e00-\u9fff])", text)
+    ]
+    return hits[0] if len(hits) == 1 else None
+
+
+def _reject_room_unresolved(handler, app, payload_text: str = "") -> None:
+    """严格模式兜底拒绝：500 + `mock_room_unresolved`（**不静默回落 general**）。
+
+    同时记一条 `source=reject` ⇒ 500 的命中次数与来源可统计（并发下是否误伤可查）。
+    """
+    _record_consume(app, None, "reject", None, payload_text)
+    handler.set_status(500)
+    handler.set_header("Content-Type", "application/json")
+    handler.write(json.dumps({
+        "error_code": "mock_room_unresolved",
+        "detail": "请求体里解析不出房间名（严格模式，不回落 general）",
+    }, ensure_ascii=False))
+
+
+def _route_queue(app, room_name: Optional[str]) -> tuple[Optional[asyncio.Queue], str]:
+    """取值四分：有货⇒(房间队列,"room") / 已注册但空⇒(None,"default") / 其他⇒(全局,"global")。"""
+    if room_name:
+        queue = _get_room_queues(app).get(room_name)
+        if queue is not None:
+            return (queue, "room") if not queue.empty() else (None, "default")
+    return app.response_queue, "global"
+
+
 class SetResponseHandler(tornado.web.RequestHandler):
-    """接收响应并推入队列。支持简化格式，自动补全完整响应。"""
+    """接收响应并推入队列。可选 `room`：推入该房间专属队列并开启房间隔离。"""
 
     async def post(self):
         body = json.loads(self.request.body)
         response = self._normalize_response(body.get("response"))
-        await self.application.response_queue.put(response)
+        room_name = (body.get("room") or "").strip() or None
+        if room_name:
+            queues = _get_room_queues(self.application)
+            queue = queues.get(room_name)
+            if queue is None:
+                queue = asyncio.Queue()
+                queues[room_name] = queue
+            await queue.put(response)
+        else:
+            await self.application.response_queue.put(response)
         self.set_header("Content-Type", "application/json")
-        self.write(json.dumps({"status": "ok"}))
+        self.write(json.dumps({"status": "ok", "room": room_name}))
 
     def _normalize_response(self, response: Dict[str, Any]) -> Dict[str, Any]:
         """将简化格式的响应转换为完整的 OpenAI 格式。
@@ -232,16 +377,20 @@ class SetResponseHandler(tornado.web.RequestHandler):
 
 
 class GetResponseHandler(tornado.web.RequestHandler):
-    """从队列弹出下一个响应。"""
+    """从队列弹出下一个响应；`?room=X` 时只取该房间队列（不误取全局）。"""
 
     async def get(self):
-        queue = self.application.response_queue
-        if queue.empty():
+        room_name = (self.get_argument("room", "") or "").strip() or None
+        if room_name:
+            queue = _room_queue(self.application, room_name)
+        else:
+            queue = self.application.response_queue
+        if queue is None or queue.empty():
             response = None
         else:
             response = await queue.get()
         self.set_header("Content-Type", "application/json")
-        self.write(json.dumps({"response": response}))
+        self.write(json.dumps({"response": response, "room": room_name}))
 
 
 def _to_sse_chunks(response_data: Dict[str, Any]) -> list[str]:
@@ -303,9 +452,11 @@ class ChatCompletionsHandler(tornado.web.RequestHandler):
     async def post(self):
         await asyncio.sleep(MOCK_LLM_RESPONSE_DELAY_SEC)
 
+        body_text = self.request.body.decode("utf-8", "ignore")
         room_name = "general"
         is_stream = False
         messages = []
+        system_prompt = ""
         try:
             body = json.loads(self.request.body)
             messages = body.get("messages", [])
@@ -315,11 +466,22 @@ class ChatCompletionsHandler(tornado.web.RequestHandler):
         except Exception:
             pass
 
-        # 从队列获取响应，队列为空时使用默认响应
-        queue = self.application.response_queue
-        if not queue.empty():
+        # 注册表非空 = 本用例声明了房间隔离：此时房间名必须解析出来，认不出即 500
+        if _get_room_queues(self.application):
+            resolved = _resolve_room_for_routing(self.application, messages, system_prompt, body_text)
+            if resolved is None:
+                _reject_room_unresolved(self, self.application, body_text)
+                return
+            room_name = resolved
+
+        # 从队列获取响应，队列为空时使用默认响应（取值四分见 _route_queue）
+        queue, source = _route_queue(self.application, room_name)
+        if queue is not None and not queue.empty():
             response_data = await queue.get()
+            _record_consume(self.application, room_name, source, response_data, body_text)
         else:
+            _record_consume(self.application, room_name, source, None, body_text,
+                            exhausted=room_name if source == "default" else None)
             with_send = _has_operator_message(messages)
             response_data = _default_openai_response(room_name, with_send=with_send)
 
@@ -340,7 +502,10 @@ class MessagesHandler(tornado.web.RequestHandler):
     async def post(self):
         await asyncio.sleep(MOCK_LLM_RESPONSE_DELAY_SEC)
 
+        body_text = self.request.body.decode("utf-8", "ignore")
         room_name = "general"
+        messages = []
+        system = ""
         try:
             body = json.loads(self.request.body)
             messages = body.get("messages", [])
@@ -349,11 +514,22 @@ class MessagesHandler(tornado.web.RequestHandler):
         except Exception:
             pass
 
-        # 从队列获取响应，队列为空时使用默认响应
-        queue = self.application.response_queue
-        if not queue.empty():
+        # 注册表非空 = 声明了房间隔离：房间名必须解析出来，认不出即 500
+        if _get_room_queues(self.application):
+            resolved = _resolve_room_for_routing(self.application, messages, system, body_text)
+            if resolved is None:
+                _reject_room_unresolved(self, self.application, body_text)
+                return
+            room_name = resolved
+
+        # 从队列获取响应，队列为空时使用默认响应（取值四分见 _route_queue）
+        queue, source = _route_queue(self.application, room_name)
+        if queue is not None and not queue.empty():
             response_data = await queue.get()
+            _record_consume(self.application, room_name, source, response_data, body_text)
         else:
+            _record_consume(self.application, room_name, source, None, body_text,
+                            exhausted=room_name if source == "default" else None)
             response_data = _default_anthropic_response(room_name)
 
         self.set_header("Content-Type", "application/json")
@@ -378,6 +554,8 @@ class MockLLMServer:
         self._server: tornado.httpserver.HTTPServer = None
         self._start_error: Optional[Exception] = None
         self._response_queue: asyncio.Queue = asyncio.Queue()
+        # 按房间分流的响应队列：room -> asyncio.Queue。为空/未注册时全部回落全局队列。
+        self._response_queues: Dict[str, asyncio.Queue] = {}
 
     def start(self) -> None:
         self._started.clear()
@@ -393,8 +571,11 @@ class MockLLMServer:
                     (MOCK_LLM_ANTHROPIC_PATH, MessagesHandler),
                     ("/set_response", SetResponseHandler),
                     ("/get_response", GetResponseHandler),
+                    ("/consume_log", ConsumeLogHandler),
+                    ("/room_queues", RoomQueuesHandler),
                 ])
                 app.response_queue = self._response_queue
+                app.response_queues = self._response_queues
                 self._server = tornado.httpserver.HTTPServer(app)
                 self._server.listen(self.port, MOCK_LLM_HOST)
                 self._ioloop.add_callback(self._started.set)

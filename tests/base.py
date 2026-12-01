@@ -12,6 +12,7 @@ import sys
 import tempfile
 import time
 import unittest.mock as mock
+import urllib.parse
 import urllib.request
 
 import db as db_tool
@@ -471,7 +472,7 @@ class ServiceTestCase:
             cls.mock_llm_server = None
 
     @classmethod
-    def set_mock_response(cls, response: dict) -> None:
+    def set_mock_response(cls, response: dict, room: str | None = None) -> None:
         """设置 Mock LLM Server 的响应，推入队列。
 
         Args:
@@ -479,11 +480,19 @@ class ServiceTestCase:
                 - 简化格式：{"tool_calls": [{"name": "xxx", "arguments": "..."}]}
                 - 简化格式：{"content": "..."}
                 - 完整格式：{"choices": [{"message": {...}}]}
+            room: 目标房间名。给定时推入该房间**专属队列**，只有判定属于该房间的
+                LLM 请求才会消费它（避免并行/多房间场景下响应被别的房间取走）；
+                省略时推入**全局队列**（分流前语义）。⚠️ 给定 `room` 同时开启**房间隔离**：
+                解析不出房间名的请求一律 500 `mock_room_unresolved`（不回落全局），
+                用完必须 `clear_mock_room(room)` 反注册。
         """
         url = f"http://{MOCK_LLM_HOST}:{cls.mock_llm_server.port}/set_response"
+        payload: dict = {"response": response}
+        if room:
+            payload["room"] = room
         req = urllib.request.Request(
             url,
-            data=json.dumps({"response": response}).encode("utf-8"),
+            data=json.dumps(payload).encode("utf-8"),
             headers={"Content-Type": "application/json"},
             method="POST",
         )
@@ -492,19 +501,40 @@ class ServiceTestCase:
                 raise RuntimeError(f"设置 Mock LLM 响应失败: {resp.status}")
 
     @classmethod
-    def get_mock_response(cls) -> dict | None:
+    def get_mock_response(cls, room: str | None = None) -> dict | None:
         """从 Mock LLM Server 响应队列获取下一个响应。
+
+        Args:
+            room: 目标房间名。给定时只从该房间专属队列取；省略时从全局队列取
+                （与分流前一致）。
 
         Returns:
             响应字典，队列为空时返回 None
         """
         url = f"http://{MOCK_LLM_HOST}:{cls.mock_llm_server.port}/get_response"
+        if room:
+            url = f"{url}?room={urllib.parse.quote(room)}"
         req = urllib.request.Request(url, method="GET")
         with _no_proxy_urlopen(req, timeout=2) as resp:
             if resp.status != 200:
                 raise RuntimeError(f"获取 Mock LLM 响应失败: {resp.status}")
             data = json.loads(resp.read().decode("utf-8"))
             return data.get("response")
+
+    @classmethod
+    def get_mock_room_queues(cls) -> dict:
+        """读 Mock Server 的房间队列注册表（房间名 → 剩余条数）。"""
+        url = f"http://{MOCK_LLM_HOST}:{cls.mock_llm_server.port}/room_queues"
+        with _no_proxy_urlopen(urllib.request.Request(url, method="GET"), timeout=2) as resp:
+            return json.loads(resp.read().decode("utf-8"))["rooms"]
+
+    @classmethod
+    def clear_mock_room(cls, room: str) -> None:
+        """反注册该房间专属队列并清空（teardown 必调：注册表进程级，残留会污染后续用例）。"""
+        url = f"http://{MOCK_LLM_HOST}:{cls.mock_llm_server.port}/room_queues?room={urllib.parse.quote(room)}"
+        with _no_proxy_urlopen(urllib.request.Request(url, method="DELETE"), timeout=2) as resp:
+            if resp.status != 200:
+                raise RuntimeError(f"反注册 Mock 房间队列失败: {resp.status}")
 
     @classmethod
     def _load_config(cls):
