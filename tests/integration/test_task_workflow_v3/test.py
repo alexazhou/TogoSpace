@@ -1518,7 +1518,9 @@ class TestReviewFix253(_WorkflowCase):
 
         判据的**确切敏感度**（实测过，别按更宽的理解）：在 `atomic()` 块内、**写库之前**
         插入一次 `_publish_task_changed` ⇒ 本用例转红。把块尾推送挪到块内
-        `append_event` **之后**则观测不到（它先抛，推送不执行），那种挪法本用例拦不住。
+        `append_event` **之后**（M5 实测）⇒ **本用例仍绿**，因为 `append_event` 先抛、
+        推送根本没执行；那种挪法由同组的
+        `test_s3_append_stages_publishes_task_changed_after_commit` 靠推送**顺序**翻转抓住。
         """
         from unittest import mock
 
@@ -1551,7 +1553,9 @@ class TestReviewFix253(_WorkflowCase):
         """#424：`remove_stage_index` 事务内抛异常 ⇒ 回滚，且**不得推送 `TASK_CHANGED`**。
 
         「删节点」比「加节点」更危险：列表若被提前刷新成「节点已删」，而库里节点还在，
-        前端会按已删的链去渲染持棒人。敏感度同上一条（只挡「写库前先推送」）。
+        前端会按已删的链去渲染持棒人。敏感度同上一条：只挡「写库前先推送」；「块内
+        `append_event` 之后」的挪法本用例观测不到（M6 实测仍绿），由同组正常路径用例
+        按推送顺序抓。
         """
         from unittest import mock
 
@@ -1588,6 +1592,9 @@ class TestReviewFix253(_WorkflowCase):
         「只有列表不动」）。删掉这一行推送在 `#424` 之前**全量 3868 全绿**（无任何守护）。
 
         判据咬合力：删掉 `append_stages` 分支的 `_publish_task_changed(...)` ⇒ 本用例转红。
+        另外它顺带挡住「把该推送挪进 `atomic()` 块内、`append_event` 之后」这一类改法
+        （M5 实测：顺序变成 CHANGED 在 EVENT_APPENDED 之前 ⇒ 转红）——回滚用例对那种
+        挪法看不见，这条能看见。
         """
         from unittest import mock
 
@@ -1622,6 +1629,7 @@ class TestReviewFix253(_WorkflowCase):
 
         与上一条同一处缺口（`#424` 之前删掉这行推送也是全量全绿）。
         判据咬合力：删掉 `remove_stage_index` 分支的 `_publish_task_changed(...)` ⇒ 转红。
+        同样顺带挡住「挪进 `atomic()` 块内、`append_event` 之后」（M6 实测转红）。
         """
         from unittest import mock
 
