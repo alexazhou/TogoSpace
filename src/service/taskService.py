@@ -80,6 +80,12 @@ async def _is_claimed(task: GtAgentTask, stages: list) -> bool:
         return False
     if first_stage_status != StageStatus.ACTIVE:
         # 脏值（例如 APPROVED）无法证明「没认领过」，按 fail-closed 处理
+        logger.warning(
+            "首节点状态异常，无法证明「未认领」，按 fail-closed 视为已认领："
+            "task_id=%s, stage_status=%r",
+            task.id,
+            first_stage_status,
+        )
         return True
     try:
         return await gtAgentTaskEventManager.has_claimed_event(task.id)
@@ -1374,9 +1380,7 @@ async def _apply_task_action(
         f"任务动作 {action}：task_id={task.id}, {old_status.value} → {new_status.value}, caller={caller_id}"
     )
 
-    from service import messageBus as _mb
-    from constants import MessageBusTopic as _MBT
-    _mb.publish(_MBT.TASK_CHANGED, task=updated, old_status=old_status.value)
+    _publish_task_changed(updated, old_status.value)
 
     if new_status == TaskStatus.DONE:
         try:

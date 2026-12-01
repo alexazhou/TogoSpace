@@ -226,7 +226,10 @@ def _normalize_schema(node: Any) -> Any:
     1. **`const` → `enum:[v]`**：TypeAdapter 对 `Literal['reviewer_id']` 产
        `{"const": "reviewer_id"}`，而 `_describe` 只会把 `enum` 译成
        「只能取 [...] 之一」，`const` 会退化成「不满足 const 约束」——错误文案降级。
-       涉及参数：`update_task.clear_fields`（`list[Literal['reviewer_id']]`）。
+       涉及参数：原为 `update_task.clear_fields`（`list[Literal['reviewer_id']]`，单值 `Literal`
+       才会产 `const`）。该参数已随 #417「动作动词」收敛移除；当前工具参数中的 `Literal` 均为
+       多值（如 `action` / `view` / `status` / `priority`），直接产 `enum` 不走此分支。
+       本条现为防御性保留：将来若重新引入单值 `Literal` 参数仍然生效。
     2. **null 扁平化**：见 `_flatten_nullable`。
     """
     if not isinstance(node, dict):

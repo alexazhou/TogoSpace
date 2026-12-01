@@ -7,7 +7,7 @@
 # 1. 房间普通轮次激活结束语 (被 promptBuilder / 模板作为兜底引用)
 TURN_CONTEXT_SUFFIX = "你现在可以开始发言（send_chat_msg）或调用工具。在全部完成后，请务必调用 finish_action 结束行动。"
 
-# 2. 协作任务处理 (TODO_TASK) 取消权限文案（被 tools.py 与任务通知共用）
+# 2. 协作任务处理 (TODO_TASK) 取消权限文案（仅 `tools.py` 使用）
 # #417：任务接口收敛为「动作动词」后，这两句不能再教模型传 `new_status`
 # （`update_task` 已无该参数，照旧文案调用必然报 unexpected keyword）。
 TODO_TASK_CANCEL_INSTRUCTION = '- 若需取消，请调用 `update_task` 并传 `action="cancel"`。'
