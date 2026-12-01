@@ -273,7 +273,7 @@
     },
     "taskReviewerLabel": "验收人",
     "taskReviewer": "验收：{id}",
-    "taskWorkflowLabel": "流转节点",
+    "taskWorkflowLabel": "任务步骤",
     "taskWorkflowCreate": "创建",
     "taskWorkflowCreated": "已创建",
     "taskWorkflowWaitingDeps": "等待依赖",
