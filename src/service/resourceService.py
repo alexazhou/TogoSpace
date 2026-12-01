@@ -33,19 +33,22 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import logging
 import os
 import shutil
+import tarfile
 import uuid
 from typing import Callable, Optional
 
 import appPaths
-from constants import SpecialAgent
+from constants import CONTAINER_SELF_MOUNT_PATH, CONTAINER_SHARED_MOUNT_PATH, ExecEnv, SpecialAgent
 from dal.db import gtResourceManager, gtTeamManager
 from exception import TogoException
 from model.coreModel.serviceStatus import ServiceStatusInfo
 from model.dbModel.gtResource import GtResource
 from service import serviceUtil
+from service.containerService.dockerCli import DockerCli, DockerCliError
 from util import configUtil, resourceUtil, workspaceUtil
 
 logger = logging.getLogger(__name__)
@@ -66,6 +69,17 @@ ERR_RESOURCE_DEST_INVALID = "resource_dest_invalid"
 ERR_RESOURCE_EXISTS = "resource_exists"
 ERR_RESOURCE_DELETE_FORBIDDEN = "resource_delete_forbidden"
 ERR_TEAM_NOT_FOUND = "team_not_found"
+ERR_CONTAINER_UNAVAILABLE = "container_unavailable"
+
+#: TAR 头部/填充块的开销余量：判断「超限」时给 `docker cp` 的封装留这点字节，
+#: 免得 50 MB 的文件因为 512 字节对齐块被判成超限。
+_TAR_SLACK_BYTES = 1024 * 1024
+
+#: `docker cp` 单次读容器的超时（秒）。与容器创建的超时同量级。
+_CONTAINER_COPY_TIMEOUT_SEC = 120.0
+
+#: 从容器读数据时的单次读取块。
+_READ_CHUNK = 64 * 1024
 
 #: 配置缺失/非法时的兜底上限（MB）。与 `SettingConfig.max_resource_size_mb` 默认值一致。
 DEFAULT_MAX_RESOURCE_SIZE_MB = 50
@@ -616,4 +630,447 @@ async def delete_all_team_resources(team_id: int) -> dict:
         "records": records,
         "files": len(storage_paths),
         "dir_removed": dir_removed,
+    }
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 容器环境桥接（任务 4）
+#
+# 三路分派，先看路径再看环境：
+#   1. 宿主（`ExecEnv.HOST`）：直接读宿主路径（团队工作目录内）；
+#   2. 受管容器的两个挂载点：`/workspace/self` → `agent_workdir`、
+#      `/workspace/team_shared` → `<team_workdir>/shared`，**映射回宿主处理**，
+#      不绕 docker（挂载点本来就是同一份文件）；`team_shared` 只允许读，不允许写；
+#   3. 容器私有路径 / 外部容器：`docker cp` 的 TAR 流双向传输。
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _under(container_path: str, mount: str) -> Optional[str]:
+    """`container_path` 在 `mount` 之下时返回相对部分（`""` 表示就是挂载点本身）。"""
+    if container_path == mount:
+        return ""
+    prefix = mount.rstrip("/") + "/"
+    if container_path.startswith(prefix):
+        return container_path[len(prefix):]
+    return None
+
+
+def map_container_path_to_host(
+    container_path: str,
+    *,
+    agent_workdir: str,
+    shared_workdir: str,
+) -> tuple[Optional[str], Optional[str]]:
+    """把受管容器的挂载路径映射回宿主，返回 `(宿主路径, 挂载名)`；非挂载返回 `(None, None)`。
+
+    只映射**两个已知挂载点**，不做任何"猜"：
+    - `/workspace/self` → Agent 私有目录；
+    - `/workspace/team_shared` → 团队共享目录。
+    其余路径（`/tmp/x`、`/app/data` 等）属于容器私有空间，必须走 `docker cp`。
+    """
+    relative = _under(container_path, CONTAINER_SELF_MOUNT_PATH)
+    if relative is not None:
+        if not relative:
+            return None, None  # 目录本身不能当文件传
+        return os.path.join(agent_workdir, *relative.split("/")), "self"
+    relative = _under(container_path, CONTAINER_SHARED_MOUNT_PATH)
+    if relative is not None:
+        if not relative:
+            return None, None
+        return os.path.join(shared_workdir, *relative.split("/")), "shared"
+    return None, None
+
+
+def extract_single_tar_member(
+    payload: bytes,
+    *,
+    limit_bytes: int,
+) -> tuple[str, bytes]:
+    """从 `docker cp <cid>:<path> -` 的 TAR 流里取出唯一成员，逐项拦截。
+
+    为什么必须自己解析而不是"解包后看结果"：`docker cp` 对目录、软链接是**正常的
+    成功返回**（它会把目录打包、把软链接打成 symlink 成员）。不先看 Header 的话，
+    `upload_resource('/etc')` 会得到一个"上传成功、内容是空"的假象，而
+    `upload_resource('/工作目录/link_to_setting.json')` 会把 symlink 目标的内容
+    当作资源内容落地——两条路都能绕过宿主侧的 `realpath` 检查（那是宿主路径，
+    压进 TAR 之后就没有路径语义了）。
+    """
+    try:
+        with tarfile.open(fileobj=io.BytesIO(payload), mode="r:") as archive:
+            members = archive.getmembers()
+            if not members:
+                raise TogoException(
+                    error_message="容器内路径不是可上传的文件（空归档）",
+                    error_code=ERR_RESOURCE_SOURCE_INVALID,
+                )
+            if len(members) > 1:
+                raise TogoException(
+                    error_message=(
+                        f"容器内路径不是单个文件（归档含 {len(members)} 个成员），"
+                        "请指定具体文件路径"
+                    ),
+                    error_code=ERR_RESOURCE_SOURCE_INVALID,
+                )
+            member = members[0]
+            if member.isdir():
+                raise TogoException(
+                    error_message=f"不支持上传目录: {member.name}",
+                    error_code=ERR_RESOURCE_SOURCE_INVALID,
+                )
+            if member.issym() or member.islnk():
+                raise TogoException(
+                    error_message=(
+                        f"不支持上传软链接: {member.name}"
+                        "（软链接可以指向容器内任意位置，等同于绕过路径校验）"
+                    ),
+                    error_code=ERR_RESOURCE_SOURCE_INVALID,
+                )
+            if not member.isfile():
+                raise TogoException(
+                    error_message=f"不支持上传非普通文件（设备/管道等）: {member.name}",
+                    error_code=ERR_RESOURCE_SOURCE_INVALID,
+                )
+            if member.size <= 0:
+                raise TogoException(
+                    error_message="资源内容为空，不接受空文件",
+                    error_code=ERR_RESOURCE_EMPTY,
+                )
+            if member.size > limit_bytes:
+                raise TogoException(
+                    error_message=(
+                        f"资源大小 {member.size} 字节超过单文件上限 {limit_bytes} 字节"
+                        f"（{limit_bytes // (1024 * 1024)} MB）"
+                    ),
+                    error_code=ERR_RESOURCE_TOO_LARGE,
+                )
+            extracted = archive.extractfile(member)
+            assert extracted is not None  # isfile() 已保证可解出
+            data = extracted.read()
+    except TogoException:
+        raise
+    except tarfile.TarError as exc:
+        raise TogoException(
+            error_message=f"容器内文件读取失败（TAR 解析错误）: {exc}",
+            error_code=ERR_RESOURCE_SOURCE_INVALID,
+        ) from exc
+
+    if len(data) != member.size:
+        raise TogoException(
+            error_message=(
+                f"容器内文件读取不完整（声明 {member.size} 字节，实读 {len(data)} 字节）"
+            ),
+            error_code=ERR_RESOURCE_SOURCE_INVALID,
+        )
+    # 只取 basename：`docker cp` 会带上容器内的目录结构，落盘名不该沿用。
+    return os.path.basename(member.name) or "resource.bin", data
+
+
+def build_single_file_tar(file_name: str, data: bytes) -> bytes:
+    """构造只含一个普通文件的 TAR，供 `docker cp - <cid>:<dir>` 使用。"""
+    buffer = io.BytesIO()
+    with tarfile.open(fileobj=buffer, mode="w") as archive:
+        info = tarfile.TarInfo(name=file_name)
+        info.size = len(data)
+        info.mode = 0o644
+        archive.addfile(info, io.BytesIO(data))
+    return buffer.getvalue()
+
+
+async def _read_container_tar(
+    cli: DockerCli,
+    container_id: str,
+    container_path: str,
+    *,
+    limit_bytes: int,
+) -> bytes:
+    """`docker cp <cid>:<path> -` 读回 TAR 字节，超过 `limit + 余量` 立即中止。
+
+    **超时与取消都按进程组回收**：直接复用 `DockerCli._terminate`（它处理
+    `start_new_session=True` 的整组 kill + wait 回收），不在这里另写一套。
+    读取是分块的：超过上限就杀掉子进程、不再往下读——否则一个 10 GB 的容器内文件
+    会先把内存吃光再报"超限"。
+    """
+    argv = [cli.binary_path, "cp", f"{container_id}:{container_path}", "-"]
+    process = await asyncio.create_subprocess_exec(
+        *argv,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.PIPE,
+        # 独立进程组：超时要按组杀（docker 派生的孙进程仍持有 stdout 管道）。
+        start_new_session=True,
+    )
+    hard_cap = limit_bytes + _TAR_SLACK_BYTES
+    collected = bytearray()
+    try:
+        while True:
+            chunk = await asyncio.wait_for(
+                process.stdout.read(_READ_CHUNK), timeout=_CONTAINER_COPY_TIMEOUT_SEC
+            )
+            if not chunk:
+                break
+            collected += chunk
+            if len(collected) > hard_cap:
+                await DockerCli._terminate(process)
+                raise TogoException(
+                    error_message=(
+                        f"容器内文件超过单文件上限 {limit_bytes} 字节"
+                        f"（{limit_bytes // (1024 * 1024)} MB），已中止读取"
+                    ),
+                    error_code=ERR_RESOURCE_TOO_LARGE,
+                )
+        stderr_bytes = await asyncio.wait_for(
+            process.stderr.read(), timeout=_CONTAINER_COPY_TIMEOUT_SEC
+        )
+        await asyncio.wait_for(process.wait(), timeout=_CONTAINER_COPY_TIMEOUT_SEC)
+    except asyncio.TimeoutError:
+        await DockerCli._terminate(process)
+        raise TogoException(
+            error_message=f"从容器读取文件超时（{_CONTAINER_COPY_TIMEOUT_SEC}s）: {container_path}",
+            error_code=ERR_CONTAINER_UNAVAILABLE,
+        ) from None
+    except asyncio.CancelledError:
+        await DockerCli._terminate(process)
+        raise
+    except BaseException:
+        await DockerCli._terminate(process)
+        raise
+
+    if process.returncode != 0:
+        message = (stderr_bytes or b"").decode("utf-8", errors="replace").strip()
+        raise TogoException(
+            error_message=(
+                f"容器内文件读取失败（docker cp 退出码 {process.returncode}）"
+                f"{': ' + message if message else ''}"
+            ),
+            error_code=ERR_RESOURCE_SOURCE_INVALID,
+        )
+    return bytes(collected)
+
+
+def _container_target(agent_id: int) -> tuple[ExecEnv, Optional[str]]:
+    """读取 Agent 当前执行环境；容器环境必须带容器 ID。"""
+    from service import agentService  # 延迟导入：避免与 funcToolService 形成导入环
+
+    state = agentService.get_exec_env_state(agent_id)
+    if state.exec_env != ExecEnv.CONTAINER:
+        return ExecEnv.HOST, None
+    if not state.current_container_id:
+        raise TogoException(
+            error_message=f"Agent {agent_id} 处于容器环境但缺少容器 ID，无法定位文件",
+            error_code=ERR_CONTAINER_UNAVAILABLE,
+        )
+    return ExecEnv.CONTAINER, state.current_container_id
+
+
+def _docker_cli() -> DockerCli:
+    from service import containerService  # 延迟导入：保持模块导入期无 docker 依赖
+
+    return containerService.get_cli()
+
+
+async def _upload_from_container(
+    *,
+    team_id: int,
+    creator_id: int,
+    container_id: str,
+    container_path: str,
+    resource_path: Optional[str],
+    description: str,
+    mime_type: Optional[str],
+    limit_bytes: int,
+) -> GtResource:
+    payload = await _read_container_tar(
+        _docker_cli(), container_id, container_path, limit_bytes=limit_bytes
+    )
+    source_name, data = extract_single_tar_member(payload, limit_bytes=limit_bytes)
+    return await _ingest(
+        team_id=team_id,
+        creator_id=creator_id,
+        resource_path=resource_path,
+        source_name=source_name,
+        description=description,
+        declared_mime=mime_type,
+        writer=lambda path: _write_bytes(path, data),
+    )
+
+
+async def upload_from_agent(
+    *,
+    team_id: int,
+    creator_id: int,
+    agent_id: int,
+    file_path: str,
+    agent_workdir: str,
+    resource_path: Optional[str] = None,
+    description: str = "",
+    mime_type: Optional[str] = None,
+) -> GtResource:
+    """Agent 侧上传的统一入口：按执行环境与路径分派（见本节开头的三路分派）。"""
+    exec_env, container_id = _container_target(agent_id)
+    if exec_env == ExecEnv.HOST:
+        return await upload_from_host_path(
+            team_id=team_id,
+            creator_id=creator_id,
+            file_path=file_path,
+            resource_path=resource_path,
+            description=description,
+            mime_type=mime_type,
+        )
+
+    assert container_id is not None
+    shared_workdir = workspaceUtil.resolve_shared_workdir(await _team_workdir(team_id))
+    host_path, mount = map_container_path_to_host(
+        file_path, agent_workdir=agent_workdir, shared_workdir=shared_workdir
+    )
+    if mount is not None:
+        assert host_path is not None
+        # 挂载点就是同一份文件：直接按宿主路径处理，不必绕 docker。
+        # `resource_path` 传原值（不拿容器路径兜底）：`/workspace/self/x` 是容器内部
+        # 布局，漏进逻辑路径会让同一次上传在容器/宿主两种环境下得到不同的路径。
+        return await upload_from_host_path(
+            team_id=team_id,
+            creator_id=creator_id,
+            file_path=host_path,
+            resource_path=resource_path,
+            description=description,
+            mime_type=mime_type,
+        )
+
+    if not os.path.isabs(file_path):
+        raise TogoException(
+            error_message=(
+                f"容器内上传必须使用绝对路径（收到相对路径 {file_path!r}）："
+                "相对路径会按容器的工作目录解释，宿主侧无法判定它到底指向哪里"
+            ),
+            error_code=ERR_RESOURCE_SOURCE_INVALID,
+        )
+    return await _upload_from_container(
+        team_id=team_id,
+        creator_id=creator_id,
+        container_id=container_id,
+        container_path=file_path,
+        resource_path=resource_path,
+        description=description,
+        mime_type=mime_type,
+        limit_bytes=max_resource_size_bytes(),
+    )
+
+
+async def _container_path_exists(cli: DockerCli, container_id: str, path: str) -> bool:
+    """`docker exec test -e`：退出码 1 表示不存在（不算错误），其余错误照抛。"""
+    try:
+        await cli.run(["exec", container_id, "test", "-e", path], timeout_sec=30.0)
+        return True
+    except DockerCliError as exc:
+        if exc.returncode == 1:
+            return False
+        raise TogoException(
+            error_message=f"容器内路径探测失败: {exc.error_message}",
+            error_code=ERR_CONTAINER_UNAVAILABLE,
+        ) from exc
+
+
+async def download_to_agent_env(
+    *,
+    team_id: int,
+    agent_id: int,
+    agent_workdir: str,
+    resource_id: int,
+    dest_path: Optional[str] = None,
+    overwrite: bool = False,
+) -> dict:
+    """Agent 侧下载的统一入口：宿主 / 受管容器挂载 / 容器私有路径三路分派。"""
+    resource = await _require_resource(team_id, resource_id)
+    exec_env, container_id = _container_target(agent_id)
+    if exec_env == ExecEnv.HOST:
+        return await download_to_agent(
+            team_id=team_id,
+            agent_workdir=agent_workdir,
+            resource_id=resource_id,
+            dest_path=dest_path,
+            overwrite=overwrite,
+        )
+
+    assert container_id is not None
+    shared_workdir = workspaceUtil.resolve_shared_workdir(await _team_workdir(team_id))
+    default_name = resource.resource_path.rsplit("/", 1)[-1]
+    raw_target = dest_path or default_name
+    host_path, mount = map_container_path_to_host(
+        raw_target, agent_workdir=agent_workdir, shared_workdir=shared_workdir
+    )
+    if mount == "shared":
+        raise TogoException(
+            error_message=(
+                "`/workspace/team_shared` 是团队共享目录，不允许写入资源"
+                "（请下载到 `/workspace/self` 下）"
+            ),
+            error_code=ERR_RESOURCE_DEST_INVALID,
+        )
+    if mount == "self":
+        assert host_path is not None
+        return await download_to_agent(
+            team_id=team_id,
+            agent_workdir=agent_workdir,
+            resource_id=resource_id,
+            dest_path=host_path,
+            overwrite=overwrite,
+        )
+    if not os.path.isabs(raw_target):
+        # 相对路径默认落在 Agent 私有工作区（与宿主环境语义一致）
+        return await download_to_agent(
+            team_id=team_id,
+            agent_workdir=agent_workdir,
+            resource_id=resource_id,
+            dest_path=raw_target,
+            overwrite=overwrite,
+        )
+
+    return await _download_to_container(
+        resource=resource,
+        container_id=container_id,
+        container_path=raw_target,
+        overwrite=overwrite,
+    )
+
+
+async def _download_to_container(
+    *,
+    resource: GtResource,
+    container_id: str,
+    container_path: str,
+    overwrite: bool,
+) -> dict:
+    """把资源文件以 TAR 流送进容器（`docker cp - <cid>:<dir>`）。"""
+    source = blob_path(resource.storage_rel_path)
+    if not os.path.isfile(source):
+        raise TogoException(
+            error_message=f"资源文件已丢失，请重新上传: {resource.resource_path}",
+            error_code=ERR_RESOURCE_BLOB_MISSING,
+        )
+    cli = _docker_cli()
+    if not overwrite and await _container_path_exists(cli, container_id, container_path):
+        raise TogoException(
+            error_message=f"容器内目标已存在，如需覆盖请显式开启 overwrite: {container_path}",
+            error_code=ERR_RESOURCE_EXISTS,
+        )
+
+    file_name = os.path.basename(container_path) or resource.resource_path.rsplit("/", 1)[-1]
+    data = await asyncio.to_thread(lambda: open(source, "rb").read())
+    tar_bytes = build_single_file_tar(file_name, data)
+    target_dir = os.path.dirname(container_path) or "/"
+    try:
+        await cli.run(
+            ["cp", "-", f"{container_id}:{target_dir}"],
+            timeout_sec=_CONTAINER_COPY_TIMEOUT_SEC,
+            stdin_data=tar_bytes,
+        )
+    except DockerCliError as exc:
+        raise TogoException(
+            error_message=f"写入容器失败: {exc.error_message}",
+            error_code=ERR_CONTAINER_UNAVAILABLE,
+        ) from exc
+    return {
+        "resource": resource.to_json(),
+        "path": f"{container_id}:{container_path}",
+        "container_id": container_id,
     }
