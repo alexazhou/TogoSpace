@@ -3522,3 +3522,275 @@ async def memory_update(
         return {"success": True, "id": detail.id, "title": detail.title}
     except TogoException as exc:
         return _tool_error_result(exc)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 团队资源（#434，设计 docs/.../step2 §4.1）
+#
+# 五个工具全部 `ToolVisibility.BOTH`：模型可直调，`console` 经 `resource` 子命令
+# 转发到同一份实现（转发链只有入口 → 原工具一跳，权限判定仍按各自类目走）。
+# `_context` 提供 `team_id` / `agent_id`：资源是团队级数据，缺上下文直接拒。
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+def _require_resource_context(_context: "ToolCallContext | None") -> tuple[int, int]:
+    """取资源工具需要的 `(team_id, agent_id)`；缺上下文直接拒绝调用。"""
+    if _context is None or _context.agent_id is None or _context.team_id is None:
+        raise TogoException("资源工具需要在 Agent 上下文中调用（缺少有效的 agent_id / team_id）")
+    return _context.team_id, _context.agent_id
+
+
+def _agent_workdir(agent_id: int) -> str:
+    """当前 Agent 在宿主上的私有工作目录（容器内对应 `/workspace/self`）。
+
+    动态导入 `agentService`：`tools.py` 被 `funcToolService` 导入，而 `agentService`
+    又导入 `funcToolService`，顶层互导成环。
+    """
+    from service import agentService
+
+    return agentService.get_agent(agent_id).agent_workdir
+
+
+@tool(
+    visibility=ToolVisibility.BOTH,
+    console=(
+        ConsoleCommand(
+            "resource",
+            "upload",
+            args=(
+                Arg(Target("file_path", type=str), positional=True, required=True),
+                Arg(Target("resource_path"), alias="path"),
+                Arg(Target("description")),
+            ),
+        ),
+    ),
+)
+async def upload_resource(
+    file_path: str,
+    resource_path: Optional[str] = None,
+    description: Optional[str] = None,
+    _context: "ToolCallContext" = None,
+) -> dict[str, Any]:
+    """把你所在团队的工作目录里的一个文件上传为团队资源（其他成员与管理后台都能看到）。
+
+    上传走「临时盘 → 原子移动 → 写库」，失败不会留下孤儿文件；同一路径重复上传是
+    **新增一条资源**，不覆盖旧资源（资源只读不覆盖）。
+
+    Args:
+        file_path: 要上传的文件路径。宿主环境下必须位于团队工作目录内；容器环境下
+            用 `/workspace/self/...`（个人目录）、`/workspace/team_shared/...`（团队共享）
+            或容器内的绝对路径（如 `/tmp/report.csv`）。
+        resource_path: 资源的逻辑路径，省略或以 `/` 结尾时自动用源文件名补全，
+            例如 `/reports/q4/` 会变成 `/reports/q4/<文件名>`。
+        description: 可选说明，便于其他人理解这个资源的用途。
+    """
+    from service import resourceService
+
+    try:
+        team_id, agent_id = _require_resource_context(_context)
+        resource = await resourceService.upload_from_agent(
+            team_id=team_id,
+            creator_id=agent_id,
+            agent_id=agent_id,
+            file_path=str(file_path or ""),
+            agent_workdir=_agent_workdir(agent_id),
+            resource_path=resource_path,
+            description=description or "",
+        )
+        return {
+            "success": True,
+            "resource": resource.to_json(),
+            "message": f"已上传为资源 #{resource.id}: {resource.resource_path}",
+        }
+    except TogoException as exc:
+        return _tool_error_result(exc)
+    except Exception as exc:
+        logger.warning("upload_resource 失败: %s", exc, exc_info=True)
+        return toolResult.failure(f"上传失败: {exc}")
+
+
+@tool(
+    visibility=ToolVisibility.BOTH,
+    console=(
+        ConsoleCommand(
+            "resource",
+            "ls",
+            args=(
+                Arg(Target("prefix"), alias="p"),
+                Arg(Target("mime_type"), alias="mime"),
+                # `-1` 是 Operator 的创建者 id ⇒ 不能按「正整数 id」收敛（见 Target 文档）
+                Arg(Target("creator_id", type=int, allow_non_positive=True), alias="creator"),
+                Arg(Target("keyword"), alias="kw"),
+                # 第一页是 `--offset 0` ⇒ 同样不能按正整数收敛
+                Arg(Target("offset", allow_non_positive=True)),
+            ),
+        ),
+    ),
+)
+async def list_resources(
+    prefix: Optional[str] = None,
+    mime_type: Optional[str] = None,
+    creator_id: Optional[int] = None,
+    keyword: Optional[str] = None,
+    limit: int = 50,
+    offset: int = 0,
+    _context: "ToolCallContext" = None,
+) -> dict[str, Any]:
+    """列出团队已上传的资源（最新在前），可按路径前缀、类型、创建者、关键词筛选。
+
+    返回 `resources`（本页条目）与 `total`（**符合筛选条件的总条数**，不是本页条数）。
+
+    Args:
+        prefix: 逻辑路径前缀，如 `/reports` 会命中 `/reports/q4/a.csv`；按字面匹配，
+            `_` 与 `%` 不会被当成通配符。
+        mime_type: MIME 类型前缀，如 `image/` 列出全部图片。
+        creator_id: 只看某个成员上传的资源（`-1` 表示 Operator）。
+        keyword: 在路径与说明里做关键词搜索。
+        limit: 本页最多返回条数（默认 50，最大 200）。
+        offset: 跳过前多少条，翻页用。
+    """
+    from service import resourceService
+
+    try:
+        team_id, _ = _require_resource_context(_context)
+        limit = max(1, min(200, int(limit)))
+        offset = max(0, int(offset))
+        page = await resourceService.list_resources(
+            team_id,
+            prefix=prefix,
+            mime_type=mime_type,
+            creator_id=creator_id,
+            keyword=keyword,
+            limit=limit,
+            offset=offset,
+        )
+        return {
+            "success": True,
+            "resources": page["items"],
+            "count": len(page["items"]),
+            "total": page["total"],
+            "limit": page["limit"],
+            "offset": page["offset"],
+        }
+    except TogoException as exc:
+        return _tool_error_result(exc)
+    except Exception as exc:
+        logger.warning("list_resources 失败: %s", exc, exc_info=True)
+        return toolResult.failure(f"查询资源失败: {exc}")
+
+
+@tool(
+    visibility=ToolVisibility.BOTH,
+    console=(
+        ConsoleCommand(
+            "resource",
+            "get",
+            args=(Arg(Target("resource_id", type=int), positional=True, required=True),),
+        ),
+    ),
+)
+async def get_resource(resource_id: int, _context: "ToolCallContext" = None) -> dict[str, Any]:
+    """按 ID 查询一条团队资源的元数据（不含文件内容；内容用 `download_resource` 取）。
+
+    Args:
+        resource_id: 资源 ID（正整数）。跨团队或不存在一律返回 `resource_not_found`。
+    """
+    from service import resourceService
+
+    try:
+        team_id, _ = _require_resource_context(_context)
+        return {"success": True, "resource": await resourceService.get_resource(team_id, int(resource_id))}
+    except TogoException as exc:
+        return _tool_error_result(exc)
+    except Exception as exc:
+        logger.warning("get_resource 失败: %s", exc, exc_info=True)
+        return toolResult.failure(f"查询资源失败: {exc}")
+
+
+@tool(
+    visibility=ToolVisibility.BOTH,
+    console=(
+        ConsoleCommand(
+            "resource",
+            "download",
+            args=(
+                Arg(Target("resource_id", type=int), positional=True, required=True),
+                Arg(Target("dest_path"), alias="dest"),
+                Arg(Target("overwrite")),
+            ),
+        ),
+    ),
+)
+async def download_resource(
+    resource_id: int,
+    dest_path: Optional[str] = None,
+    overwrite: bool = False,
+    _context: "ToolCallContext" = None,
+) -> dict[str, Any]:
+    """把一条团队资源的文件复制到你的工作区，返回落地路径。
+
+    Args:
+        resource_id: 资源 ID（正整数）。
+        dest_path: 落地路径。省略时用资源路径的文件名，落在你的私有工作目录里；
+            相对路径相对该目录，绝对路径也必须在其中。
+        overwrite: 目标已存在时是否覆盖（默认 False，此时报 `resource_exists`）。
+    """
+    from service import resourceService
+
+    try:
+        team_id, agent_id = _require_resource_context(_context)
+        result = await resourceService.download_to_agent_env(
+            team_id=team_id,
+            agent_id=agent_id,
+            agent_workdir=_agent_workdir(agent_id),
+            resource_id=int(resource_id),
+            dest_path=dest_path,
+            overwrite=bool(overwrite),
+        )
+        return {
+            "success": True,
+            "resource": result["resource"],
+            "path": result["path"],
+            "message": f"已下载到 {result['path']}",
+        }
+    except TogoException as exc:
+        return _tool_error_result(exc)
+    except Exception as exc:
+        logger.warning("download_resource 失败: %s", exc, exc_info=True)
+        return toolResult.failure(f"下载失败: {exc}")
+
+
+@tool(
+    visibility=ToolVisibility.BOTH,
+    console=(
+        ConsoleCommand(
+            "resource",
+            "rm",
+            args=(Arg(Target("resource_id", type=int), positional=True, required=True),),
+        ),
+    ),
+)
+async def delete_resource(resource_id: int, _context: "ToolCallContext" = None) -> dict[str, Any]:
+    """删除一条团队资源（库记录与磁盘文件一起删）。你只能删自己上传的资源。
+
+    Args:
+        resource_id: 资源 ID（正整数）。删别人的资源会返回 `resource_delete_forbidden`。
+    """
+    from service import resourceService
+
+    try:
+        team_id, agent_id = _require_resource_context(_context)
+        result = await resourceService.delete_resource(
+            team_id=team_id, resource_id=int(resource_id), actor_id=agent_id
+        )
+        return {
+            "success": True,
+            "deleted": result["deleted"],
+            "blob_removed": result["blob_removed"],
+            "message": f"资源 #{resource_id} 已删除",
+        }
+    except TogoException as exc:
+        return _tool_error_result(exc)
+    except Exception as exc:
+        logger.warning("delete_resource 失败: %s", exc, exc_info=True)
+        return toolResult.failure(f"删除失败: {exc}")

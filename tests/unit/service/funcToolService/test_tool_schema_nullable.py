@@ -83,6 +83,11 @@ NON_OPTIONAL_BUT_DEFAULTED: list[tuple[str, str]] = [
     ("save_mcp_server", "overwrite"),
     ("list_mcp_servers", "kind"),
     ("set_mcp_server_enabled", "enable"),
+    # #434 团队资源：`overwrite` / `limit` / `offset` 有默认值且注解**不含 None**
+    # （null ≡ 非法输入，由 schema 拒绝；不是 PATCH 语义）。
+    ("download_resource", "overwrite"),
+    ("list_resources", "limit"),
+    ("list_resources", "offset"),
 ]
 
 #: 任务单 §4.2 的 41 个 `Optional` 字段 + #196 新增的 21 个 = 62 个，#198 再 +1
@@ -240,6 +245,14 @@ OPTIONAL_WITH_DEFAULT: list[tuple[str, str]] = [
     ("list_mcp_servers", "extra"),
     ("list_mcp_servers", "tool"),
     ("set_mcp_server_enabled", "name"),
+    # #434 团队资源：7 个 Optional + None 默认参数（upload 2 / list 4 / download 1）。
+    ("upload_resource", "resource_path"),
+    ("upload_resource", "description"),
+    ("list_resources", "prefix"),
+    ("list_resources", "mime_type"),
+    ("list_resources", "creator_id"),
+    ("list_resources", "keyword"),
+    ("download_resource", "dest_path"),
 ]
 
 
@@ -554,14 +567,16 @@ def test_field_lists_match_signatures() -> None:
     # #315 P0（变化 a）：删掉 4 个 `overwrite`（字段已删）⇒ 26 → 22。
     # #417：-2（`list_tasks.include_upcoming` / `list_tasks.mine` 随 v2 兼容层删除）
     #       +1（`create_task.hold_on_create` 取代 `status="ON_HOLD"`）⇒ 22 → 21。
-    assert len(NON_OPTIONAL_BUT_DEFAULTED) == 21
+    # #434：+3（`download_resource.overwrite` / `list_resources.limit` / `.offset`）⇒ 24。
+    assert len(NON_OPTIONAL_BUT_DEFAULTED) == 24
     # #314：88 - 3（`mcp_call` 的 args/extra/tool）+ 6（`openapi_call` / `graphql_call`
     # 各 3 个同名字段）= 91。
     # #315 P0（变化 a）：`save_*` 拆分后 Optional+默认参数 91 → 99。
     # #417：-10（`create_task.reviewer_id/stages/status`、`list_tasks.assignee/reviewer/scope`、
     #       `update_task.clear_fields/new_status/reviewer_id/workflow_action` 删除）
     #       +3（`list_tasks.view`/`owner_id`、`update_task.action` 新增）⇒ 99 → 92。
-    assert len(OPTIONAL_WITH_DEFAULT) == 92
+    # #434：+7（团队资源 upload 2 / list 4 / download 1）⇒ 92 → 99。
+    assert len(OPTIONAL_WITH_DEFAULT) == 99
 
 
 def test_field_lists_cover_every_optional_param() -> None:
@@ -897,7 +912,13 @@ async def test_optional_enum_param_keeps_null_accepted() -> None:
 # 复核方式：在 `5b3d8a54` 的父节点（`0a20b575`）与改后代码上各现算结构化快照并 diff，
 # 变化的工具只有 `["create_task","update_task","list_tasks"]`。
 # #432：`console` 的 `command` 示例换掉 `--remove-field` 死链（模型照抄必报 `unknown_option`）⇒ digest 重算；工具数 49 / 参数数 155 / required 全部不变，只动 `console.parameters.command.description` 一处。
-BASELINE_TEXT_DIGEST = "f65209579cd75eb856e6f6bc10e8541c389d0171de1b30129eef5fe64d5ac628"
+# #434 重算（`f6520957…` → `fc921e10…`）：团队资源五工具（`upload_resource` 3 参 /
+# `list_resources` 6 参 / `get_resource` 1 参 / `download_resource` 3 参 /
+# `delete_resource` 1 参）。**工具数 49 → 54、参数数 155 → 169**（+5 工具 / +14 参数，
+# 其中 required +4：`upload_resource.file_path` 与三个 `resource_id`；余 10 项为可选）。
+# 变的是「新增 5 个模型可见工具」，不是既有工具的文案改写 —— 复核方式：在 `7bc459ad`
+# 与改后代码上各现算结构化快照并 diff，差异键集应恰好是这 5 个工具名。
+BASELINE_TEXT_DIGEST = "fc921e10040ecb27b6c47041482577833f92ebbc33970744f681e6037659886f"
 
 
 def _text_digest() -> tuple[str, int, int]:
@@ -949,8 +970,9 @@ def test_descriptions_and_required_do_not_drift() -> None:
     # 142 − 6 + 5 + 5。来历见 `BASELINE_TEXT_DIGEST` 上方注释。
     # #315 P0：45→49 工具 / 146→163 参数（`save_*` 拆分：+8 工具、−4 `overwrite`、
     # +10 项 create_* 必填、+4 项 `*_id` 定位，余为各工具可选参数）。
-    assert tools == 49, tools
-    assert params == 155, params
+    # #434：49 → 54 工具 / 155 → 169 参数（团队资源五工具，来历见 BASELINE_TEXT_DIGEST 上方）。
+    assert tools == 54, tools
+    assert params == 169, params
     assert digest == BASELINE_TEXT_DIGEST, (
         "description 或 required 与基线不一致（摘要变化）。\n"
         "若确为有意变更，请先确认「模型看到的接口说明确实该变」，再更新本文件的 "

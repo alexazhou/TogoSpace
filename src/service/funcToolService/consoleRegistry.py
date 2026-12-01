@@ -21,7 +21,7 @@ from .toolSpec import Arg, ConsoleCommand, ToolSpec, declared_tools, resolve_eff
 #: 资源词的**展示顺序**（help 摘要与 `by_resource` 只影响可读性，不影响路由）。
 #: 放在这里而不是由 `tools.py` 的声明顺序决定：声明顺序会随代码整理抖动，help 每抖一次
 #: 都像「命令变了」，而模型看到的摘要会跟着变。
-RESOURCE_ORDER: tuple[str, ...] = ("dept", "agent", "room", "role", "task", "container", "time", "reload")
+RESOURCE_ORDER: tuple[str, ...] = ("dept", "agent", "room", "role", "task", "resource", "container", "time", "reload")
 
 #: 动作词的**展示顺序**（`ls / get / create / update / rm / 其余`）。
 ACTION_ORDER: tuple[str, ...] = ("ls", "get", "create", "update", "rm")
@@ -198,6 +198,16 @@ class ResolvedCommand:
         return tuple(name for name in required if name != "_context")
 
     # -- 选项面 -------------------------------------------------------------
+    @functools.cached_property
+    def non_positive_params(self) -> frozenset[str]:
+        """允许 0 / 负数的**整数**参数真名（`Target.allow_non_positive` 声明，见 toolSpec）。
+
+        只有这里列出的参数绕过「integer ⇒ 正整数」的收敛；其余整数参数的 id 语义不变。
+        """
+        return frozenset(
+            arg.target.name for arg in self.decl.args if arg.target.allow_non_positive
+        )
+
     @functools.cached_property
     def alias_map(self) -> dict[str, str]:
         """`Arg.alias` 声明 → 「别名 → 真名」映射（取代 `_OPTION_ALIASES`）。"""
@@ -408,6 +418,11 @@ def _validate_arg(cmd: ResolvedCommand, arg: Arg, *, seen_positional: list[Arg])
                 raise ValueError(
                     f"`{cmd.key}` 的位置参数 {name!r} 声明类型 {declared.__name__} 与 schema 类型 {schema_kind!r} 不一致。"
                 )
+    if arg.target.allow_non_positive and schema_kind != "integer":
+        raise ValueError(
+            f"`{cmd.key}` 的 {name!r} 声明了 allow_non_positive，但 schema 类型是 "
+            f"{schema_kind!r}（该例外只对 integer 参数有意义）。"
+        )
     if arg.alias:
         if arg.positional:
             raise ValueError(f"`{cmd.key}` 的 {name!r} 是位置参数，不能声明别名 {arg.alias!r}。")

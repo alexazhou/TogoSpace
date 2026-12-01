@@ -17,7 +17,8 @@
    - D2 关闭时 `BOTH` **统一**降 `CONSOLE_ONLY`（废止 #187 裁定②），也就是 `task` 四工具
      与 MCP 注册表四工具不再豁免。
    除这两条，其余工具的两侧可见性必须与基线逐项全等。
-3. **数量自检**：28 `BOTH` + 3 `CONSOLE_ONLY` + 18 `TOOL_ONLY` = 49。
+3. **数量自检**：28 `BOTH` + 3 `CONSOLE_ONLY` + 18 `TOOL_ONLY` = 49；
+   #434 起再 +5 个 `BOTH`（团队资源）⇒ 33 / 3 / 18 = 54。
 
 若本文件与实现不一致，**先怀疑实现**（这正是不许派生的理由）；确认实现无误后再回来
 改字面表，并在报告里写明改动原因。
@@ -82,6 +83,12 @@ EXPECTED_DECLARED: dict[str, ToolVisibility] = {
     "list_tasks": _BOTH,
     "list_task_events": _TOOL_ONLY,   # 基线即 TOOL_ONLY（console 无对应命令）
     "get_task_event": _TOOL_ONLY,     # 同上
+    # --- 团队资源（resource，#434）----------------------------------------
+    "upload_resource": _BOTH,
+    "list_resources": _BOTH,
+    "get_resource": _BOTH,
+    "download_resource": _BOTH,
+    "delete_resource": _BOTH,
     # --- MCP 注册表（D2 关闭时收敛）--------------------------------------
     "save_mcp_server": _BOTH,
     "delete_mcp_server": _BOTH,
@@ -165,11 +172,12 @@ def d2_on(monkeypatch: pytest.MonkeyPatch) -> None:
 # 清单本身
 # ---------------------------------------------------------------------------
 
-def test_inventory_is_exactly_49_tools():
-    """工具清单恰好是表里这 49 个：不多（漏报收敛面）不少（表过时）。"""
+def test_inventory_is_exactly_54_tools():
+    """工具清单恰好是表里这 54 个：不多（漏报收敛面）不少（表过时）。"""
     declared = {d.name for d in toolSpec.declared_tools()}
 
-    assert len(declared) == 49, f"声明工具数 = {len(declared)}，设计 §7-P0 规定 49"
+    # 49 → 54：#434 新增团队资源五工具（设计 step2 §4.1）。
+    assert len(declared) == 54, f"声明工具数 = {len(declared)}，P0 49 + #434 5 = 54"
     assert declared == set(EXPECTED_DECLARED), (
         f"未登记的工具: {sorted(declared - set(EXPECTED_DECLARED))}；"
         f"表里已消失的工具: {sorted(set(EXPECTED_DECLARED) - declared)}"
@@ -177,15 +185,16 @@ def test_inventory_is_exactly_49_tools():
 
 
 def test_expected_table_distribution():
-    """28 BOTH + 3 CONSOLE_ONLY + 18 TOOL_ONLY = 49（字面表自洽）。"""
+    """33 BOTH + 3 CONSOLE_ONLY + 18 TOOL_ONLY = 54（字面表自洽）。"""
     counts = {v: 0 for v in ToolVisibility}
     for visibility in EXPECTED_DECLARED.values():
         counts[visibility] += 1
 
-    assert counts[_BOTH] == 28
+    # #434：BOTH 28 → 33（团队资源五工具），其余两组不变 ⇒ 49 → 54。
+    assert counts[_BOTH] == 33
     assert counts[_CONSOLE_ONLY] == 3
     assert counts[_TOOL_ONLY] == 18
-    assert sum(counts.values()) == 49
+    assert sum(counts.values()) == 54
 
 
 def test_container_group_is_exactly_the_6_known_tools():
@@ -264,7 +273,7 @@ def test_d2_on_keeps_these_8_model_visible(name: str, d2_on: None):
 def test_former_187_exemption_is_abolished(d2_off: None):
     """#187 裁定②的 8 个豁免对象现在**也在**收敛集合内（设计 §4.3 / 变化 d）。
 
-    两侧差异的集合精确 = 28 个 `BOTH`（旧代码里只有 16 个会收敛，task 四 + mcp 四被
+    两侧差异的集合精确 = 33 个 `BOTH`（#434 前是 28；旧代码里只有 16 个会收敛，task 四 + mcp 四被
     按名字豁免）。新规则是「所有 BOTH 一律收敛」，所以这 8 个必然落在差异集合中，
     且不能有额外的 `TOOL_ONLY` / `CONSOLE_ONLY` 工具被顺手改写。
     """
@@ -275,7 +284,8 @@ def test_former_187_exemption_is_abolished(d2_off: None):
         and toolSpec.resolve_effective_visibility(declared) == _CONSOLE_ONLY
     }
 
-    assert len(converged) == 28, f"收敛集合应等于 28 个 BOTH，实测 {len(converged)}"
+    # 28 → 33：#434 团队资源五工具也是 BOTH，同样统一收敛。
+    assert len(converged) == 33, f"收敛集合应等于 33 个 BOTH，实测 {len(converged)}"
     assert set(D2_RECLASSIFIED) <= converged, (
         f"这些旧豁免工具没有收敛: {sorted(set(D2_RECLASSIFIED) - converged)}"
     )
@@ -291,10 +301,10 @@ def test_former_187_exemption_is_abolished(d2_off: None):
 
 @pytest.mark.asyncio
 async def test_d2_off_smoke_model_panel_and_console_surface(d2_off: None):
-    """D2 关闭时的两个面：`get_tools()` 不含 49 个非 TOOL_ONLY 的工具，console 仍可达。
+    """D2 关闭时的两个面：`get_tools()` 不含 54 个非 TOOL_ONLY 的工具，console 仍可达。
 
     模型暴露面 = 18 个 `TOOL_ONLY`（含容器组 6 项，只有 `include_container_tools=True`
-    才出现在 `get_tools()` 里）；28 个 `BOTH` 全部隐去，但它们的 console 命令仍在
+    才出现在 `get_tools()` 里）；33 个 `BOTH` 全部隐去，但它们的 console 命令仍在
     `consoleRegistry` 的命令表里、且解析后 `console_visible=True`。
     """
     func_tool_core.load_func_tools()

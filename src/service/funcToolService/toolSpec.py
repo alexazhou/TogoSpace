@@ -82,10 +82,16 @@ class Target:
         name: 映射到的 Python 工具参数名（必须在该工具 schema 内，`build()` 校验）。
         type: 期望类型（`int` / `str`，或 `None` 表示从工具 schema 派生
             `integer → int` / `string → str`；派生不出则由 `build()` 报错）。
+        allow_non_positive: 整数参数的**值域例外**：默认 console 把 `integer` 一律按
+            「正整数」收敛（id 语义，`_require_positive_int`），而有些整数参数的合法值
+            包含 0 或负数 —— `resource ls --creator-id -1`（`-1` 是 Operator 的创建者
+            id）、`--offset 0`（第一页）。只对这些参数关掉符号限制；非整数参数声明它
+            会在 `build()` 报错（false-positive 声明是配置错误，不该静默忽略）。
     """
 
     name: str
     type: type[int] | type[str] | None = None
+    allow_non_positive: bool = False
 
 
 @dataclass(frozen=True)

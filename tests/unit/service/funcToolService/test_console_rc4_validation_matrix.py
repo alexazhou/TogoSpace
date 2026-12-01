@@ -372,7 +372,9 @@ def test_commands_with_option_section_still_print_placeholder() -> None:
         f"这 {len(missing)} 条有选项段却没印占位（N={len(with_section)}，越界名单={missing}）："
         + " / ".join(f"{k}: {_usage_line(ct.HELP_DETAIL[k])!r}" for k in missing)
     )
-    assert len(with_section) == 16, f"样本数变了（{len(with_section)}，预期 16）：{sorted(with_section)}"
+    # 16 → 19：#434 的 `resource upload` / `resource ls` / `resource download` 带选项段
+    # （`resource get` / `resource rm` 只有位置槽，不算）。
+    assert len(with_section) == 19, f"样本数变了（{len(with_section)}，预期 19）：{sorted(with_section)}"
 
 
 def test_positional_param_kebab_never_appears_in_option_section() -> None:

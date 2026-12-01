@@ -113,13 +113,15 @@ async def _forward_via_registry(
 # ---------------------------------------------------------------------------
 
 def test_forward_command_count():
-    """报总数：可见性收敛模型的转发面读数（P0 后 28 条命令 / 27 个转发目标）。"""
+    """报总数：可见性收敛模型的转发面读数（#434 后 33 条命令 / 32 个转发目标）。"""
     table = consoleRegistry.get_table()
-    assert len(table.specs) == 28, f"命令表已变化（现 {len(table.specs)} 条）"
-    assert len(FORWARD_COMMANDS) == 28
-    # 31 = 25 个命令表工具（dept 4 / agent 5 / room 4 / role 5 / task 4 / container 1 /
-    #      time 1 / reload 1；`dept ls` 与 `dept get` 等共用同一个工具）+ 6 个扩展子树靶子
-    assert len(FORWARD_TARGETS) == 31, f"转发目标数变了：{FORWARD_TARGETS}"
+    # 28 → 33：#434 的 `resource` 组 5 条（upload / ls / get / download / rm）。
+    assert len(table.specs) == 33, f"命令表已变化（现 {len(table.specs)} 条）"
+    assert len(FORWARD_COMMANDS) == 33
+    # 36 = 30 个命令表工具（dept 4 / agent 5 / room 4 / role 5 / task 4 / resource 5 /
+    #      container 1 / time 1 / reload 1；`dept ls` 与 `dept get` 等共用同一个工具）
+    #      + 6 个扩展子树靶子
+    assert len(FORWARD_TARGETS) == 36, f"转发目标数变了：{FORWARD_TARGETS}"
     assert table.help_spec.tool is None
 
 

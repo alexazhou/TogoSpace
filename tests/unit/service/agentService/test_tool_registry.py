@@ -394,6 +394,12 @@ EXPECTED_TOOL_CATEGORIES = {
     "list_role_templates": ToolCategory.ADMIN,
     "list_task_events": ToolCategory.BASIC,
     "list_tasks": ToolCategory.BASIC,
+    # #434 团队资源：查询归 BASIC，写入/删除归 WRITE（与 `list_*` 系工具同口径）。
+    "list_resources": ToolCategory.BASIC,
+    "get_resource": ToolCategory.BASIC,
+    "upload_resource": ToolCategory.WRITE,
+    "download_resource": ToolCategory.WRITE,
+    "delete_resource": ToolCategory.WRITE,
     "load_skill": ToolCategory.BASIC,
     # 长期记忆工具（#134）：与任务 / 技能同属基础能力，默认对所有 Agent 生效
     "memory_create": ToolCategory.BASIC,

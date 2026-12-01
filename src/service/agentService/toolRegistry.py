@@ -97,6 +97,14 @@ CATEGORY_CONFIG: dict[str, ToolCategory] = {
     "create_role_template": ToolCategory.ADMIN,
     "update_role_template": ToolCategory.ADMIN,
     "delete_role_template": ToolCategory.ADMIN,
+    # 团队资源工具（#434）：查询走 BASIC，写入/删除走 WRITE。
+    # 归 BASIC 而不是 READ：`list_resources` / `get_resource` 只读元数据，
+    # 与 READ 类（读文件内容）区分，与 `list_*` 系工具的历史口径一致。
+    "list_resources": ToolCategory.BASIC,
+    "get_resource": ToolCategory.BASIC,
+    "upload_resource": ToolCategory.WRITE,
+    "download_resource": ToolCategory.WRITE,
+    "delete_resource": ToolCategory.WRITE,
     # TSP tools
     "list_dir": ToolCategory.READ,
     "read_file": ToolCategory.READ,

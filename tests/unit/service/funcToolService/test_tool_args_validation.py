@@ -42,7 +42,8 @@ WARNING_KEYWORD = "已跳过校验"
 #: 32 → 33：webfetch（#191）进默认工具组，故默认组 33、合计 33+5=38。
 # 合并 #203 + #202：默认组 +1(mcp_call)、容器组 +1(update_container_note)
 # #224：MCP 注册表三工具进默认组（默认组 +3）⇒ 37 / 37+6=43。
-DEFAULT_TOOL_COUNT = 43
+# #434：团队资源五工具进默认组（默认组 +5）⇒ 48 / 48+6=54。
+DEFAULT_TOOL_COUNT = 48
 CONTAINER_TOOL_COUNT = 6
 
 
@@ -1004,16 +1005,22 @@ async def test_null_injection_exhaustive_table() -> None:
     #   拆分的净增是 create_* 的必填项进签名（create_dept 4 项 / create_agent 2 项 /
     #   create_room 2 项 / create_role_template 2 项）与 update_* 新增的 `*_id` 定位参数，
     #   同时 `overwrite` 被删（4 处）；具体读数以本断言为准，不在这里复述分项算式。
-    assert p1_required + p1_optional == 155, (p1_required, p1_optional)
+    # #434：155 → 169（团队资源五工具 +14 参数：upload 3 / list 6 / get 1 / download 3 /
+    #   delete 1）。按「null 注入应放行 / 应拦」分开算：应拦 +7、应放行 +7。
+    assert p1_required + p1_optional == 169, (p1_required, p1_optional)
     # #315 P0：create_* 的必填项进签名（10 项）+ update_* 的 `*_id` 定位参数（4 项）
     #          − 删掉的 overwrite（各自有默认值，不计入 required）⇒ 55 → 64。
     # #417：64 → 63（−2 `list_tasks.mine` / `include_upcoming` 删除，+1
     #   `create_task.hold_on_create` 新 bool；`assignee_id` 换 `stages` 为必填，个数不变）
-    assert p1_required == 63, p1_required
+    # #434：63 → 70（+4 真必填 `file_path` / 三个 `resource_id`，+3 非 Optional 默认参数
+    #   `download_resource.overwrite` / `list_resources.limit` / `.offset`——这三项注入 null
+    #   也必须被拦，故计入本表）。
+    assert p1_required == 70, p1_required
     # #417：99 → 92（−2 create_task.status/reviewer_id、−3 list_tasks.assignee/reviewer/scope、
     #   +2 list_tasks.view/owner_id、−4 update_task 四个 v2 参数、+1 update_task.action、
     #   −1 `create_task.stages` 转必填）
-    assert p1_optional == 92, p1_optional
+    # #434：92 → 99（+7 个 Optional + None 默认参数：upload 2 / list 4 / download 1）。
+    assert p1_optional == 99, p1_optional
     # #417：数组参数 20 → 19（`update_task.clear_fields` 删除）
     assert p2 == 19, f"P2={p2}"
     # #315 P0：裸 object 字段 12 → 15（create_agent/update_agent/update_dept 等 i18n 类裸 object 随拆分增多）。
@@ -1033,7 +1040,9 @@ async def test_null_injection_exhaustive_table() -> None:
     # #417 重定基线：49 + 63 + 92 + 19 + 0 = **223**（工具数 49 不变；三张分表各减，
     # 减项见上面 p1_required / p1_optional / p2 三条注释，逐项相加对得上：
     # −1 −7 −1 = −9 ⇒ 232 − 9 = 223）。
-    assert total == 223, total
+    # #434 重定基线：49 → 54（p0 +5），p1_required +7、p1_optional +7 ⇒
+    # 54 + 70 + 99 + 19 + 0 = **242**（223 + 5 + 7 + 7 = 242）。
+    assert total == 242, total
     assert not mismatched, f"{len(mismatched)} 处不符预期：\n" + "\n".join(mismatched)
 
 

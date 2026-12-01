@@ -419,6 +419,27 @@ def _require_positive_int(raw: Any, *, what: str, command: str) -> int:
     return value
 
 
+def _require_int(raw: Any, *, what: str, command: str) -> int:
+    """把值收敛成整数（**不限符号**）：只给 `Target.allow_non_positive` 的参数用。
+
+    与 `_require_positive_int` 的唯一区别是允许 0 与负数；其余口径完全一致：两端空白
+    照旧 trim，但 `"0x1"` / `"1.0"` / `True` 之类一律拒（不当成整数猜）。
+
+    为什么需要这条例外：`integer` 的默认收敛带 id 语义（正整数），但值域**不都是** id ——
+    `resource ls --creator-id -1` 的 `-1` 是 Operator 的创建者 id，`--offset 0` 是第一页。
+    把这些参数按 id 校验会让「用 Operator 过滤」这条路在 console 上直接不可达。
+    """
+    text = str(raw).strip()
+    body = text[1:] if text[:1] in ("+", "-") else text
+    if not body.isdigit():
+        raise ConsoleError(
+            "invalid_target",
+            f"`{command}` 的 {what} 必须是整数，收到 {raw!r}。",
+            example=f"{command} 0",
+        )
+    return int(text)
+
+
 def _split_csv(raw: Any) -> list[str]:
     """逗号分隔的多值选项 → 去重保序的字符串列表（CSV 段 trim、空段丢弃）。"""
     if raw is None:
@@ -626,7 +647,13 @@ def _split_option_values(
 
 
 def _convert_option(
-    raw: Any, *, kind: str, name: str, command: str, prop: dict | None = None
+    raw: Any,
+    *,
+    kind: str,
+    name: str,
+    command: str,
+    prop: dict | None = None,
+    allow_non_positive: bool = False,
 ) -> Any:
     """按 schema 声明的类型把选项值转成工具要的形态。
 
@@ -637,7 +664,8 @@ def _convert_option(
             return raw
         return cp.parse_boolean_value(str(raw), name=name, command=command)
     if kind == "integer":
-        return _require_positive_int(raw, what=f"--{name}", command=command)
+        coerce = _require_int if allow_non_positive else _require_positive_int
+        return coerce(raw, what=f"--{name}", command=command)
     if kind == "array":
         item_kinds = cs.array_item_kinds(prop or {})
         items = _split_option_values(raw, name=name, command=command, item_kinds=item_kinds)
@@ -692,6 +720,7 @@ def _option_args(cmd: registry.ResolvedCommand, options: dict[str, Any]) -> dict
             name=cc.to_kebab(real),
             command=cmd.key,
             prop=cmd.param_schemas.get(real),
+            allow_non_positive=real in cmd.non_positive_params,
         )
     return args
 
@@ -757,8 +786,9 @@ def _resolve_positionals(
         kind = cmd.param_kinds.get(name, "string")
         effective = arg.target.type or (int if kind == "integer" else str)
         if effective is int:
+            coerce = _require_int if name in cmd.non_positive_params else _require_positive_int
             try:
-                pos_args[name] = _require_positive_int(
+                pos_args[name] = coerce(
                     token, what=f"位置参数 {_label_for(cmd, arg)}", command=cmd.key
                 )
             except ConsoleError as exc:

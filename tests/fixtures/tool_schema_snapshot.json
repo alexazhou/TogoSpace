@@ -420,6 +420,20 @@
     },
     "required": []
   },
+  "delete_resource": {
+    "description": "删除一条团队资源（库记录与磁盘文件一起删）。你只能删自己上传的资源。",
+    "parameters": {
+      "resource_id": {
+        "description": "资源 ID（正整数）。删别人的资源会返回 `resource_delete_forbidden`。",
+        "schema": {
+          "type": "integer"
+        }
+      }
+    },
+    "required": [
+      "resource_id"
+    ]
+  },
   "delete_role_template": {
     "description": "删除指定的角色模板。注意：仅能删除由用户创建（USER 类型）且当前未被任何成员使用的模板。",
     "parameters": {
@@ -463,6 +477,35 @@
       }
     },
     "required": []
+  },
+  "download_resource": {
+    "description": "把一条团队资源的文件复制到你的工作区，返回落地路径。",
+    "parameters": {
+      "dest_path": {
+        "description": "落地路径。省略时用资源路径的文件名，落在你的私有工作目录里； 相对路径相对该目录，绝对路径也必须在其中。",
+        "schema": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "overwrite": {
+        "description": "目标已存在时是否覆盖（默认 False，此时报 `resource_exists`）。",
+        "schema": {
+          "type": "boolean"
+        }
+      },
+      "resource_id": {
+        "description": "资源 ID（正整数）。",
+        "schema": {
+          "type": "integer"
+        }
+      }
+    },
+    "required": [
+      "resource_id"
+    ]
   },
   "enter_container": {
     "description": "把执行环境切换到指定的容器，之后所有命令都在容器内执行。\n容器可以是你自己用 create_container 创建的（会自动启动并进入），也可以是宿主机上已经在运行的其他容器（会借用进来执行，不影响它的原有进程）；如果容器当前不是运行中状态且不是你创建的，需要先自行启动它。\n退出容器请调用 exit_to_host：默认退出后你自己创建的容器会自动停止（文件保留）。如果只是临时回宿主机、稍后还要回同一容器继续，改用 exit_to_host(keep_alive=True) 把容器与会话保活挂起，之后再调用本工具进入同一个容器即可直接恢复——容器里的后台进程和状态都还在，不需要重新启动。",
@@ -549,6 +592,20 @@
       }
     },
     "required": []
+  },
+  "get_resource": {
+    "description": "按 ID 查询一条团队资源的元数据（不含文件内容；内容用 `download_resource` 取）。",
+    "parameters": {
+      "resource_id": {
+        "description": "资源 ID（正整数）。跨团队或不存在一律返回 `resource_not_found`。",
+        "schema": {
+          "type": "integer"
+        }
+      }
+    },
+    "required": [
+      "resource_id"
+    ]
   },
   "get_role_template": {
     "description": "按名称查询单个角色模板详情。",
@@ -727,6 +784,60 @@
       },
       "tool": {
         "description": "（有参分支）预留透传，见 `mcp_call`。",
+        "schema": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "required": []
+  },
+  "list_resources": {
+    "description": "列出团队已上传的资源（最新在前），可按路径前缀、类型、创建者、关键词筛选。",
+    "parameters": {
+      "creator_id": {
+        "description": "只看某个成员上传的资源（`-1` 表示 Operator）。",
+        "schema": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      },
+      "keyword": {
+        "description": "在路径与说明里做关键词搜索。",
+        "schema": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "limit": {
+        "description": "本页最多返回条数（默认 50，最大 200）。",
+        "schema": {
+          "type": "integer"
+        }
+      },
+      "mime_type": {
+        "description": "MIME 类型前缀，如 `image/` 列出全部图片。",
+        "schema": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "offset": {
+        "description": "跳过前多少条，翻页用。",
+        "schema": {
+          "type": "integer"
+        }
+      },
+      "prefix": {
+        "description": "逻辑路径前缀，如 `/reports` 会命中 `/reports/q4/a.csv`；按字面匹配， `_` 与 `%` 不会被当成通配符。",
         "schema": {
           "type": [
             "string",
@@ -1641,6 +1752,38 @@
     },
     "required": [
       "task_id"
+    ]
+  },
+  "upload_resource": {
+    "description": "把你所在团队的工作目录里的一个文件上传为团队资源（其他成员与管理后台都能看到）。",
+    "parameters": {
+      "description": {
+        "description": "可选说明，便于其他人理解这个资源的用途。",
+        "schema": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "file_path": {
+        "description": "要上传的文件路径。宿主环境下必须位于团队工作目录内；容器环境下 用 `/workspace/self/...`（个人目录）、`/workspace/team_shared/...`（团队共享） 或容器内的绝对路径（如 `/tmp/report.csv`）。",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "resource_path": {
+        "description": "资源的逻辑路径，省略或以 `/` 结尾时自动用源文件名补全， 例如 `/reports/q4/` 会变成 `/reports/q4/<文件名>`。",
+        "schema": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "required": [
+      "file_path"
     ]
   },
   "wake_up_agent": {

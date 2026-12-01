@@ -122,6 +122,15 @@ _DECLARED_PARAMETER_ORDER: dict[str, list[str]] = {
     "memory_search": ["query", "limit"],
     "memory_update": ["memory_id", "title", "summary", "content", "star_level", "status", "tags"],
     "reload_team": [],
+    # #434 团队资源：`upload` 的位置槽 `file_path` 必填在前（console
+    # `resource upload <file>` 按声明顺序映射第 0 个位置参数），逻辑路径与说明随后；
+    # `download` 的 `resource_id` 必填在前（`resource download <id> [dest]`）；
+    # `ls` 按「范围 → 类型 → 人 → 关键词 → 分页」排，与 `list_*` 系口径一致。
+    "upload_resource": ["file_path", "resource_path", "description"],
+    "list_resources": ["prefix", "mime_type", "creator_id", "keyword", "limit", "offset"],
+    "get_resource": ["resource_id"],
+    "download_resource": ["resource_id", "dest_path", "overwrite"],
+    "delete_resource": ["resource_id"],
     # #315 P0（变化 a）：`save_*` 拆成 `create_*` / `update_*`，参数顺序按新签名重定基线。
     "create_agent": ["name", "role_template_name", "model", "driver", "allow_tools", "allow_skills", "i18n"],
     "update_agent": ["agent_id", "name", "role_template_name", "model", "driver", "allow_tools", "allow_skills", "i18n", "clear_fields"],
