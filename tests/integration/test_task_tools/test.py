@@ -999,23 +999,40 @@ class TestListTasksParticipatedViewRealDb(ServiceTestCase):
         assert res["success"] is True, res
         return {t["id"] for t in res["tasks"]}
 
+    def _expected_participated(self) -> set:
+        """participated 视图的**精确**期望集合：holding + 另三种身份各一条（unrelated 排除）。"""
+        return {
+            self.t_holding.id,
+            self.t_creator_only.id,
+            self.t_past_holder.id,
+            self.t_future_node.id,
+        }
+
     async def test_participated_hits_creator_only(self):
-        """A 仅创建人：creator=me、节点全不含我、棒在别人手上 ⇒ 必须命中。"""
+        """A 仅创建人：creator=me、节点全不含我、棒在别人手上 ⇒ 必须命中。
+
+        #423：断言做成**精确集合相等**，不再只 `in`。单侧 `in` 在「视图退化成全团队」时
+        仍然绿，只能靠 `test_participated_superset_of_holding_by_exactly_three_identities`
+        兜底 —— 那条一旦被删/被改，这条就退化成恒真。改成相等后本条自足。
+        """
         ids = await self._ids(view="participated")
 
         assert self.t_creator_only.id in ids, "「我建已交棒」的单被 AND 掉了（participated 塌陷成 holding）"
+        assert ids == self._expected_participated(), f"参与面既不能漏也不能多：{ids}"
 
     async def test_participated_hits_past_holder(self):
-        """B 仅历史持棒人：我曾是节点 0 负责人，棒已交出 ⇒ 必须命中。"""
+        """B 仅历史持棒人：我曾是节点 0 负责人，棒已交出 ⇒ 必须命中（同样精确相等，理由见上条）。"""
         ids = await self._ids(view="participated")
 
         assert self.t_past_holder.id in ids, "「我是历史持棒人」的单被 AND 掉了"
+        assert ids == self._expected_participated(), f"参与面既不能漏也不能多：{ids}"
 
     async def test_participated_hits_future_node_owner(self):
-        """C 仅未来节点负责人：我是节点 1 负责人、棒还在节点 0 ⇒ 必须命中。"""
+        """C 仅未来节点负责人：我是节点 1 负责人、棒还在节点 0 ⇒ 必须命中（同样精确相等）。"""
         ids = await self._ids(view="participated")
 
         assert self.t_future_node.id in ids, "「我是中间/未来节点负责人」的单被 AND 掉了"
+        assert ids == self._expected_participated(), f"参与面既不能漏也不能多：{ids}"
 
     async def test_participated_excludes_unrelated(self):
         """D 完全无关的任务不得出现在参与面里（防止视图退化成「全团队」）。"""

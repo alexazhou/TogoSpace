@@ -18,7 +18,7 @@ from __future__ import annotations
 import os
 import sys
 
-from constants import StageNodeType, StageStatus, TaskStatus
+from constants import StageNodeType, StageStatus, TaskEventAction, TaskStatus
 from dal.db import (
     gtAgentManager,
     gtAgentTaskEventManager,
@@ -475,6 +475,47 @@ class TestC6AntiSelfReview(_Case):
         assert tampered["error_code"] == "cannot_reassign_review_stage", tampered
         stages = await gtAgentTaskStageManager.get_stages_by_task(task_id)
         assert stages[1].owner_id == alice, "被拒绝的调用改了审批人"
+
+    async def test_c6_creator_can_reassign_later_review_stage_to_third_party(self):
+        """§7-6(a) **正向对照**：同一条链，**创建人**把后续 `REVIEW` 节点换给第三人 ⇒ 必须成功。
+
+        只有反向用例（持棒人换被拒）证明不了这道闸门没把合法操作一起挡掉——闸门误报同样
+        会让「审批人离职、由创建人换人」这类正常运维无路可走，而反向用例对误报永远是绿的。
+
+        一并钉住三处副作用（少任一处都算半改）：
+        1. 节点链上 `stages[1].owner_id` 真的换了；
+        2. **当前持棒人不动**（棒还在 bob 手上，因为换的是后续节点，不是 cursor）；
+        3. `reviewer_id` 兼容列同步成新审批人，且有 `STAGE_REASSIGN` 事件可审计。
+        """
+        team_id, alice, bob = await self._agents()
+        carol = await self._third_agent(team_id)
+        created = await taskService.create_task(
+            team_id=team_id,
+            creator_id=alice,
+            title="§7-6 创建人换后续审批人（正例）",
+            stages=[bob, {"owner_id": alice, "node_type": "REVIEW", "name": "初审"}],
+        )
+        task_id = created["task_id"]
+        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, action="claim")
+
+        changed = await taskService.update_task(
+            team_id=team_id, caller_id=alice, task_id=task_id,
+            reassign_stage={"stage_index": 1, "owner_id": carol},
+            note="审批人离职，改由 carol 审",
+        )
+        assert changed["success"] is True, f"创建人换后续审批人被误挡：{changed}"
+        assert changed["action"] == "stage_reassigned", changed
+
+        stages = await gtAgentTaskStageManager.get_stages_by_task(task_id)
+        assert stages[1].owner_id == carol, "节点链上的审批人没换"
+        row = await gtAgentTaskManager.get_task(task_id)
+        assert row.current_owner_id == bob, "换后续节点不该动当前持棒人"
+        assert row.reviewer_id == carol, "兼容列 reviewer_id 没同步到新审批人"
+
+        events = await gtAgentTaskEventManager.list_events(task_id, limit=20)
+        reassigned = [e for e in events if e.action_type == TaskEventAction.STAGE_REASSIGN]
+        assert len(reassigned) == 1, f"换人应恰好留一条 STAGE_REASSIGN 事件，实际 {len(reassigned)} 条"
+        assert (reassigned[0].from_stage, reassigned[0].to_stage) == (1, 1)
 
     async def test_c6_reassign_stage_zero_to_non_subordinate_is_rejected(self):
         """§7-6(b) `reassign_stage(0)` 换给非下属 ⇒ `assignee_not_allowed`。

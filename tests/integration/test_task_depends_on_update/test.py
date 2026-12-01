@@ -513,6 +513,54 @@ class TestTaskDependsOnUpdate(ServiceTestCase):
         assert reloaded.depends_on == []
         assert reloaded.status == TaskStatus.PENDING
 
+    async def test_event_failure_publishes_nothing(self):
+        """#423：事务内异常 ⇒ 回滚，且**一条推送都不许发**（推送必须在 `atomic()` 块外）。
+
+        回滚本身已有用例覆盖；缺的是「回滚 ⇒ 不推送」这半句 —— 推送若被挪进事务块，
+        前端会先收到 `TASK_EVENT_APPENDED`、随后库里却没有这条事件（推了但没落库）。
+        判据咬合力：把 `_publish_event_appended(...)` 移进 `atomic()` 块内即转红（下面
+        `assert published == []` 会看到 1 次调用）。
+        """
+        dep = await self._make_task(status=TaskStatus.PENDING, title="前置")
+        task = await self._make_task(status=TaskStatus.PENDING)
+        published: list = []
+
+        with patch("service.messageBus.publish", lambda topic, **kw: published.append(topic.name)):
+            with patch.object(
+                gtAgentTaskEventManager, "append_event",
+                side_effect=RuntimeError("append failed"),
+            ):
+                with pytest.raises(RuntimeError):
+                    await taskService.update_task(
+                        team_id=self.team_id, caller_id=self._id("creator"), task_id=task.id,
+                        depends_on=[dep.id],
+                    )
+
+        assert published == [], f"事务回滚后不应有任何推送，实际：{published}"
+        assert (await self._reload(task.id)).depends_on == []
+
+    async def test_depends_on_change_is_order_sensitive(self):
+        """#423：`depends_on_unchanged` 的判据是**去重保序列表相等**，顺序变了算变化。
+
+        归一化只做「数值化 + 去重保序」（见 `normalized` 构造处，注释写明「顺序即调用方
+        给的顺序，便于审计」），因此 `[a, b] → [b, a]` 必须落库并写一条事件，不能被当成
+        「没变」而静默吞掉。判据咬合力：把 `if old_deps == normalized` 改成集合比较即转红。
+        """
+        dep1 = await self._make_task(status=TaskStatus.DONE, title="前置一")
+        dep2 = await self._make_task(status=TaskStatus.DONE, title="前置二")
+        task = await self._make_task(status=TaskStatus.PENDING, depends_on=[dep1.id, dep2.id])
+        before = await gtAgentTaskEventManager.count_events(task.id)
+
+        res = await taskService.update_task(
+            team_id=self.team_id, caller_id=self._id("creator"), task_id=task.id,
+            depends_on=[dep2.id, dep1.id],
+        )
+
+        assert res["success"] is True
+        assert res["action"] == "depends_on_updated"  # 不是 depends_on_unchanged
+        assert (await self._reload(task.id)).depends_on == [dep2.id, dep1.id]
+        assert await gtAgentTaskEventManager.count_events(task.id) == before + 1
+
     # ---------------- D6：工具层透传（真入口） ----------------
 
     async def test_tool_forwards_depends_on(self):
