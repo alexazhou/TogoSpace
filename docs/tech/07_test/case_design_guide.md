@@ -28,6 +28,99 @@
     - **Mock LLM 端口**: `19876 + worker_offset`
 - **生命周期**: 在 `setup_class` 启动服务前会调用 `_wait_port_released` 确保端口清理干净。
 
+### 1.4 文件系统隔离 (Filesystem Isolation)
+
+- **一个根 + 一张能逐行核对的表**: `src/appPaths.py` 把 `STORAGE_ROOT` 派生为一组**模块级常量**，**import 时一次求值**；运行时再改 `os.environ["STORAGE_ROOT"]` **不会传导到任何已导入的派生项**。
+
+    | 行 | 内容 |
+    |---|---|
+    | `appPaths.py:44-51` | 8 个类型声明 |
+    | `appPaths.py:53-56` | `_IS_FROZEN` 分支：打包 → `~/.togospace`；开发 → `<repo>/dev_storage_root` |
+    | `appPaths.py:57` | `ASSETS_DIR = _resolve_assets_dir()` |
+    | `appPaths.py:59-62` | **env 覆盖（优先级最高）**：`_ENV_STORAGE_ROOT` → `STORAGE_ROOT = $STORAGE_ROOT` |
+    | `appPaths.py:63` | `DATA_DIR` = root/`data` |
+    | `appPaths.py:64` | `LOGS_DIR` = root/`logs`/`backend` |
+    | `appPaths.py:65` | `WORKSPACE_ROOT` = root/`workspace` |
+    | `appPaths.py:70` | `RESOURCES_ROOT` = root/`resources` |
+    | `appPaths.py:71` | `BUILTIN_SKILLS_DIR` = `ASSETS_DIR/skills` —— **不跟 root** |
+    | `appPaths.py:72` | `USER_SKILLS_DIR` = root/`skills` |
+    | `appPaths.py:73` | `CONFIG_DIR` = **`STORAGE_ROOT` 本身**（不是 `root/config`；照抄清单时最容易写错的就是这一行） |
+    | `appPaths.py:74` | `PRESET_DIR` = `$TEAMAGENT_PRESET_DIR` 或 `ASSETS_DIR/preset` |
+
+    ⇒ 取值优先级 **env `STORAGE_ROOT` > 打包 `~/.togospace` > 开发 `dev_storage_root`**。`appPaths.py:59-62` 这三行是「设一个 env 就能换整套可写目录」的**唯一依据**，没有它就只能改代码换落点。
+
+- **「不受 `STORAGE_ROOT` 控制」要分两类**：**会写的**才是隐患，不写的只是"另有来源"。混成一类，读者会以为 `BUILTIN_SKILLS_DIR` 也是写入落点，而它恰恰不写。
+
+    | 类别 | 路径 | 依据 |
+    |---|---|---|
+    | **会写（隐患）** | `run/` | `backend_main.py:44` 定义 `_RUN_DIR`；默认会写，只有 `TEAMAGENT_ENV == "test"` 时因 `_check_single_instance`（`backend_main.py:111-114`）与 `_write_pid`（`126-129`）提前返回才不写 |
+    | **会写（隐患）** | `TEAMAGENT_DB_PATH` 的父目录 | 独立 env；`backend_main.py:99`、`db.py:147` 会 `makedirs` |
+    | 不写 | `BUILTIN_SKILLS_DIR` | `appPaths.py:71`，打包后只读 |
+    | 不写 | `PRESET_DIR` | `appPaths.py:74`，独立 env 或只读资源；测试里被 `base.py:657` 指到 per-class 临时副本 |
+
+    ⇒ `appPaths.py:67` 那句注释「换 `STORAGE_ROOT` 换整套可写目录」**措辞过宽**，不要照抄——上面两个"会写"就是例外。配置写那一层见 [execution_architecture.md](./execution_architecture.md) §5.2。
+
+- **为什么必须隔离（主例：用户配置；这条是整节的地基）**:
+    - `CONFIG_DIR` = `STORAGE_ROOT` 本身（`appPaths.py:73`）⇒ 配置引导**直接写根**（`configUtil/core.py:42-44`，`ensure_config_dir` 调用点见 `backend_main.py:196`、`desktopEntry.py:261`）：
+        ```python
+        os.makedirs(config_dir, exist_ok=True)
+        _copy_template_if_missing("config_template.json", config_dir, "setting.json")
+        sync_file_if_changed("docs/setting.README.md", config_dir, "setting.README.md")
+        ```
+        **隔离失效时被改的是用户的 `setting.json`**：资源文件坏了能重传，**配置坏了用户直接感知**。
+    - 为什么看不见：开发模式 `STORAGE_ROOT` = `<repo>/dev_storage_root`（`appPaths.py:53-56`），而 `~/.togospace` 是它的 **symlink**（本机 `ls -ld`：`~/.togospace -> /Volumes/PDATA/GitDB/TeamAgent/dev_storage_root`）⇒ 打包模式与开发模式**指向同一物理目录**；`.gitignore:42` 忽略 `dev_storage_root/` ⇒ 往这里写的东西**在 `git status` 里完全隐形**，"我们一直以为已经隔离了"就是这么来的。
+    - 宿主进程本身经常已经设了 `STORAGE_ROOT`（本机 agent 运行时 = `/Users/Alexa/.togospace`）⇒ 后端子进程"继承宿主 env"等于直接写真实数据目录。
+    - 不隔离的实测后果：**一轮 integration 就往真实 `logs/backend/gtsp/` 新增数十个 `gt-agent-*.log`**（本机实测；**非恒定值**，取决于该轮起了多少 agent 会话）。
+
+- **两层隔离，各自管谁**（只做一层就漏掉一半）:
+
+    | 层 | 位置 | 管谁 | 没有它会怎样 |
+    |---|---|---|---|
+    | pytest 进程自身 | `tests/conftest.py:23-25` | 会话级 `mkdtemp(prefix="teamagent-tests-storage-")` + `atexit` 删 | integration 的 agent 会话**在 pytest 进程内**起 gtsp（不走后端子进程），其 `--log-path` 派生自进程内已定型的 `appPaths.LOGS_DIR` ⇒ 灌进真实 `logs/backend/gtsp/` |
+    | 每个测试类的后端子进程 | `tests/base.py:_start_backend`（`632`；根装配在 `651-654`） | 每类一个 `mkdtemp(prefix="teamagent-api-storage-")`，只写进子进程 env | 各类后端退化成共用同一个 `resources/.staging/`（「全仓后端共用一个 staging」的根因） |
+
+- **`gtsp` 的日志路径要单独盯**: `--log-path` 由 `tspDriver.py:70-73` 拼 `os.path.join(appPaths.LOGS_DIR, "gtsp")`，**不是从 env 直读** ⇒ 「env 里设了 `STORAGE_ROOT`」≠「`gtsp` 真写到那个根下」。所以判据必须覆盖"派生项也跟过去了"，光看 env 变量不够。
+
+- **必须早于 `import appPaths`**:
+    - 派生项 import 时定型 ⇒ 晚于 import 改 `os.environ` 是**静默无效**（不报错、不生效），一路长成「删掉兜底也不红」的假绿：测试看着全绿，实际写的还是真实目录。所以 `conftest` 的赋值必须在最顶部，早于任何测试模块 import `appPaths`；`_start_backend` 里给后端子进程的 env 天然在 spawn 之前，不受此限。
+    - **可自查的动作（造红，不是看绿）**: 把 `tests/conftest.py:24` 那行 `os.environ["STORAGE_ROOT"] = _TESTS_STORAGE_ROOT` **挪到 `import appPaths` 之后** ⇒ `tests/unit/test_storage_isolation.py` 的 3 条验值用例**必须变红**。本机实测红点原文：
+        ```
+        AssertionError: 测试进程的根不在临时目录下: /Users/Alexa/.togospace
+        AssertionError: 测试写进了真实数据目录: /Volumes/PDATA/GitDB/TeamAgent/dev_storage_root
+        AssertionError: assert False = _is_under('/Users/Alexa/.togospace/logs/backend/gtsp', '/var/folders/.../T')
+        ```
+        **不红 ⇒ 判据本身失效，先修判据。** （这 3 条红的时候，`base` 层那 2 条仍然绿——它们不依赖 conftest 这一层。）
+
+- **自建自删 + 尊重子类**:
+    - `_storage_root` 为空 ⇒ 基座建临时根并置 `_owns_storage_root=True`（`tests/base.py:651-653`）；`teardown_class` 里**只删自建**（`tests/base.py:366-369`），子类给的根归子类自己清理。
+    - 子类显式给了根就**尊重、不覆盖、也不删**。活例子是 `tests/api/test_ws_frontend_log/test.py`：它按 `cls._storage_root` 推算 `logs/backend/frontend/frontend.log` 的盘上路径再断言（`test.py:79`），被覆盖就必红。它的 `_start_backend` 见 `test.py:47-67`，自己的根在 `teardown_class` 里删（`test.py:70-74`）。它的顺序**本身就是机制成立的条件**：
+        ```python
+        cls._storage_root = tempfile.mkdtemp(...)
+        os.environ["STORAGE_ROOT"] = cls._storage_root
+        try:
+            super()._start_backend()      # 必须「先赋值再调 super()」
+        finally:
+            ...                           # 还原 os.environ
+        ```
+        必须先赋值再 `super()`，`base.py` 里的 `if not cls._storage_root:` 才看得到非空、才不会覆盖。`finally` 还原 env 的理由，代码注释说得最准：**「只影响 spawn 出来的子进程；父进程里 `appPaths` 早在 import 时就定型了」**。
+    - **隔离 ≠ 清理**，两者正交：只解决"往哪写"不等于"写完会收"。建了临时根不删，只是把累积点从真实目录搬到 `/var/folders`——所以基座必须自建自删。
+
+- **怎么读"隔离生效了"**（三种验法，少一种就有一类漏网看不见）:
+    1. **验值**: 进程内 `appPaths.STORAGE_ROOT` / `LOGS_DIR` / `RESOURCES_ROOT` 落在本次 `mkdtemp` 根下、且不是真实数据目录（`tests/unit/test_storage_isolation.py:28-54`）；
+    2. **验实体**: 临时根里确实长出了 `logs/backend/`、`resources/.staging/`、`skills/`——这些目录由启动序列 `makedirs` 出来、**目录名由求值结果拼出** ⇒ 实体位置本身就是求值证据；
+    3. **验漏网**: 真实根用**文件名集合差**（跑前取名字集合、跑后重取、求差），**不要用计数差 / 体积差**。
+
+- **为什么"验值"优先，而不是"事后看真实目录有没有变"**（现场实证，2026-12-02 23:18 本机）:
+    ```
+    ~/.togospace/setting.json      3,889 字节   mtime 23:18:25
+    assets/config_template.json    1,743 字节   cmp → 不同
+    ```
+    mtime 被写过、内容又不是模板 ⇒ 那次改动来自**正常业务**（`_copy_template_if_missing` 只在目标缺失时才写，见 `configUtil/core.py:90-91`；改已有文件只能走 `update_setting()` → `_save_setting_to_file()`，`core.py:257-269`）。**真实配置目录本来就是"活的"、有常驻进程在正常写它** ⇒ "事后看真实目录的 mtime / 内容有没有变"**根本不能判断测试有没有写过它**，正常写入会把痕迹盖掉。判据必须钉**落点（验值）**，不能钉**结果（事后看有没有被污染）**。
+- **结论的量程（按这个措辞写）**: 真实根上有常驻进程在 append（本机实测：开发后端 + 打包 app 两套，共 60 个 gtsp 子进程）⇒ 计数差、体积差必被污染，只有文件名集合差能用；但集合差**只看得见新建的名字**，看不见"覆盖/追加到已存在文件" ⇒ 结论只能写「**没有新的文件名出现**」，**不能写「没有写入」**。
+- **未覆盖项要给出可观察的征兆**: 如果漏网者 append 到已存在文件，你会看到「**集合差 = 0 而 `backend.log` 体积涨了**」这种组合——出现即说明漏了，不是"没写"。
+
+- **本机制不负责的**: `TEAMAGENT_DB_PATH` 生成的 `teamagent_tests_*.db` **已按测试类隔离、但从不清理**（`tests/base.py:_get_test_db_path`，另一个缺口，不在本节范围）；`run/` 与 `TEAMAGENT_DB_PATH` 父目录不受 `STORAGE_ROOT` 控制，见上面「不受 `STORAGE_ROOT` 控制」那张表。
+
 ---
 
 ## 2. 状态重置与清理

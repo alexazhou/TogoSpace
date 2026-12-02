@@ -144,3 +144,10 @@
     - **后端端口**: `18080 + worker_offset`
     - **Mock LLM 端口**: `19876 + worker_offset`
 - **生命周期**: 在启动服务前调用 `_wait_port_released` 确保端口清理干净。
+
+### 5.5 文件系统隔离
+
+- **一个根**: 可写目录的设计落点是 `STORAGE_ROOT`，其派生项在 `src/appPaths.py:44-74` 里 **import 时一次定型**（`DATA_DIR` / `LOGS_DIR` / `WORKSPACE_ROOT` / `RESOURCES_ROOT` / `USER_SKILLS_DIR`，以及 `CONFIG_DIR` = 根本身）。取值优先级 **env `STORAGE_ROOT` > 打包模式 `~/.togospace` > 开发模式 `<repo>/dev_storage_root`**，env 优先由 `appPaths.py:59-62` 实现。例外分两类：**会写的** 是 `run/`（`backend_main.py:44`，仅靠 test 环境提前返回不写）与 `TEAMAGENT_DB_PATH` 父目录（独立 env）；**不写的** 是 `ASSETS_DIR` / `BUILTIN_SKILLS_DIR`（`appPaths.py:71`）/ `PRESET_DIR`（`appPaths.py:74`）。分清这两类与逐行依据见 [case_design_guide.md](./case_design_guide.md) §1.4。
+- **两层，缺一不可**: `tests/conftest.py:23-25` 管 **pytest 进程自身**（integration 的 agent 会话在进程内起 gtsp，`--log-path` 派生自 `appPaths.LOGS_DIR`（`tspDriver.py:70-73`），不是从 env 直读）；`tests/base.py:_start_backend`（`632`，根装配 `651-654`）管**每个测试类的后端子进程**，各自一个 `mkdtemp` 根、互不共享 `resources/.staging/`。两层都**自建自删**（`base.py:366-369` 只删自建）；子类显式给了 `_storage_root` 则尊重、不覆盖、也不删。
+- **必须早于 `import appPaths`**: 晚于 import 再改 `os.environ` 是**静默无效**（不报错、不生效），会长成「删掉兜底也不红」的假绿。自查动作（造红）与量程说明见 [case_design_guide.md](./case_design_guide.md) §1.4。
+- **回归防线**: `tests/unit/test_storage_isolation.py`——验值（根在临时目录、派生项跟随、`LOGS_DIR/gtsp` 跟随）+ 两类后端各自的根 + 「尊重子类根 / 只删自建」成对。

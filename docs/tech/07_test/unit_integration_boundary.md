@@ -27,6 +27,7 @@ Worker 进程内，**数据库按测试类隔离，内存全局完全不隔离**
 |------|----------|------|
 | SQLite | 测试类 | `ServiceTestCase.setup_class` 删库重建；类内多个用例**共享同一个 DB** |
 | 内存全局 | 无 | 模块级变量在整个 Worker 生命周期内持续存在 |
+| 文件系统（`STORAGE_ROOT` 派生的 `logs/` `resources/` `workspace/` `skills/`，以及 `CONFIG_DIR` = 根本身） | 测试类（后端子进程）/ pytest 会话（进程内） | `tests/base.py:_start_backend`（`651-654`）给每个测试类一个独立临时根；`tests/conftest.py:23-25` 给 pytest 进程自身一个会话根。两者都必须在 `import appPaths` 之前设 env，晚设**静默无效**。`run/` 与 DB 路径不派生自它，详见 [case_design_guide.md](./case_design_guide.md) §1.4 |
 
 所以类的边界就是唯一的重置点。一个不归属 `ServiceTestCase` 的纯 unit 文件，写入的任何模块级状态都会一路带到**同 Worker 的后续所有测试类**。
 
