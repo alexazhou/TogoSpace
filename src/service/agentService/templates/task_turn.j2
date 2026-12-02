@@ -19,9 +19,9 @@
 （事件内容超过 {{ max_chars | default(500) }} 字会被截断，需要完整原文可调 `get_task_event`）
 {% endif %}
 {% if node_type == "REVIEW" %}
-请直接开始审核。
+请直接开始审核（针对实际交付物独立制定判据并实测核验；若单上预设条款未经实证或不成立，以实测为准直接指明）。
 {% else %}
-请直接开始工作。
+请直接开始工作（开工前先对照现状核实任务前提，有偏差以实况为准并说明；`advance` 交棒即冻结交付物，交棒后不再改动）。
 {% endif %}
 - {% if is_last_stage is none %}完成本棒（`advance` 会自动交棒给下一节点，若是最后一棒则结单）{% elif is_last_stage %}完成本棒即完成整单{% else %}完成本棒后交棒给下一节点{% endif %}：请调用 `update_task(task_id={{ task_id }}, action="advance", note="结果说明")`。
 {% if current_stage > 0 %}
