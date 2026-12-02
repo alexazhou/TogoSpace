@@ -106,3 +106,75 @@ def test_each_test_class_gets_its_own_backend_storage_root(monkeypatch):
                 _shutil.rmtree(cls._storage_root, ignore_errors=True)
             cls._storage_root = ""
             cls._owns_storage_root = False
+
+
+def test_explicit_storage_root_is_respected_and_never_deleted(monkeypatch):
+    """子类显式给的 `_storage_root` 必须被**尊重**，而且 base **不删别人的根**（`#438` 要求 1 前半 + 要求 2 边界）。
+
+    三个断言各对应一条语义：
+      ① `env["STORAGE_ROOT"]` == 子类给的那个路径（不是无条件覆盖）；
+      ② `_owns_storage_root is False`（不是 base 建的）；
+      ③ `teardown_class()` 之后该路径**仍然存在**（只删自己建的）。
+    同时反向配一条：**没给根的那个类，它的自建根在 teardown 后必须被删掉**——只判 ③ 会被
+    「压根不删」满足，只判「自建被删」会被「无条件覆盖」满足，两半必须成对。
+
+    造红：把 `if not cls._storage_root:` 改成无条件 `mkdtemp(...)` ⇒ ①② 红；
+    去掉 teardown 里的 `if cls._owns_storage_root` ⇒ ③ 红。
+    """
+    import shutil as _shutil
+    import subprocess as _subprocess
+
+    from tests.base import ServiceTestCase
+
+    captured: list[dict] = []
+
+    class _StopBeforeSpawn(Exception):
+        """拦在真正拉起后端之前。"""
+
+    def _fake_popen(cmd, cwd=None, env=None, **kwargs):  # noqa: ANN001, ANN202
+        captured.append(env)
+        raise _StopBeforeSpawn()
+
+    monkeypatch.setattr(_subprocess, "Popen", _fake_popen)
+
+    explicit_root = tempfile.mkdtemp(prefix="explicit-storage-root-")
+    marker = os.path.join(explicit_root, "marker.txt")
+    with open(marker, "w", encoding="utf-8") as handle:
+        handle.write("子类的根，base 不许删")
+
+    class _ExplicitRoot(ServiceTestCase):
+        _storage_root = explicit_root
+
+    class _FallbackRoot(ServiceTestCase):
+        pass
+
+    try:
+        with pytest.raises(_StopBeforeSpawn):
+            _ExplicitRoot._start_backend()
+        with pytest.raises(_StopBeforeSpawn):
+            _FallbackRoot._start_backend()
+
+        # ① 尊重子类给的路径
+        assert captured[0]["STORAGE_ROOT"] == explicit_root
+        # ② 不是 base 建的
+        assert _ExplicitRoot._owns_storage_root is False
+
+        fallback_root = _FallbackRoot._storage_root
+        assert _FallbackRoot._owns_storage_root is True
+
+        _ExplicitRoot.teardown_class()
+        _FallbackRoot.teardown_class()
+
+        # ③ base 不删别人的根（连同里面的文件）
+        assert os.path.isdir(explicit_root), "base 把子类的 STORAGE_ROOT 删了"
+        assert os.path.isfile(marker), "base 删了子类根里的内容"
+        # 成对：自己建的那个必须删掉
+        assert not os.path.exists(fallback_root), f"base 没有删自己建的临时根: {fallback_root}"
+    finally:
+        _shutil.rmtree(explicit_root, ignore_errors=True)
+        for cls in (_ExplicitRoot, _FallbackRoot):
+            # 用例中途失败时（例如变异验证）也要把自己建出来的临时根清掉，别留在 /var/folders。
+            if cls._storage_root and cls._storage_root != explicit_root:
+                _shutil.rmtree(cls._storage_root, ignore_errors=True)
+            cls._storage_root = ""
+            cls._owns_storage_root = False
