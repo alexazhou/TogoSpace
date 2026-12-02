@@ -66,9 +66,17 @@
     - **实测后果**：一轮 integration 就往真实 `logs/backend/gtsp/` 新增数十个 `gt-agent-*.log`（本机实测；**非恒定值**，取决于该轮起了多少 agent 会话）。
     - **`CONFIG_DIR` 的边界要单写，这里是全节最容易引错的一处**：
         - 结构事实：`CONFIG_DIR` = `STORAGE_ROOT` **本身**（`appPaths.py:73`，不是 `root/config`）；写盘入口是 `ensure_config_dir`（`configUtil/core.py:42-44`），但它**只在没有显式传目录时**才作用于 `appPaths.CONFIG_DIR`（`backend_main.py:190-196`）。没走 `--config-dir` 的进程（桌面入口 `desktopEntry.py:261`、脚本、裸 `python -m`）写的才是真实根下的 `setting.json`。
-        - **测试里改的不是真实 `setting.json`**：`ServiceTestCase._load_config` 把配置目录复制到 per-class 临时副本（`tests/base.py:575-580` → `_make_isolated_config_dir`:`92`），后端子进程带 `--config-dir` 指过去（`tests/base.py:664`），in-process 侧也用这份副本 ⇒ **配置写由 §5.2 配置写隔离兜住，不是 `STORAGE_ROOT` 的功劳**。
-        - 所以本层负责的是 `logs/` `resources/` `workspace/` `skills/` 这些目录。**别把「测试不会改用户配置」记在本层账上**，也别反过来用配置举例证明本层必要。
+        - **测试里 `update_setting` 是被真实调用的**（入口：`systemController.py:107`、`initController.py:91`、`settingController.py:100`、`thirdPartyController.py:68`；链路 `update_setting` → `_save_setting_to_file`，`configUtil/core.py:257-269`）。它落不到真实目录，**靠的是另一个层——配置副本**：`_make_isolated_config_dir`（`tests/base.py:92`）把配置复制到 per-worker 临时目录，再经 `--config-dir`（`base.py:663-664`）/ `TEAMAGENT_PRESET_DIR`（`base.py:656-657`）交给后端。
+        - **`STORAGE_ROOT` 这一层兜的是"副本缺失时的回落"**：某个类没有配置源目录时 `_load_config` 直接 return（`base.py:571-572`）⇒ `_backend_config_dir` 为空 ⇒ 后端不带 `--config-dir` ⇒ `backend_main` 走 `ensure_config_dir(appPaths.CONFIG_DIR)`（`backend_main.py:190-196`），而此时**根已被换成临时目录**（`base.py:651-653` 无条件设根）。**两层任一失效，被改的就是真实 `setting.json`。**
+        - **三层各管什么（"为什么单靠一层不够"的正面答案）**:
 
+            | 层 | 负责对象 | 谁设置 |
+            |---|---|---|
+            | `STORAGE_ROOT` | `data/`、`logs/backend/`、`workspace/`、`resources/`、`skills/`，以及**回落时**的 `CONFIG_DIR` | `tests/conftest.py:23-25`（pytest 进程）+ `tests/base.py:651-654`（后端子进程） |
+            | 配置副本 | `setting.json` 的读源与写目标（api 测试的常态路径） | `_make_isolated_config_dir`（`base.py:92`）+ `--config-dir`（`base.py:663-664`）/ `TEAMAGENT_PRESET_DIR`（`base.py:656-657`） |
+            | `TEAMAGENT_DB_PATH` | SQLite 库 | `_get_test_db_path()`（`base.py:636`） |
+
+            注意这层不是"例外说明"而是分工：**配置的常态路径由副本层负责**，`STORAGE_ROOT` 只负责回落与其余可写目录——所以既不能写"`STORAGE_ROOT` 保证了配置不被改"，也不能写"配置跟 `STORAGE_ROOT` 无关"。
 - **两层隔离，各自管谁**（只做一层就漏掉一半）:
 
     | 层 | 位置 | 管谁 | 没有它会怎样 |
@@ -80,13 +88,21 @@
 
 - **必须早于 `import appPaths`**:
     - 派生项 import 时定型 ⇒ 晚于 import 改 `os.environ` 是**静默无效**（不报错、不生效），一路长成「删掉兜底也不红」的假绿：测试看着全绿，实际写的还是真实目录。所以 `conftest` 的赋值必须在最顶部，早于任何测试模块 import `appPaths`；`_start_backend` 里给后端子进程的 env 天然在 spawn 之前，不受此限。
-    - **可自查的动作（造红，不是看绿）**: 把 `tests/conftest.py:24` 那行 `os.environ["STORAGE_ROOT"] = _TESTS_STORAGE_ROOT` **挪到 `import appPaths` 之后** ⇒ `tests/unit/test_storage_isolation.py` 的 3 条验值用例**必须变红**。本机实测红点原文：
+    - **可自查的动作（造红，不是看绿）**: 把 `tests/conftest.py:24` 那行 `os.environ["STORAGE_ROOT"] = _TESTS_STORAGE_ROOT` **挪到 `import appPaths` 之后**，再跑：
+        ```
+        ./scripts/run_tests.sh --serial tests/unit/test_storage_isolation.py
+        → 3 failed / 2 passed        ← 3 条验值红；base 层那 2 条不红，它们不依赖这一层
+        ./scripts/run_tests.sh tests/unit/test_storage_isolation.py             # 默认 -n auto
+        → 5 passed                   ← 假绿，不能拿它做自查
+        ```
+        **必须带 `--serial`**：`-n auto` 下 xdist 的 worker 进程**从 master 继承了 `os.environ`**，而 master 侧的 `conftest` 已经把它换成本次会话的临时根 ⇒ worker 里"早 import"拿到的仍是那个临时根（名字也带 `teamagent-tests-storage-` 前缀），3 条验值照旧全绿。**变异被运行时环境兜住了**（两行读数均为本机实测；"worker 继承 master 的 env" 是对该现象的解释）。
+        `--serial` 的红点原文：
         ```
         AssertionError: 测试进程的根不在临时目录下: /Users/Alexa/.togospace
         AssertionError: 测试写进了真实数据目录: /Volumes/PDATA/GitDB/TeamAgent/dev_storage_root
         AssertionError: assert False = _is_under('/Users/Alexa/.togospace/logs/backend/gtsp', '/var/folders/.../T')
         ```
-        **不红 ⇒ 判据本身失效，先修判据。** （这 3 条红的时候，`base` 层那 2 条仍然绿——它们不依赖 conftest 这一层。）
+        **不红 ⇒ 判据本身失效，先修判据**；但**看到全绿要先确认自己是不是漏了 `--serial`**——假绿长在自查动作自己身上，比它本来要防的假绿更容易骗人。
 
 - **自建自删 + 尊重子类**:
     - `_storage_root` 为空 ⇒ 基座建临时根并置 `_owns_storage_root=True`（`tests/base.py:651-653`）；`teardown_class` 里**只删自建**（`tests/base.py:366-369`），子类给的根归子类自己清理。
