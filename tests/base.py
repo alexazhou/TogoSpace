@@ -209,6 +209,13 @@ class ServiceTestCase:
     _source_config_dir: str = None
     _isolated_config_dir: str = None
 
+    #: 后端子进程要用的 `STORAGE_ROOT`（资源 / 日志 / 工作区的根）。
+    #: **为空 ⇒ 本基座建一个临时根并负责删除**；子类显式赋值则不覆盖、也不删（归子类自己清理），
+    #: 例：`tests/api/test_ws_frontend_log` 要按它推算 `logs/backend/frontend/frontend.log` 的盘上路径。
+    _storage_root: str = ""
+    #: 该临时根是否由本基座创建 —— 只删自己建的（`mkdtemp` 不会自动删）。
+    _owns_storage_root: bool = False
+
     mock_llm_server = None  # MockLLMServer（python 驱动）| GoMockServer（go 驱动）
 
     @classmethod
@@ -355,6 +362,11 @@ class ServiceTestCase:
                 cls._config_patcher.stop()
             cls._safe_cleanup_external_dependencies()
             cls._close_class_loop()
+            # 自建自删：只删本基座建的临时根；子类自建的（`_owns_storage_root=False`）归子类清理。
+            if cls._owns_storage_root and cls._storage_root:
+                shutil.rmtree(cls._storage_root, ignore_errors=True)
+                cls._storage_root = ""
+                cls._owns_storage_root = False
         if teardown_error is not None:
             raise teardown_error
 
@@ -626,6 +638,20 @@ class ServiceTestCase:
         env["PYTHONPATH"] = _SRC_DIR
         env["TEAMAGENT_ENV"] = "test"
         env["TEAMAGENT_DB_PATH"] = cls._get_test_db_path()
+
+        # `STORAGE_ROOT` **必须显式覆盖**，不能靠继承：`env` 是从宿主环境复制的，而宿主
+        # （agent 运行时 / 开发机）的 `STORAGE_ROOT` 指向真实数据目录（`~/.togospace` 是
+        # `dev_storage_root` 的 symlink，被 `.gitignore` 挡住 ⇒ `git status` 看不见污染）。
+        # 不覆盖时后端子进程会把 `resources/` `logs/` `workspace/` 全写进真实目录，
+        # `logs/backend/gtsp/gt-agent-*.log` 一天几千个就是这么来的（`#438`）。
+        #
+        # 规则：**子类显式给了 `_storage_root` 就尊重**（它会按该路径推算盘上文件位置），
+        # 没给才兜底到自建临时根；自建的由 `teardown_class` 删除（`mkdtemp` 不自动删）。
+        # 注意判据不能看 `os.environ["STORAGE_ROOT"]`——那里的值就是宿主继承来的真实目录。
+        if not cls._storage_root:
+            cls._storage_root = tempfile.mkdtemp(prefix="teamagent-api-storage-")
+            cls._owns_storage_root = True
+        env["STORAGE_ROOT"] = cls._storage_root
 
         if cls._backend_config_dir:
             env["TEAMAGENT_PRESET_DIR"] = cls._backend_config_dir

@@ -13,8 +13,6 @@ token `test_access_token`，预置 e2e 团队）。因此本类的**每个**请�
 from __future__ import annotations
 
 import hashlib
-import os
-import tempfile
 import time
 
 import aiohttp
@@ -35,34 +33,11 @@ class TestResourceApi(ServiceTestCase):
     requires_backend = True
     use_custom_config = True
 
-    @classmethod
-    def _start_backend(cls):
-        """给本类的后端一个**独立 `STORAGE_ROOT`**（资源物理文件根目录）。
-
-        为什么必须隔离：`resources_root()` 恒等于 `STORAGE_ROOT/resources`，而测试进程
-        继承的是 agent 运行时的真实 `STORAGE_ROOT`（`~/.togospace`）—— 于是**全仓所有
-        api 测试类的后端共享同一个 `resources/.staging/`**。每个后端启动时都会执行
-        `resourceService.startup()` → `_clean_staging()` **无条件删掉 `.staging` 下所有
-        条目**（包括别的进程正在写的上传临时文件）。实测证据（并行全量门那次）：
-        `POST /resources/upload.json` 500，后端栈里是
-        `FileNotFoundError: ~/.togospace/resources/.staging/<uuid>.tmp`（`_ingest` 的
-        `os.replace` 那一步）—— 上传临时文件被另一个后端的启动清扫删了。
-
-        隔离后本类的上传只落在自己的临时目录，任何并发启动都清不到它；
-        顺带也不再往真实 `~/.togospace/resources/team_<id>` 里写测试残留。
-        """
-        storage_root = os.path.join(tempfile.gettempdir(), "teamagent_resource_api_storage")
-        os.makedirs(storage_root, exist_ok=True)
-        previous = os.environ.get("STORAGE_ROOT")
-        os.environ["STORAGE_ROOT"] = storage_root
-        try:
-            super()._start_backend()
-        finally:
-            # 后端子进程在 Popen 时已复制过 env，这里只恢复父进程环境，避免污染同进程的其它测试类
-            if previous is None:
-                os.environ.pop("STORAGE_ROOT", None)
-            else:
-                os.environ["STORAGE_ROOT"] = previous
+    # 本类**不再自建** `STORAGE_ROOT`：`ServiceTestCase._start_backend` 现在统一给每个 api
+    # 测试类一个 `mkdtemp` 临时根并在 `teardown_class` 删除（`#438`）。原先这里用**固定路径**
+    # `tempdir/teamagent_resource_api_storage`：跨轮次永久累积（曾堆到 85 文件 / 1.4M），
+    # 而且隔离不住「全仓所有后端共享同一个 `resources/.staging/`」这个 `#436` 的根因——
+    # 每个类各自的临时根才是真的不共享。
 
     # ------------------------------------------------------------------ #
     # 辅助
