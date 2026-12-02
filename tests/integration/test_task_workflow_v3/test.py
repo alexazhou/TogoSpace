@@ -153,13 +153,13 @@ class TestFullChain(_WorkflowCase):
     async def test_create_builds_three_stage_chain(self):
         """创建即物化 3 个节点：节点 0 恒为 EXECUTION(stages[0])，后续按 stages 顺序。
 
-        #417：新建节点**一律 WAITING**（认领 / 从 TODO 直接 advance 时才置 ACTIVE），
-        这样「创建即搁置且从未认领」与「认领后搁置」在节点表上才可区分。
+        #444：新建即可开工 ⇒ 首节点是 `READY`（轮到、未认领），后续节点仍 `WAITING`；
+        「创建即搁置且从未认领」靠 `WAITING`（闸门未放行）+ 顶层 ON_HOLD 区分。
         """
         task_id, team_id, alice, bob = await self._create_chain(title="v3-链-创建")
 
         assert await self._stages(task_id) == [
-            (0, "EXECUTION", bob, "WAITING"),
+            (0, "EXECUTION", bob, "READY"),
             (1, "REVIEW", alice, "WAITING"),
             (2, "REVIEW", bob, "WAITING"),
         ]
@@ -191,12 +191,13 @@ class TestFullChain(_WorkflowCase):
         assert first["success"] is True, first
         assert first["action"] == "advanced"
         task = await self._task(team_id, task_id)
+        # #444：交棒 ≠ 审核人已开工 ⇒ 状态是 TODO，节点 1 是 READY
         assert (_status_of(task), task["current_stage"], task["current_owner_id"]) == (
-            "REVIEWING", 1, alice,
+            "TODO", 1, alice,
         )
         assert await self._stages(task_id) == [
             (0, "EXECUTION", bob, "APPROVED"),
-            (1, "REVIEW", alice, "ACTIVE"),
+            (1, "REVIEW", alice, "READY"),
             (2, "REVIEW", bob, "WAITING"),
         ]
 
@@ -210,7 +211,7 @@ class TestFullChain(_WorkflowCase):
         assert second["success"] is True, second
         task = await self._task(team_id, task_id)
         assert (_status_of(task), task["current_stage"], task["current_owner_id"]) == (
-            "REVIEWING", 2, bob,
+            "TODO", 2, bob,
         )
 
         third = await taskService.update_task(
@@ -607,7 +608,7 @@ class TestSingleNodeAndSingleReview(_WorkflowCase):
         assert created["success"] is True, created
         task_id = created["task_id"]
         assert await self._stages(task_id) == [
-            (0, "EXECUTION", bob, "WAITING"),
+            (0, "EXECUTION", bob, "READY"),
             (1, "REVIEW", alice, "WAITING"),
         ]
 
@@ -627,7 +628,8 @@ class TestSingleNodeAndSingleReview(_WorkflowCase):
         )
         assert submit["success"] is True, submit
         assert submit["action"] == "advanced"
-        assert _status_of(await self._task(team_id, task_id)) == "REVIEWING"
+        # #444：交到审核节点后是 TODO（节点 1 READY），审核人认领后才 REVIEWING
+        assert _status_of(await self._task(team_id, task_id)) == "TODO"
 
         approve = await taskService.update_task(
             team_id=team_id,
@@ -881,9 +883,15 @@ class TestJudgeDebt(_WorkflowCase):
         )
         assert first["success"] is True, first
         task = await self._task(team_id, task_id)
+        # #444：交棒后是 TODO；审核人认领一次才回到 REVIEWING
         assert (_status_of(task), task["current_stage"], task["current_owner_id"]) == (
-            "REVIEWING", 1, alice,
-        ), "正常推进的游标被纠偏改坏了"
+            "TODO", 1, alice,
+        ), "正常推进的游标被改坏了"
+        await taskService.update_task(
+            team_id=team_id, caller_id=alice, task_id=task_id, action="claim",
+        )
+        task = await self._task(team_id, task_id)
+        assert (_status_of(task), task["current_stage"]) == ("REVIEWING", 1)
 
         second = await taskService.update_task(
             team_id=team_id,
@@ -895,8 +903,11 @@ class TestJudgeDebt(_WorkflowCase):
         assert second["success"] is True, second
         task = await self._task(team_id, task_id)
         assert (_status_of(task), task["current_stage"], task["current_owner_id"]) == (
-            "REVIEWING", 2, bob,
-        ), "正常推进到节点 2 的游标被纠偏改坏了"
+            "TODO", 2, bob,
+        ), "正常推进到节点 2 的游标被改坏了"
+        await taskService.update_task(
+            team_id=team_id, caller_id=bob, task_id=task_id, action="claim",
+        )
 
         # 节点 2 是 REVIEW 节点（不是首个 REVIEW）且状态是 REVIEWING：
         # 这里交棒必须是「末节点 ⇒整单 DONE」，不能被纠偏拉回节点 1 再交一次
@@ -1266,7 +1277,8 @@ class TestReviewFix253(_WorkflowCase):
             note="提交审核",
         )
         assert submitted["success"] is True, f"加签后仍不能提交审核：{submitted}"
-        assert _status_of(await self._task(team_id, task_id)) == "REVIEWING"
+        # #444：提交到审核节点后是 TODO（节点 READY），审核人认领后才 REVIEWING
+        assert _status_of(await self._task(team_id, task_id)) == "TODO"
 
     # ---------------- S-4：节点链调整后同步 v2 兼容列 ----------------
 
@@ -1456,6 +1468,12 @@ class TestReviewFix253(_WorkflowCase):
             note="初审通过",
         )
         assert second["success"] is True, second
+        task = await self._task(team_id, task_id)
+        # #444：交到末节点后是 TODO（READY），先认领一次才回到 IN_PROGRESS
+        assert (_status_of(task), task["current_stage"]) == ("TODO", 2), "前置：棒应在末节点"
+        await taskService.update_task(
+            team_id=team_id, caller_id=bob, task_id=task_id, action="claim",
+        )
         task = await self._task(team_id, task_id)
         assert (_status_of(task), task["current_stage"]) == ("IN_PROGRESS", 2), "前置：棒应在末节点"
 

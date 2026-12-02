@@ -41,31 +41,27 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 async def _is_claimed(task: GtAgentTask, stages: list) -> bool:
-    """任务是否已被首棒认领（= 曾经真正开工过）。**全仓唯一判定入口**。
+    """任务是否已被认领开工。**全仓唯一判定入口**。
 
     5 处消费点（`can_cancel`、`_apply_stage_update`、`hold` / `resume` / `cancel` 权限裁定、
     `agentTurnRunner` 注入模板的 `can_cancel`）必须同源调用本函数；任何一处再写
     `task.status not in (PENDING, TODO)` 都会与这里漂移（那正是 Bug ④ 的成因）。
 
-    零 Migrate 口径（设计 §2.2）：`0022` 回填把所有存量行的 `stages[0]` 写成 `ACTIVE`，
-    包括历史 `PENDING / TODO / 创建即 ON_HOLD`。因此**不能**用 `stages[0].stage_status`
-    单独判断，只有最短的那条歧义路径才去查事件表。
+    #444 后**不再查事件表**：节点状态引入 `READY` 之后，「轮到」与「已开工」不再共用
+    `ACTIVE`，认领与否由「顶层状态 / 游标 / 当前节点状态」直接得出：
 
-    1. `PENDING` / `TODO` → `False`：顶层状态直接屏蔽历史 `ACTIVE` 值；
-    2. `IN_PROGRESS` / `REVIEWING`，或有效游标 > 0 → `True`；
-    3. 唯一歧义态 `ON_HOLD` 且游标 == 0：
-       - `stages[0]` 为 `WAITING` → `False`（新建任务认领前搁置，O(1) 命中）；
-       - `stages[0]` 为 `ACTIVE`（认领后搁置 / `0022` 存量创建即搁置）→ 查一次事件表
-         `to_status IN ('IN_PROGRESS', 'REVIEWING')`：存在 → `True`（历史上只有认领/流转
-         才会写这两种 `to_status`）；不存在 → `False`（创建即搁置且从未开工）；
-       - 其余脏值（如 `APPROVED`）或查库异常 → **fail-closed `True`**（宁可限制创建人
-         取消，也绝不放开误删在途任务的权限口子）。
+    1. `PENDING` / `TODO` → `False`：顶层状态已能证明未认领（`0022` 回填的 `ACTIVE`
+       节点值不会把它翻成已认领）；
+    2. `IN_PROGRESS` / `REVIEWING` → `True`：这两种顶层状态只可能由「当前节点 `ACTIVE`」
+       派生出来（见 `_derive_task_status`）；
+    3. 其余（`ON_HOLD` / `CANCELLED` 等）：游标 > 0 或当前节点为 `ACTIVE` → `True`。
 
-    **核心耦合不变量**：「凡 `to_status IN ('IN_PROGRESS', 'REVIEWING')` 的事件，必然代表
-    任务已被认领开工」。因此创建人 `resume` 一张未认领的 `ON_HOLD` 任务时，派生出的
-    `to_status` 必须是 `TODO`（有未完成依赖则 `PENDING`），绝不能写 `IN_PROGRESS`；
-    `reject` 打回 `target_stage=0` 时 `stages[0].stage_status` 必须保持 `ACTIVE`
-    （已开过工，`claimed` 恒为 `True`）。
+    **存量退化（Operator 2026-12-03 01:33 知情接受）**：`0022` 把历史行的 `stages[0]`
+    回填成 `ACTIVE`，与「认领后搁置」在数据上不可区分，因此「创建即搁置且从未开工」的
+    老任务会被判为已认领——创建人失去取消/恢复权，权限落到首棒负责人。本单不做数据
+    订正（不写订正脚本、不加读时兼容分支）。
+
+    仍然是 `async`：调用方签名不变，但函数体内已无 IO。
     """
     if task.status in (TaskStatus.PENDING, TaskStatus.TODO):
         return False
@@ -73,27 +69,10 @@ async def _is_claimed(task: GtAgentTask, stages: list) -> bool:
         return True
     if not stages:
         return True
-    if _effective_cursor(task, stages) > 0:
+    cursor = _effective_cursor(task, stages)
+    if cursor > 0:
         return True
-    first_stage_status = _stage_field(stages[0], "stage_status")
-    if first_stage_status == StageStatus.WAITING:
-        return False
-    if first_stage_status != StageStatus.ACTIVE:
-        # 脏值（例如 APPROVED）无法证明「没认领过」，按 fail-closed 处理
-        logger.warning(
-            "首节点状态异常，无法证明「未认领」，按 fail-closed 视为已认领："
-            "task_id=%s, stage_status=%r",
-            task.id,
-            first_stage_status,
-        )
-        return True
-    try:
-        return await gtAgentTaskEventManager.has_claimed_event(task.id)
-    except Exception:
-        logger.exception(
-            "判定任务是否已认领时查事件表失败，按 fail-closed 视为已认领：task_id=%s", task.id
-        )
-        return True
+    return _stage_field(stages[cursor], "stage_status") == StageStatus.ACTIVE
 
 
 async def can_cancel(task: GtAgentTask, caller_id: int) -> bool:
@@ -104,7 +83,8 @@ async def can_cancel(task: GtAgentTask, caller_id: int) -> bool:
       取纠偏后的当前节点 `owner_id`（节点链未物化的历史行由 `_synth_stages_for` 合成，
       此时它才等于 `assignee_id`）。
 
-    本函数是 **async**：认领判定在歧义态需要查事件表（见 `_is_claimed`）。
+    本函数是 **async**：与调用方同签名（`_load_stages` 要读阶段表），#444 之后
+    `_is_claimed` 已不再查事件表。
     """
     if task.status in (TaskStatus.DONE, TaskStatus.CANCELLED):
         return False
@@ -130,11 +110,21 @@ def _synth_stages_for(task: GtAgentTask) -> list[dict]:
     """按 v2 字段合成节点链（**只读兜底**）。
 
     仅用于「节点链未物化」的任务：正常路径由迁移 0022 回填、并且新建任务一律显式
-    写入节点，所以走到这里说明是历史遗留/异常行。合成口径与迁移回填完全一致：
+    写入节点，所以走到这里说明是历史遗留/异常行。合成口径与迁移回填一致：
     节点 0 = `EXECUTION(assignee_id)`，`reviewer_id` 非空时补节点 1 = `REVIEW(reviewer_id)`。
+
+    #444：节点 0 的状态按「能不能证明已开工」给——顶层 `IN_PROGRESS` / `REVIEWING`
+    或游标已越过首棒 ⇒ `ACTIVE`（已认领）；否则 `READY`（轮到、未认领）。
+    这样合成链在四值语义下不会把「未开工」伪装成「已开工」，也不会与
+    `_is_claimed` / `_derive_task_status` 打架。
     """
+    claimed_like = (
+        task.status in (TaskStatus.IN_PROGRESS, TaskStatus.REVIEWING)
+        or (task.current_stage or 0) > 0
+    )
     chain = [{"stage_index": 0, "node_type": StageNodeType.EXECUTION, "owner_id": task.assignee_id,
-              "name": "", "stage_status": StageStatus.ACTIVE}]
+              "name": "",
+              "stage_status": StageStatus.ACTIVE if claimed_like else StageStatus.READY}]
     if task.reviewer_id is not None:
         chain.append({"stage_index": 1, "node_type": StageNodeType.REVIEW, "owner_id": task.reviewer_id,
                       "name": "", "stage_status": StageStatus.WAITING})
@@ -205,6 +195,157 @@ def _effective_cursor(task: GtAgentTask, stages: list) -> int:
         if review_indexes:
             cursor = review_indexes[0]
     return cursor
+
+
+# ---------------------------------------------------------------------------
+# 顶层 TaskStatus 的派生与**唯一写入点**（#444）
+# ---------------------------------------------------------------------------
+
+def _cursor_from_stages(stages: list) -> int:
+    """链位置：**第一个非 `APPROVED`** 节点的下标（全链通过时返回最后一个下标）。
+
+    与 `_effective_cursor` 的分工：本函数只看节点状态、不看主表状态，因此可以安全地
+    在「正在计算要写回的状态」时使用——不会与要写的结果互相依赖（避免循环）。
+    """
+    if not stages:
+        return 0
+    for index, stage in enumerate(stages):
+        if _stage_field(stage, "stage_status") != StageStatus.APPROVED:
+            return index
+    return len(stages) - 1
+
+
+def _status_from_stages(stages: list) -> TaskStatus:
+    """只看节点链得出「完成 / 链位置」这一段的状态（`cancelled` / `hold` / 依赖由调用方先判）。
+
+    - 全链 `APPROVED` ⇒ `DONE`；
+    - 当前节点 `ACTIVE`（已认领）⇒ 按节点类型 `IN_PROGRESS` / `REVIEWING`；
+    - 当前节点 `READY` / `WAITING`（轮到未开工 / 还没轮到）⇒ `TODO`。
+    """
+    if not stages:
+        return TaskStatus.TODO
+    if all(_stage_field(stage, "stage_status") == StageStatus.APPROVED for stage in stages):
+        return TaskStatus.DONE
+    cursor = _cursor_from_stages(stages)
+    if _stage_field(stages[cursor], "stage_status") == StageStatus.ACTIVE:
+        return _resolve_status_for_stage(_stage_field(stages[cursor], "node_type"))
+    return TaskStatus.TODO
+
+
+def _claimed_from_stages(stages: list) -> bool:
+    """只看节点链：当前节点是否已被认领（`ACTIVE`，或游标已越过首棒）。"""
+    if not stages:
+        return False
+    cursor = _cursor_from_stages(stages)
+    if cursor > 0:
+        return True
+    return _stage_field(stages[cursor], "stage_status") == StageStatus.ACTIVE
+
+
+def _derive_task_status(
+    task: GtAgentTask,
+    stages: list,
+    *,
+    hold: bool = False,
+    cancelled: bool = False,
+    unfinished_deps: Sequence[int] = (),
+) -> TaskStatus:
+    """节点状态 → 顶层 `TaskStatus`（**唯一派生口径**，纯函数、不读库）。
+
+    判定顺序固定为 `cancelled → hold → 依赖 → 链位置 → 完成`，**不可调换**：若把「依赖」
+    提到「hold」之前判，会出现「任务正挂起、依赖刚好满足、状态跳成 TODO」，暂停语义被
+    依赖进度覆盖（文档 §3 的反例）。
+
+    依赖闸门**只拦未开工的任务**：已经在途（当前节点 `ACTIVE` / 游标已越过首棒）的任务
+    补加未完成依赖时状态保持不变（沿用 #437 的既有语义），否则会出现在途任务被依赖变更
+    打回 `PENDING` 的回归。
+    """
+    if cancelled:
+        return TaskStatus.CANCELLED
+    if hold:
+        return TaskStatus.ON_HOLD
+    if unfinished_deps and not _claimed_from_stages(stages):
+        return TaskStatus.PENDING
+    return _status_from_stages(stages)
+
+
+def _stages_after(stages: list, updates: dict[int, StageStatus] | None) -> list[dict]:
+    """把 `{index: 新节点状态}` 应用到链上，返回**只读视图**（不碰 ORM 对象）。
+
+    派生状态必须在「动作完成之后」的链上看，否则算的是旧状态。
+    """
+    if not updates:
+        return [
+            {"stage_index": index,
+             "node_type": _stage_field(stage, "node_type"),
+             "stage_status": _stage_field(stage, "stage_status")}
+            for index, stage in enumerate(stages)
+        ]
+    return [
+        {"stage_index": index,
+         "node_type": _stage_field(stage, "node_type"),
+         "stage_status": updates.get(index, _stage_field(stage, "stage_status"))}
+        for index, stage in enumerate(stages)
+    ]
+
+
+async def _sync_task_status(
+    task: GtAgentTask,
+    stages: list,
+    *,
+    hold: bool = False,
+    cancelled: bool = False,
+) -> TaskStatus:
+    """**唯一的顶层状态写入点**：由节点状态单向计算后写回物化缓存列。
+
+    约定：任何地方要改 `task.status` 都必须经过这里（机检判据
+    `tests/unit/service/test_task_status_single_writer.py` 扫源码，禁止第二处赋值）。
+    「依赖」在判定顺序里排在「链位置」之前，所以是否满足由本函数自己查，调用方无法漏判。
+
+    `hold` / `cancelled` 是**外部闸门**（时间维 / 终止维），推不出来，只能由动作显式传入：
+    本单按口径不拆独立字段，`ON_HOLD` / `CANCELLED` 仍只存在于顶层状态列。
+    """
+    unfinished: Sequence[int] = ()
+    if not (hold or cancelled):
+        unfinished = await _unfinished_dependencies(task)
+    status = _derive_task_status(
+        task, stages, hold=hold, cancelled=cancelled, unfinished_deps=unfinished,
+    )
+    task.status = status
+    return status
+
+
+def _ready_updates(stages: list, cursor: int) -> dict[int, StageStatus]:
+    """把当前节点写成 `READY`（轮到、未认领）。
+
+    调用点都是「这个节点现在轮到、且可以认领」的语境（建单 / 交棒 / 依赖放行 / 未认领恢复），
+    因此节点原来是 `WAITING`（还没轮到）还是 `ACTIVE`（`0022` 存量回填的歧义值）都一并
+    改写成 `READY`——`ACTIVE` 在存量行上并不能证明「已认领」，而这些路径**能证明未认领**
+    （顶层状态是 `PENDING` / `TODO` / 未认领的 `ON_HOLD`）。已 `APPROVED` 的节点不动。
+    """
+    if not stages or cursor < 0 or cursor >= len(stages):
+        return {}
+    if _stage_field(stages[cursor], "stage_status") == StageStatus.APPROVED:
+        return {}
+    return {cursor: StageStatus.READY}
+
+
+def _claim_plan(stages: list, cursor: int) -> dict:
+    """认领动作的写库计划（`claim` 两条入口共用，避免两处各写一遍）。
+
+    「认领」= 当前节点 `READY → ACTIVE` + 游标/持棒人落位；目标状态由派生得出
+    （`EXECUTION → IN_PROGRESS`、`REVIEW → REVIEWING`）。
+    """
+    return {
+        "action_type": TaskEventAction.CLAIM,
+        "from_stage": cursor,
+        "to_stage": cursor,
+        "stage_updates": {cursor: StageStatus.ACTIVE},
+        "current_stage": cursor,
+        "current_owner_id": _stage_field(stages[cursor], "owner_id"),
+        "reviewer_id": _compat_reviewer_for(stages, cursor),
+        "sync_reviewer": True,
+    }
 
 
 def _holder_of(task: GtAgentTask, stages: list) -> int:
@@ -374,19 +515,6 @@ async def _unfinished_dependencies(task: GtAgentTask) -> list[int]:
         return []
     dep_tasks = await gtAgentTaskManager.get_tasks_by_ids(list(task.depends_on))
     return [dep.id for dep in dep_tasks if dep.status != TaskStatus.DONE]
-
-
-async def _latest_non_hold_to_status(task_id: int) -> TaskStatus | None:
-    """最近一次「非搁置」流转事件的 `to_status`（用于 `resume` 的存量读时纠偏）。
-
-    只看 `to_status` 非空且不等于 `ON_HOLD` 的最近一条事件；没有则 `None`。
-    """
-    events = await gtAgentTaskEventManager.list_events(task_id, limit=50)
-    for event in events:
-        to_status = getattr(event, "to_status", None)
-        if to_status is not None and to_status != TaskStatus.ON_HOLD:
-            return to_status
-    return None
 
 
 # 单任务写操作互斥（step2 §6.1）：按 task_id 的进程内锁，不同任务互不阻塞。
@@ -675,17 +803,11 @@ async def _handle_depends_on_change(
             "message": "依赖未变化（与当前一致），未写入事件",
         }
 
-    # ---- 状态联动：先算目标状态，再一次性写 ----
+    # ---- 状态联动：把「动作完成后的节点链」交给唯一同步点派生状态 ----
     unfinished: list[int] = []
     if normalized:
         dep_tasks = await gtAgentTaskManager.get_tasks_by_ids(normalized)
         unfinished = [t.id for t in dep_tasks if t.status != TaskStatus.DONE]
-
-    new_status_target: Optional[TaskStatus] = None
-    if not unfinished and old_status == TaskStatus.PENDING:
-        new_status_target = TaskStatus.TODO       # 依赖已就绪 / 已清空 ⇒ 可开工
-    elif unfinished and old_status == TaskStatus.TODO:
-        new_status_target = TaskStatus.PENDING    # 加固：TODO 未认领，回退依赖未满足
 
     old_label = "无" if not old_deps else "、".join(f"#{d}" for d in old_deps)
     new_label = "无" if not normalized else "、".join(f"#{d}" for d in normalized)
@@ -695,13 +817,24 @@ async def _handle_depends_on_change(
     if unfinished and old_status in (TaskStatus.IN_PROGRESS, TaskStatus.REVIEWING):
         content += f"（当前存在未完成依赖：{unfinished}，状态保持 {old_status.value}）"
 
+    stages = await _load_stages(task)
+    cursor = _effective_cursor(task, stages)
+    # 只有「依赖闸门管得着的状态」（PENDING / TODO）才联动改状态；在途任务加/改依赖
+    # 一律保持原状态（沿用 #437 语义），避免把在途任务按节点链重算成别的状态。
+    stage_updates: dict[int, StageStatus] = {}
+    if old_status in (TaskStatus.PENDING, TaskStatus.TODO) and not unfinished:
+        stage_updates = _ready_updates(stages, cursor)
+
     save_fields: list = [GtAgentTask.depends_on]
     async with atomic():
         task.depends_on = normalized  # 同步内存态，保证返回体与落库一致
-        if new_status_target is not None:
-            task.status = new_status_target
-            save_fields.append(GtAgentTask.status)
+        if old_status in (TaskStatus.PENDING, TaskStatus.TODO):
+            new_status = await _sync_task_status(task, _stages_after(stages, stage_updates))
+            if new_status != old_status:
+                save_fields.append(GtAgentTask.status)
         await gtAgentTaskManager.save_task(task, only=save_fields)
+        if stage_updates:
+            await gtAgentTaskStageManager.update_stage_statuses(task.id, stage_updates)
         event = await gtAgentTaskEventManager.append_event(
             task.id,
             caller_id,
@@ -716,6 +849,7 @@ async def _handle_depends_on_change(
         f"status {old_status.value} → {task.status.value}, caller={caller_id}"
     )
 
+    new_status_target = task.status if task.status != old_status else None
     from playhouse.shortcuts import model_to_dict
     message = f"依赖已更新：{old_label} → {new_label}"
     if new_status_target is not None:
@@ -746,7 +880,7 @@ async def _transition_with_event(
     *,
     actor_id: int,
     from_status: TaskStatus,
-    to_status: TaskStatus,
+    stages: list,
     content: str = '',
     action_type: TaskEventAction | None = None,
     from_stage: int | None = None,
@@ -756,6 +890,8 @@ async def _transition_with_event(
     current_owner_id: int | None = None,
     reviewer_id: int | None = None,
     sync_reviewer: bool = False,
+    hold: bool = False,
+    cancelled: bool = False,
 ) -> GtAgentTask:
     """流转任务的唯一写入口：**同一事务**内更新主表状态（+ v3 游标/节点局部状态）
     + 追加一条流转事件，事务后再推送。
@@ -764,17 +900,25 @@ async def _transition_with_event(
     - 任一写入失败即整体回滚，保证「每次成功流转必且仅有一条流转事件」（E1）；
     - 推送放在事务块外，回滚时不会出现「推了但没落库」。
 
+    **目标状态不再由调用方给**（#444）：本函数把 `stage_updates` 应用到 `stages` 上得到
+    「动作完成后的链」，交给 `_sync_task_status` 单向派生——这是全仓唯一的顶层状态写入点。
+    调用方只表达**动作意图**（改哪些节点、是不是搁置/取消），不表达结果状态。
+
     v3 追加参数（都可省略，省略时行为与 v2 逐字一致）：
     - `action_type` / `from_stage` / `to_stage`：事件的动作类型与节点游标；
     - `stage_updates`：`{stage_index: StageStatus}`，同事务内批量改节点局部状态；
     - `current_stage` / `current_owner_id`：同事务内推进主表接力游标；
     - `reviewer_id` + `sync_reviewer`：同事务内同步 v2 兼容列 `reviewer_id`
-      （撤销验收人时传 `reviewer_id=None, sync_reviewer=True`）。
+      （撤销验收人时传 `reviewer_id=None, sync_reviewer=True`）；
+    - `hold` / `cancelled`：推不出来的外部闸门，只有 `hold` / `cancel` 动作传 True。
     """
     # 列对象集合（peewee 字段在类型上被当成标量，`save_task(only=...)` 运行时按字段用）
     save_fields: list = [GtAgentTask.status]
+    post_stages = _stages_after(stages, stage_updates)
     async with atomic():
-        task.status = to_status  # 同步内存态，保证返回体与落库一致
+        to_status = await _sync_task_status(
+            task, post_stages, hold=hold, cancelled=cancelled,
+        )  # 唯一写入点：同步内存态，保证返回体与落库一致
         if current_stage is not None:
             task.current_stage = current_stage
             save_fields.append(GtAgentTask.current_stage)
@@ -816,55 +960,104 @@ async def auto_progress_dependents(team_id: int, completed_task_id: int) -> list
     for dep in dependents:
         upstream = await gtAgentTaskManager.get_tasks_by_ids(dep.depends_on or [])
         if all(t.status == TaskStatus.DONE for t in upstream):
+            stages = await _load_stages(dep)
+            cursor = max(0, min(dep.current_stage or 0, len(stages) - 1))
             await _transition_with_event(
                 team_id,
                 dep,
                 actor_id=SpecialAgent.SYSTEM.value,
                 from_status=TaskStatus.PENDING,
-                to_status=TaskStatus.TODO,
+                stages=stages,
                 content="前置依赖已全部完成，系统自动推进为 TODO",
                 action_type=TaskEventAction.AUTO_TODO,
-                from_stage=dep.current_stage or 0,
-                to_stage=dep.current_stage or 0,
+                from_stage=cursor,
+                to_stage=cursor,
+                # 依赖闸门放行 ⇒ 当前节点从「还没轮到」变「轮到、未认领」
+                stage_updates=_ready_updates(stages, cursor),
             )
             progressed.append(dep.id)
             logger.info(f"依赖满足自动推进：task_id={dep.id} PENDING → TODO（trigger={completed_task_id}）")
     return progressed
 
 
-async def claim_task(caller_id: int, task_id: int) -> dict:
-    """认领置位：执行人开启执行回合时，系统在**同一事务**内把首棒节点置为 `ACTIVE`。
+async def _claim(caller_id: int, task_id: int, *, actor_id: int, note: str) -> dict:
+    """认领的**唯一实现**（`claim_task` 与 `action="claim"` 两条入口共用）。
 
-    唯一真值（设计 §4.1）：`status == TODO` 且 `current_owner_id == caller_id`
-    才置位；否则幂等跳过（返回 `action="skipped"`）。`PENDING` 不在此处理——依赖
-    未满足时不该被调度唤醒，真到了该开工的时刻依赖已推进为 `TODO`。
-
-    写一条系统流转事件（`actor_id = SpecialAgent.SYSTEM`），不触发唤醒/通知，
-    仅推送 `TASK_EVENT_APPENDED`。
+    前置：任务非终态、非搁置；依赖已全部 DONE；caller 是当前持棒人。
+    `TODO` 与「依赖已全满足的 `PENDING`」都可认领——后者是 #444 合并两条路径带来的
+    **行为变化**（原来 `claim_task` 对 `PENDING` 直接 skipped），依赖未满足仍由
+    `dependency_not_met` 挡住。
     """
     task = await gtAgentTaskManager.get_task(task_id)
-    if task is None or task.status != TaskStatus.TODO or task.current_owner_id != caller_id:
-        return {"success": True, "action": "skipped"}
-
+    if task is None:
+        return {"success": False, "message": f"任务不存在：#{task_id}", "error_code": "task_not_found"}
+    if task.status in (TaskStatus.DONE, TaskStatus.CANCELLED):
+        return {
+            "success": False,
+            "message": f"任务当前状态（{task.status.value}）不能认领：只有 TODO（或依赖已全 DONE 的 PENDING）可认领",
+            "error_code": "invalid_task_action",
+        }
+    if task.status == TaskStatus.ON_HOLD:
+        return {
+            "success": False,
+            "message": "任务处于搁置（ON_HOLD），请先 action=\"resume\" 再认领",
+            "error_code": "invalid_task_action",
+        }
+    if task.status not in (TaskStatus.TODO, TaskStatus.PENDING):
+        return {
+            "success": False,
+            "message": f"任务当前状态（{task.status.value}）不能认领：只有 TODO（或依赖已全 DONE 的 PENDING）可认领",
+            "error_code": "invalid_task_action",
+        }
     stages = await _load_stages(task)
     cursor = _effective_cursor(task, stages)
-    target_status = _resolve_status_for_stage(_stage_field(stages[cursor], "node_type"))
-    await _transition_with_event(
+    holder = _holder_of(task, stages)
+    if caller_id != holder:
+        return {
+            "success": False,
+            "message": f"只有首棒负责人（agent_id={holder}）才能认领",
+            "error_code": "not_current_stage_owner",
+        }
+    unfinished = await _unfinished_dependencies(task)
+    if unfinished:
+        return {
+            "success": False,
+            "message": f"存在未完成的依赖任务，无法开始：{unfinished}",
+            "error_code": "dependency_not_met",
+        }
+    old_status = task.status
+    updated = await _transition_with_event(
         task.team_id,
         task,
-        actor_id=SpecialAgent.SYSTEM.value,
-        from_status=TaskStatus.TODO,
-        to_status=target_status,
-        content="执行人认领，系统自动置位",
-        action_type=TaskEventAction.CLAIM,
-        from_stage=cursor,
-        to_stage=cursor,
-        stage_updates={cursor: StageStatus.ACTIVE},
-        current_stage=cursor,
-        current_owner_id=caller_id,
+        actor_id=actor_id,
+        from_status=old_status,
+        stages=stages,
+        content=note,
+        **_claim_plan(stages, cursor),
     )
-    logger.info(f"认领置位：task_id={task_id} TODO → {target_status.value}（holder={caller_id}）")
-    return {"success": True, "action": "claimed"}
+    logger.info(
+        f"认领置位：task_id={task_id} {old_status.value} → {updated.status.value}"
+        f"（holder={caller_id}，actor={actor_id}）"
+    )
+    return {"success": True, "action": "claimed", "task": updated}
+
+
+async def claim_task(caller_id: int, task_id: int) -> dict:
+    """调度侧认领入口（**薄壳**）：Agent 开启回合时把当前节点 `READY → ACTIVE`。
+
+    #444 起与 `action="claim"` 共用 `_claim` 的唯一实现，本函数只负责把「不适用」
+    翻译成调度侧幂等语义：认领不成立时一律返回 `{"action": "skipped"}`（调度链路
+    不因认领失败中断）。写一条系统流转事件（`actor_id = SpecialAgent.SYSTEM`），
+    不触发唤醒/通知，仅推送 `TASK_EVENT_APPENDED`。
+    """
+    result = await _claim(
+        caller_id, task_id,
+        actor_id=SpecialAgent.SYSTEM.value,
+        note="执行人认领，系统自动置位",
+    )
+    if result.get("success") and result.get("action") == "claimed":
+        return {"success": True, "action": "claimed"}
+    return {"success": True, "action": "skipped"}
 
 
 async def create_task(
@@ -889,9 +1082,14 @@ async def create_task(
     - 后续项整数/缺省类型 = `REVIEW`，显式传 `EXECUTION` 即多段执行接力；
     - 全链落库前统一过 `_validate_chain_invariants`（首节点 EXECUTION、相邻 REVIEW 不同人）。
 
-    **新建节点一律 `WAITING`**（设计 §2.2 细节修正）：`claim` 或从 `TODO` 直接 `advance`
-    时才置 `ACTIVE`/`APPROVED`。这样 `WAITING/ACTIVE/APPROVED` 的语义在全生命周期自洽，
-    也让「创建即搁置且从未认领」与「认领后搁置」在节点表上可区分（配合 `_is_claimed`）。
+    **节点状态四值**（#444）：`WAITING`（还没轮到）/ `READY`（轮到了、等认领）/
+    `ACTIVE`（已认领、正在做）/ `APPROVED`（本棒已过）。首节点在「非创建即搁置且依赖已全
+    DONE」时直接建成 `READY`（`gate_open`），否则留在 `WAITING`；后续节点一律 `WAITING`。
+    `claim` 把 `READY → ACTIVE`，`advance` 把当前节点 `ACTIVE → APPROVED` 并把下一节点
+    置 `READY`。
+
+    注意 `READY` **只表达「轮到了、可认领」**，不表达依赖是否满足：依赖闸门是另一层
+    （`_derive_task_status` 的 `unfinished_deps`，只拦未开工任务），两者不共用一个值。
 
     `hold_on_create=True` 创建即 `ON_HOLD`（`note` 即搁置原因），优先于依赖推导；
     否则按 `depends_on` 推导 `PENDING`（有未完成依赖）或 `TODO`。
@@ -949,7 +1147,7 @@ async def create_task(
     compat_reviewer_id = _compat_reviewer_for(chain, 0)
 
     dep_ids: list[int] = list(depends_on or [])
-    initial_status = TaskStatus.ON_HOLD if hold_on_create else TaskStatus.TODO
+    dep_unfinished: list[int] = []
     if dep_ids:
         dep_tasks = await gtAgentTaskManager.get_tasks_by_ids(dep_ids)
         found_ids = {t.id for t in dep_tasks}
@@ -959,8 +1157,13 @@ async def create_task(
         wrong_team = [t.id for t in dep_tasks if t.team_id != team_id]
         if wrong_team:
             return toolResult.failure(f"依赖任务不属于当前团队：{wrong_team}", toolResult.PERMISSION_DENIED)
-        if not hold_on_create and any(t.status != TaskStatus.DONE for t in dep_tasks):
-            initial_status = TaskStatus.PENDING
+        dep_unfinished = [t.id for t in dep_tasks if t.status != TaskStatus.DONE]
+
+    # 首节点只有「真的轮到、且闸门放行」时才写 READY：取消/搁置或依赖未满足时保持
+    # WAITING——让 `READY` 只表达一件事（轮到且可以认领），不兼任「依赖已满足」。
+    gate_open = not hold_on_create and not dep_unfinished
+    if gate_open:
+        chain[0]["stage_status"] = StageStatus.READY
 
     task = GtAgentTask(
         team_id=team_id,
@@ -969,7 +1172,7 @@ async def create_task(
         assignee_id=first_owner,
         creator_id=creator_id,
         reviewer_id=compat_reviewer_id,
-        status=initial_status,
+        status=TaskStatus.TODO,  # 占位：真实状态由 `_sync_task_status` 在事务内写入
         priority=priority_enum,
         parent_id=parent_id,
         depends_on=dep_ids,
@@ -978,6 +1181,7 @@ async def create_task(
         current_owner_id=first_owner,
     )
     async with atomic():
+        initial_status = await _sync_task_status(task, chain, hold=hold_on_create)
         await gtAgentTaskManager.save_task(task, force_insert=True)
         await gtAgentTaskStageManager.create_stages(task.id, chain)
         event = await gtAgentTaskEventManager.append_event(
@@ -1062,6 +1266,10 @@ async def _apply_task_action(
     holder = _holder_of(task, stages)
     claimed = await _is_claimed(task, stages)
     reason = (note or "").strip()
+    # 推不出来的两个闸门（时间维 / 终止维）：只有 hold / cancel 会把它们置 True，
+    # 目标状态一律由 `_sync_task_status` 在链上派生，本函数不再直接算状态。
+    hold_gate = False
+    cancel_gate = False
 
     if action not in TASK_ACTIONS:
         return {
@@ -1104,41 +1312,23 @@ async def _apply_task_action(
         }
 
     if action == "claim":
-        if old_status == TaskStatus.ON_HOLD:
-            return {
-                "success": False,
-                "message": "任务处于搁置（ON_HOLD），请先 action=\"resume\" 再认领",
-                "error_code": "invalid_task_action",
-            }
-        if old_status not in (TaskStatus.TODO, TaskStatus.PENDING):
-            return {
-                "success": False,
-                "message": f"任务当前状态（{old_status.value}）不能认领：只有 TODO（或依赖已全 DONE 的 PENDING）可认领",
-                "error_code": "invalid_task_action",
-            }
-        unfinished = await _unfinished_dependencies(task)
-        if unfinished:
-            return {
-                "success": False,
-                "message": f"存在未完成的依赖任务，无法开始：{unfinished}",
-                "error_code": "dependency_not_met",
-            }
-        if caller_id != holder:
-            return {
-                "success": False,
-                "message": f"只有首棒负责人（agent_id={holder}）才能认领",
-                "error_code": "not_current_stage_owner",
-            }
-        new_status = _resolve_status_for_stage(_stage_field(stages[cursor], "node_type"))
-        plan: dict = {
-            "action_type": TaskEventAction.CLAIM,
-            "from_stage": cursor,
-            "to_stage": cursor,
-            "stage_updates": {cursor: StageStatus.ACTIVE},
-            "current_stage": cursor,
-            "current_owner_id": _stage_field(stages[cursor], "owner_id"),
-            "reviewer_id": _compat_reviewer_for(stages, cursor),
-            "sync_reviewer": True,
+        # #444：认领两条入口（调度侧 `claim_task` / 显式 `action="claim"`）共用 `_claim`，
+        # 校验、写库、事件都只有一份实现；这里只把结果包成动作回执。
+        result = await _claim(caller_id, task.id, actor_id=caller_id, note=note)
+        if not result.get("success"):
+            return result
+        updated = result["task"]
+        _publish_task_changed(updated, old_status.value)
+        stages_after = await gtAgentTaskStageManager.get_stages_by_task(task.id)
+        names = await _resolve_display_names([_stage_field(s, "owner_id") for s in stages_after])
+        return {
+            "success": True,
+            "action": "claimed",
+            "task": model_to_dict(updated, recurse=False),
+            "stages": _stages_payload(stages_after, names),
+            "message": _action_message(
+                "claim", old_status, updated.status, {}, _holder_of(updated, stages_after)
+            ),
         }
 
     elif action == "advance":
@@ -1185,20 +1375,20 @@ async def _apply_task_action(
                 "reviewer_id": _compat_reviewer_for(stages, cursor),
                 "sync_reviewer": True,
             }
-            new_status = TaskStatus.DONE
         else:
             next_index = cursor + 1
             plan = {
                 "action_type": TaskEventAction.ADVANCE,
                 "from_stage": cursor,
                 "to_stage": next_index,
-                "stage_updates": {cursor: StageStatus.APPROVED, next_index: StageStatus.ACTIVE},
+                # 交棒后下一棒是「轮到、未认领」⇒ READY（顶层状态随之派生为 TODO，
+                # 直到审核人自己认领才变 REVIEWING）
+                "stage_updates": {cursor: StageStatus.APPROVED, next_index: StageStatus.READY},
                 "current_stage": next_index,
                 "current_owner_id": _stage_field(stages[next_index], "owner_id"),
                 "reviewer_id": _compat_reviewer_for(stages, next_index),
                 "sync_reviewer": True,
             }
-            new_status = _resolve_status_for_stage(_stage_field(stages[next_index], "node_type"))
 
     elif action == "reject":
         if old_status == TaskStatus.ON_HOLD:
@@ -1207,10 +1397,10 @@ async def _apply_task_action(
                 "message": "任务处于搁置（ON_HOLD），请先 action=\"resume\" 再打回",
                 "error_code": "task_on_hold",
             }
-        if old_status not in (TaskStatus.IN_PROGRESS, TaskStatus.REVIEWING):
+        if old_status not in (TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REVIEWING):
             return {
                 "success": False,
-                "message": f"任务当前状态（{old_status.value}）不能打回：只有在途（IN_PROGRESS / REVIEWING）才能打回",
+                "message": f"任务当前状态（{old_status.value}）不能打回：只有在途（IN_PROGRESS / REVIEWING）或刚交到手上（TODO）才能打回",
                 "error_code": "invalid_task_action",
             }
         if caller_id != holder:
@@ -1251,7 +1441,6 @@ async def _apply_task_action(
             "reviewer_id": _compat_reviewer_for(stages, target),
             "sync_reviewer": True,
         }
-        new_status = _resolve_status_for_stage(_stage_field(stages[target], "node_type"))
 
     elif action == "hold":
         if old_status == TaskStatus.ON_HOLD:
@@ -1284,7 +1473,7 @@ async def _apply_task_action(
             "from_stage": cursor,
             "to_stage": cursor,
         }
-        new_status = TaskStatus.ON_HOLD
+        hold_gate = True
 
     elif action == "resume":
         if old_status != TaskStatus.ON_HOLD:
@@ -1306,29 +1495,10 @@ async def _apply_task_action(
                 "message": "任务尚未认领，只有创建人或首棒负责人才能恢复",
                 "error_code": "permission_denied",
             }
-        unfinished = await _unfinished_dependencies(task)
+        # #444：不再做「按最近非搁置事件把游标拨回审核节点」的读时纠偏——节点状态
+        # 有了 READY，恢复本身就按现有游标推导；游标=0 且实际已进审核的**老任务**会退回
+        # 执行人（Operator 2026-12-03 01:33 知情接受，交付说明里写明）。
         resume_cursor = cursor
-        if unfinished:
-            # 有未完成依赖 ⇒ 回到 PENDING，绝不写成 IN_PROGRESS（见 `_is_claimed` 不变量）
-            new_status = TaskStatus.PENDING
-        elif not claimed:
-            # 从未开工 ⇒ 回到 TODO（认领权仍在首棒手里）
-            new_status = TaskStatus.TODO
-        else:
-            # 存量读时纠偏（0022 回填的 `current_stage=0`）：把游标拨回首个审核节点，
-            # 精确还原 REVIEWING，否则审核人恢复后会被当成执行人。
-            if cursor == 0 and _stage_field(stages[0], "node_type") == StageNodeType.EXECUTION:
-                review_indexes = [
-                    index for index, stage in enumerate(stages)
-                    if _stage_field(stage, "node_type") == StageNodeType.REVIEW
-                ]
-                if review_indexes and await _latest_non_hold_to_status(task.id) == TaskStatus.REVIEWING:
-                    resume_cursor = review_indexes[0]
-                    logger.warning(
-                        "resume 读时纠偏：task_id=%s 的 current_stage=%s 与历史 REVIEWING 不符，纠偏为 %s",
-                        task.id, cursor, resume_cursor,
-                    )
-            new_status = _resolve_status_for_stage(_stage_field(stages[resume_cursor], "node_type"))
         plan = {
             "action_type": TaskEventAction.RESUME,
             "from_stage": cursor,
@@ -1337,6 +1507,9 @@ async def _apply_task_action(
             "current_owner_id": _stage_field(stages[resume_cursor], "owner_id"),
             "reviewer_id": _compat_reviewer_for(stages, resume_cursor),
             "sync_reviewer": True,
+            # 未认领 ⇒ 恢复后当前节点是「轮到、未认领」，补成 READY；
+            # 已认领（节点已是 ACTIVE）⇒ 不动，状态照样派生为 IN_PROGRESS / REVIEWING。
+            "stage_updates": {} if claimed else _ready_updates(stages, resume_cursor),
         }
 
     else:  # cancel
@@ -1367,17 +1540,20 @@ async def _apply_task_action(
             "from_stage": cursor,
             "to_stage": cursor,
         }
-        new_status = TaskStatus.CANCELLED
+        cancel_gate = True
 
     updated = await _transition_with_event(
         team_id,
         task,
         actor_id=caller_id,
         from_status=old_status,
-        to_status=new_status,
+        stages=stages,
         content=note,
+        hold=hold_gate,
+        cancelled=cancel_gate,
         **plan,
     )
+    new_status = updated.status
     logger.info(
         f"任务动作 {action}：task_id={task.id}, {old_status.value} → {new_status.value}, caller={caller_id}"
     )

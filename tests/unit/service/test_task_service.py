@@ -69,10 +69,8 @@ def event_manager_mock():
         mock_events.append_event = AsyncMock(return_value=SimpleNamespace(
             id=1, task_id=1, actor_id=0, from_status=None, to_status=None, content='',
         ))
-        # #417：`_is_claimed` 在唯一歧义态（ON_HOLD + 游标 0 + `stages[0]=ACTIVE`）
-        # 会查一次「是否有过 IN_PROGRESS/REVIEWING 事件」。默认「没有」= 创建即搁置
-        # 且从未开工（与迁移 0022 回填给存量 ON_HOLD 行的形态一致）。
-        mock_events.has_claimed_event = AsyncMock(return_value=False)
+        # #444：`_is_claimed` 不再查事件表（改由节点状态 READY/ACTIVE 直接判定），
+        # 因此这里不再提供 `has_claimed_event` 替身。
         yield mock_events
 
 
@@ -254,7 +252,9 @@ async def test_create_task_success_self_assign(task_manager_mock, stage_manager_
     assert len(chain) == 1
     assert chain[0]["node_type"] == StageNodeType.EXECUTION
     assert chain[0]["owner_id"] == 11
-    assert chain[0]["stage_status"] == StageStatus.WAITING
+    # #444：建单即可开工 ⇒ 首节点是「轮到、未认领」的 READY（原来一律 WAITING，
+    # 三值状态下无法区分「轮到」与「已开工」，才需要回查事件表）
+    assert chain[0]["stage_status"] == StageStatus.READY
 
 
 @pytest.mark.asyncio
@@ -285,7 +285,8 @@ async def test_create_task_success_manager_assigns_subordinate(
         (StageNodeType.EXECUTION, 21),
         (StageNodeType.REVIEW, 20),
     ]
-    assert all(node["stage_status"] == StageStatus.WAITING for node in chain)
+    # #444：首节点 READY（轮到、未认领），后续节点仍 WAITING（还没轮到）
+    assert [node["stage_status"] for node in chain] == [StageStatus.READY, StageStatus.WAITING]
 
 
 @pytest.mark.asyncio
@@ -448,11 +449,13 @@ async def test_create_task_empty_stages_is_rejected(task_manager_mock):
 
 
 @pytest.mark.asyncio
-async def test_update_task_advance_moves_cursor_to_review(task_manager_mock, event_manager_mock):
-    """执行人 `action="advance"`：游标 0 → 1，顶层状态投影为 REVIEWING。
+async def test_update_task_advance_moves_cursor_to_review(task_manager_mock, event_manager_mock, stage_manager_mock):
+    """执行人 `action="advance"`：游标 0 → 1，**下一棒进入 READY（轮到、未认领）**。
 
-    v2 的 `new_status="REVIEWING"` 显式指定状态已删除：Agent 只传动词，状态由引擎算
-    （设计 §2.2 公理 2）。
+    #444 语义变化（断言随新语义改写，不是删用例）：`advance` 后顶层状态是 `TODO`，
+    要等审核人自己认领（`claim`）才变 `REVIEWING`——这正是「READY 与 ACTIVE 分开」的
+    直接后果：交棒 ≠ 审核人已开工。改造前这里会投影成 `REVIEWING`（`ACTIVE` 一个值
+    同时表示「轮到」与「已开工」）。
     """
     task = _build_task(status=TaskStatus.IN_PROGRESS, assignee_id=11, creator_id=11, reviewer_id=20)
     task_manager_mock.get_task = AsyncMock(return_value=task)
@@ -461,13 +464,16 @@ async def test_update_task_advance_moves_cursor_to_review(task_manager_mock, eve
 
     assert result["success"] is True
     assert result["action"] == "advanced"
-    assert result["task"]["status"] == "REVIEWING"
+    assert result["task"]["status"] == "TODO"
     assert result["task"]["current_stage"] == 1
     assert result["task"]["current_owner_id"] == 20
+    # 节点链：上一棒 APPROVED、下一棒 READY
+    stage_updates = stage_manager_mock.update_stage_statuses.await_args.args[1]
+    assert stage_updates == {0: StageStatus.APPROVED, 1: StageStatus.READY}
     event_manager_mock.append_event.assert_awaited_once()
     event_kwargs = event_manager_mock.append_event.await_args.kwargs
     assert event_kwargs["from_status"] == TaskStatus.IN_PROGRESS
-    assert event_kwargs["to_status"] == TaskStatus.REVIEWING
+    assert event_kwargs["to_status"] == TaskStatus.TODO
     assert event_kwargs["from_stage"] == 0
     assert event_kwargs["to_stage"] == 1
 
@@ -1442,10 +1448,12 @@ async def test_update_task_advance_on_last_node_finishes_task(task_manager_mock,
 
 @pytest.mark.asyncio
 async def test_update_task_advance_goes_to_review_not_done(task_manager_mock):
-    """有审核节点时，执行人 `advance` 只能交到审核节点（REVIEWING），不可能直接 DONE。
+    """有审核节点时，执行人 `advance` 只能交到审核节点，不可能直接 DONE。
 
     这条取代 v2 的 `review_required`：新模型里「跳过审核」在结构上就无法表达——
     交棒只走向下一节点，没有任何参数能让执行人指定终点。
+
+    #444：交棒后是 `TODO`（下一棒 `READY`，等审核人认领），**不是** `REVIEWING`。
     """
     task = _build_task(status=TaskStatus.IN_PROGRESS, assignee_id=11, creator_id=11, reviewer_id=20)
     task_manager_mock.get_task = AsyncMock(return_value=task)
@@ -1453,16 +1461,18 @@ async def test_update_task_advance_goes_to_review_not_done(task_manager_mock):
     result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, action="advance")
 
     assert result["success"] is True
-    assert result["task"]["status"] == "REVIEWING"
+    assert result["task"]["status"] == "TODO"
     assert result["task"]["current_stage"] == 1
 
 
 @pytest.mark.asyncio
 async def test_update_task_advance_from_todo_hands_to_first_review(task_manager_mock):
-    """TODO 上直接 `advance`：跳过认领、把棒交给第一个审核节点（REVIEWING）。
+    """TODO 上直接 `advance`：跳过认领、把棒交给第一个审核节点。
 
     v2 在这里报 `review_required`（不许 TODO→DONE）。新模型不允许「指定终点」，
     所以 TODO 起手只有一个可去的地方——下一节点；本条钉住这个唯一去向。
+
+    #444：交棒后仍是 `TODO`（下一棒 `READY`），审核人认领后才 `REVIEWING`。
     """
     task = _build_task(status=TaskStatus.TODO, assignee_id=11, creator_id=11, reviewer_id=20)
     task_manager_mock.get_task = AsyncMock(return_value=task)
@@ -1470,16 +1480,25 @@ async def test_update_task_advance_from_todo_hands_to_first_review(task_manager_
     result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, action="advance")
 
     assert result["success"] is True
-    assert result["task"]["status"] == "REVIEWING"
+    assert result["task"]["status"] == "TODO"
+    assert result["task"]["current_stage"] == 1
 
 
 @pytest.mark.asyncio
-async def test_update_task_resume_unclaimed_hold_returns_todo(task_manager_mock):
+async def test_update_task_resume_unclaimed_hold_returns_todo(task_manager_mock, stage_manager_mock):
     """创建即搁置（从未认领）+ 无未完成依赖 ⇒ `resume` 回到 **TODO**，不是 IN_PROGRESS。
 
-    这是设计 §2.2 的耦合不变量：写 IN_PROGRESS 会让 `_is_claimed` 反推出「已开工」，
-    创建人就再也拿不回取消权（Bug ④ 的根因）。
+    这是设计 §2.2 的耦合不变量：写 IN_PROGRESS 会让「已认领」被反向推出，创建人就再也
+    拿不回取消权（Bug ④ 的根因）。
+
+    #444：判定「是否已认领」不再查事件表，改为看节点——**按 #444 之后的建单口径**，
+    创建即搁置的任务首节点是 `WAITING`（闸门未放行），因此这里显式给出一条 `WAITING`
+    链；恢复时把它补成 `READY` 并派生 `TODO`。
     """
+    stage_manager_mock.get_stages_by_task = AsyncMock(return_value=[
+        SimpleNamespace(stage_index=0, node_type=StageNodeType.EXECUTION,
+                        owner_id=11, name="", stage_status=StageStatus.WAITING),
+    ])
     task = _build_task(status=TaskStatus.ON_HOLD, assignee_id=11, creator_id=11, reviewer_id=None)
     task_manager_mock.get_task = AsyncMock(return_value=task)
 
@@ -1488,6 +1507,7 @@ async def test_update_task_resume_unclaimed_hold_returns_todo(task_manager_mock)
     assert result["success"] is True
     assert result["action"] == "resumed"
     assert result["task"]["status"] == "TODO"
+    assert stage_manager_mock.update_stage_statuses.await_args.args[1] == {0: StageStatus.READY}
 
 
 @pytest.mark.asyncio
@@ -2091,6 +2111,47 @@ async def test_claim_task_skips_when_not_todo_or_not_assignee(task_manager_mock,
     task_manager_mock.get_task = AsyncMock(return_value=_build_task(status=TaskStatus.TODO, assignee_id=11))
     assert (await taskService.claim_task(99, 1))["action"] == "skipped"
 
+    event_manager_mock.append_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_claim_from_pending_with_satisfied_deps_now_claims(task_manager_mock, event_manager_mock):
+    """#444 合并 claim 两条路径后的**行为变化**：`PENDING` 且依赖已全 DONE ⇒ 可认领。
+
+    改造前：`claim_task`（调度侧）只认 `TODO`，`PENDING` 一律 `skipped`；显式
+    `action="claim"` 允许 `PENDING`。合并成唯一实现后两处一致，都允许——
+    「依赖已满足但还没被 `auto_progress_dependents` 推成 TODO」的窗口里，
+    Agent 不必空转等一轮。
+
+    `dependency_not_met` 并没有放松：依赖未满足仍被拒（见下一条用例）。
+    """
+    task = _build_task(status=TaskStatus.PENDING, assignee_id=11, creator_id=11, reviewer_id=None)
+    task_manager_mock.get_task = AsyncMock(return_value=task)
+    task_manager_mock.get_tasks_by_ids = AsyncMock(return_value=[])  # 依赖已全部 DONE/已清空
+
+    res = await taskService.claim_task(11, 1)
+
+    assert res == {"success": True, "action": "claimed"}
+    kwargs = event_manager_mock.append_event.await_args.kwargs
+    assert kwargs["from_status"] == TaskStatus.PENDING
+    assert kwargs["to_status"] == TaskStatus.IN_PROGRESS
+
+
+@pytest.mark.asyncio
+async def test_claim_from_pending_with_unfinished_deps_is_still_rejected(task_manager_mock, event_manager_mock):
+    """依赖闸门不放松：`PENDING` + 依赖未完成 ⇒ 显式 claim 报 `dependency_not_met`，
+    调度侧 `claim_task` 则翻译成幂等跳过。"""
+    task = _build_task(status=TaskStatus.PENDING, assignee_id=11, creator_id=11, reviewer_id=None)
+    task_manager_mock.get_task = AsyncMock(return_value=task)
+    dep = SimpleNamespace(id=7, status=TaskStatus.TODO)
+    task.depends_on = [7]
+    task_manager_mock.get_tasks_by_ids = AsyncMock(return_value=[dep])
+
+    res = await taskService.update_task(team_id=1, caller_id=11, task_id=1, action="claim")
+    assert res["success"] is False
+    assert res["error_code"] == "dependency_not_met"
+
+    assert (await taskService.claim_task(11, 1))["action"] == "skipped"
     event_manager_mock.append_event.assert_not_awaited()
 
 

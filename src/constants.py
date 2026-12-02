@@ -314,8 +314,9 @@ class StageNodeType(EnhanceEnum):
 
 class StageStatus(EnhanceEnum):
     """工作流节点**局部**状态（与顶层 TaskStatus 正交）。"""
-    WAITING  = "WAITING"    # 尚未轮到（stage_index > current_stage）
-    ACTIVE   = "ACTIVE"     # 当前持棒中（stage_index == current_stage）
+    WAITING  = "WAITING"    # 尚未轮到（stage_index > current_stage，或依赖闸门未放行）
+    READY    = "READY"      # 轮到、**尚未认领开工**（stage_index == current_stage）
+    ACTIVE   = "ACTIVE"     # **已被认领、正在做**（本单沿用 ACTIVE，不引入 RUNNING）
     APPROVED = "APPROVED"   # 本轮已交棒通过（stage_index < current_stage，或全部完成）
 
 
