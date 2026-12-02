@@ -217,6 +217,20 @@ export function safeTrimEnd(value: unknown): string {
   return typeof value === 'string' ? value.replace(/\s+$/, '') : '';
 }
 
+/**
+ * 两段文本是否是「同一句话」（#445）：只按**展示口径**归一化后全等比较
+ * （去 ANSI 控制码 + 去首尾空白），不做前缀/包含式模糊匹配。
+ *
+ * 之所以要专门的比较函数：`activity.error_message` 与 `metadata.tool_result.message`
+ * 在失败路径上同源（后端 `_execution_result` 就是 `error_message = str(result["message"])`），
+ * 但两者进前端后要各自过 `stripAnsi` / `trim`，直接用渲染后的复合串比较会永远不相等。
+ */
+export function sameDisplayText(left: unknown, right: unknown): boolean {
+  const a = stripAnsi(safeTrimEnd(left)).trim();
+  const b = stripAnsi(safeTrimEnd(right)).trim();
+  return a.length > 0 && a === b;
+}
+
 export function formatActivityTime(value: string | null | undefined): string {
   if (!value) {
     return '';
@@ -593,13 +607,22 @@ function resolveRawToolResult(t: Translate, activity: AgentActivity, toolName: s
       if (Object.keys(dataEntries).length === 0) {
         return messageText;
       }
+      let dataText: string;
       try {
-        return `${messageText}\n${JSON.stringify(dataEntries, null, 2)}`;
+        dataText = JSON.stringify(dataEntries, null, 2);
       } catch {
         // 业务数据里有循环引用等无法序列化的值：退回只显示 message ——
         // 宁可少显示数据，也不要把整张卡片变成"解析失败"。
         return messageText;
       }
+      // ③ #445：message 与本条活动的 `error_message` 同源时，这句话已经由
+      //    模板里独立的错误行（`agent-activity-item__error`）渲染过一次，
+      //    这里只留业务数据，否则同一句话在一张卡片里出现两遍。
+      //    判据是「同源」，不是「长得像」：只做归一化后的全等比较，不模糊匹配。
+      if (sameDisplayText(messageText, activity.error_message)) {
+        return dataText;
+      }
+      return `${messageText}\n${dataText}`;
     }
     try {
       return JSON.stringify(toolResult, null, 2);
@@ -864,6 +887,14 @@ export function buildActivityView(input: ActivityViewInput): ActivityView {
   // 一律由 CSS 裁掉，按钮只在确实有被裁内容时出现。
   const reasoningContent = activity.activity_type === 'reasoning' ? activity.detail.trim() : '';
 
+  // #445 同一句 error_message 在一张卡片里只出现一次。三个可能的展示位置：
+  //   ① 独立错误行（`__error`，红字，showErrorMessage）
+  //   ② 摘要行回落（`activitySummary` 的兜底分支会 return error_message）
+  //   ③ 工具结果块的 message 段（`resolveRawToolResult` 的复合串分支）
+  // 位置 ① 保留（错误要有独立的视觉语义），② ③ 与 ① 同源时让位。
+  // 判据用 `sameDisplayText`（归一化后全等），不做模糊匹配：宁可偶尔留一条冗余，
+  // 也不要把「长得像但其实不同」的两段话吞掉一段。
+
   return {
     chatReplyContent,
     chatReplyIsLong,
@@ -900,7 +931,7 @@ export function buildActivityView(input: ActivityViewInput): ActivityView {
     showRetryErrorMessage: activity.status !== 'failed' && Boolean(currentRetryErrorText) && currentLastRetryError !== currentErrorMessage,
     startChatTarget: currentStartChatTarget,
     showErrorMessage: Boolean(currentErrorMessage) && currentErrorMessage !== currentToolResult && !expandedMessage,
-    showSummary: Boolean(currentSummary),
+    showSummary: Boolean(currentSummary) && !sameDisplayText(currentSummary, currentErrorMessage),
     showToolArguments: showToolName && Boolean(currentToolArguments) && !executeBashResult,
     showToolName,
     startedAtText: formatActivityTime(activity.started_at),
