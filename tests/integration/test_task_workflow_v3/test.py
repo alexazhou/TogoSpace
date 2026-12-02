@@ -2116,6 +2116,10 @@ class TestOrchestrationPermission443(_WorkflowCase):
             stages_fn=lambda alice, bob, carol: [bob, {"owner_id": alice, "node_type": "REVIEW", "name": "初审"}],
         )
         await self._claim_and_advance(task_id=task_id, team_id=team_id, caller_id=bob)
+        alice_claim = await taskService.update_task(
+            team_id=team_id, caller_id=alice, task_id=task_id, action="claim", note="probe",
+        )
+        assert alice_claim["success"] is True, alice_claim
         task = await self._task(team_id, task_id)
         assert (task["current_stage"], task["current_owner_id"]) == (1, alice), task
 
