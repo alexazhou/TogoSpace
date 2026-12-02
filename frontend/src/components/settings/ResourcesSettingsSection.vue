@@ -259,10 +259,10 @@ onBeforeUnmount(() => {
             <option v-for="team in teams" :key="team.id" :value="team.id">{{ team.name }}</option>
           </select>
         </label>
-        <span class="resources-count">{{ totalLabel }}</span>
       </div>
 
       <div class="resources-toolbar__right">
+        <span class="resources-count">{{ totalLabel }}</span>
         <button type="button" class="ghost-button" :disabled="isLoading" @click="loadResources()">
           {{ t('common.refresh') }}
         </button>
@@ -273,7 +273,7 @@ onBeforeUnmount(() => {
     </div>
 
     <div class="resources-filters">
-      <label class="resources-field">
+      <label class="resources-field resources-field--prefix">
         <span class="resources-field__label">{{ t('settings.resources.filterPrefix') }}</span>
         <input
           v-model="prefixFilter"
@@ -283,7 +283,7 @@ onBeforeUnmount(() => {
         />
       </label>
 
-      <label class="resources-field">
+      <label class="resources-field resources-field--mime">
         <span class="resources-field__label">{{ t('settings.resources.filterMime') }}</span>
         <select v-model="mimeFilter" class="resources-select">
           <option v-for="option in MIME_FILTERS" :key="option.value" :value="option.value">
@@ -292,7 +292,7 @@ onBeforeUnmount(() => {
         </select>
       </label>
 
-      <label class="resources-field">
+      <label class="resources-field resources-field--creator">
         <span class="resources-field__label">{{ t('settings.resources.filterCreator') }}</span>
         <select v-model="creatorFilter" class="resources-select">
           <option v-for="option in creatorOptions" :key="option.value" :value="option.value">
@@ -424,21 +424,24 @@ onBeforeUnmount(() => {
 .resources-toolbar__left,
 .resources-toolbar__right {
   display: flex;
-  align-items: center;
-  gap: 10px;
+  align-items: flex-end;
+  /* 与筛选栏、与工具条外层保持同一个 12px 间距节奏 */
+  gap: 12px;
 }
 
+/* 与同排控件的行高一致 ⇒ 计数文字和下拉框/按钮的字在同一水平线上 */
 .resources-count {
   color: var(--muted);
   font-size: 0.8rem;
+  line-height: 32px;
 }
 
 .resources-filters {
   display: flex;
   align-items: flex-end;
-  gap: 10px;
+  gap: 12px;
   flex-wrap: wrap;
-  padding: 10px 12px;
+  padding: 12px 14px;
   margin-bottom: 12px;
   border: 1px solid var(--divider);
   border-radius: 12px;
@@ -447,12 +450,28 @@ onBeforeUnmount(() => {
 
 .resources-field {
   display: grid;
-  gap: 4px;
-  min-width: 140px;
+  gap: 6px;
+  min-width: 0;
+}
+
+/*
+ * 宽度分档：前缀是主筛选（要能读到路径首段），两个下拉是枚举（够放最长选项即可），
+ * 关键词吃剩余空间——**不设上限**，否则宽视口下它与「重置筛选」之间会留一段空白。
+ */
+.resources-field--prefix {
+  flex: 0 1 220px;
+}
+
+.resources-field--mime {
+  flex: 0 1 160px;
+}
+
+.resources-field--creator {
+  flex: 0 1 160px;
 }
 
 .resources-field--grow {
-  flex: 1 1 200px;
+  flex: 1 1 240px;
 }
 
 .resources-field__label {
@@ -460,14 +479,47 @@ onBeforeUnmount(() => {
   font-size: 0.76rem;
 }
 
+/*
+ * 统一 32px 高：`<input>` 与 `<select>` 的固有高度差 2px（基线实测 29 vs 31），
+ * 只给同一个 padding 不会齐；标签行也会跟着错位。用 border-box 把高度钉死，
+ * 但**不改全局** —— `.ghost-button` 在全局被覆写成 24px，全仓 45 处在用。
+ */
 .resources-input,
 .resources-select {
-  padding: 6px 9px;
+  height: 32px;
+  /* 32px = 内容 30 + 上下 border 各 1；padding 只负责左右 */
+  padding: 0 10px;
+  box-sizing: border-box;
   border: 1px solid var(--border-default);
   border-radius: 10px;
   background: var(--surface-input, var(--surface-subtle, transparent));
   color: var(--text-primary);
   font-size: 0.84rem;
+}
+
+/* 本页工具条/筛选栏里的按钮：与 32px 控件同高（全局 ghost 是 24px、primary 是 34px） */
+.resources-toolbar .ghost-button,
+.resources-toolbar .primary-button,
+.resources-filters .ghost-button {
+  height: 32px;
+  padding: 0 14px;
+  font-size: 0.8rem;
+  border-radius: 8px;
+  flex: 0 0 auto;
+}
+
+.resources-toolbar .ghost-button,
+.resources-filters .ghost-button {
+  min-width: 64px;
+}
+
+.resources-toolbar .primary-button {
+  min-width: 88px;
+}
+
+/* 重置筛选贴右：与左侧筛选控件之间留出可读的分隔，不挤在关键词尾巴上 */
+.resources-filters .ghost-button {
+  margin-left: auto;
 }
 
 .resources-input:focus,
@@ -484,7 +536,7 @@ onBeforeUnmount(() => {
 
 .resources-empty {
   margin: 0;
-  padding: 24px 0;
+  padding: 12px 0 8px;
   text-align: center;
   color: var(--muted);
 }
@@ -513,6 +565,11 @@ onBeforeUnmount(() => {
   width: 132px;
   text-align: right;
   white-space: nowrap;
+}
+
+/* 行内两个操作按钮原来贴在一起（间距 0），给 8px 与页面其它间距节奏一致 */
+.resources-cell-actions .ghost-button + .ghost-button {
+  margin-left: 8px;
 }
 
 .resources-cell-path {
@@ -544,7 +601,8 @@ onBeforeUnmount(() => {
 }
 
 .resources-id {
-  padding: 2px 6px;
+  height: 24px;
+  padding: 0 8px;
   border: 1px solid var(--divider);
   border-radius: 8px;
   background: transparent;
@@ -568,6 +626,15 @@ onBeforeUnmount(() => {
   .resources-toolbar {
     align-items: flex-start;
     flex-direction: column;
+  }
+
+  .resources-filters .resources-field {
+    flex: 1 1 100%;
+  }
+
+  .resources-filters .ghost-button {
+    margin-left: 0;
+    width: 100%;
   }
 
   .ui-table {
