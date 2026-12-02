@@ -14,6 +14,8 @@ from __future__ import annotations
 import os
 import tempfile
 
+import pytest
+
 import appPaths
 
 
@@ -50,3 +52,57 @@ def test_derived_dirs_follow_storage_root() -> None:
     # 不是从环境变量直接读 ⇒ 单独钉一次，避免「env 里设了、实际没跟过去」这一层留洞。
     gtsp_log_dir = os.path.join(appPaths.LOGS_DIR, "gtsp")
     assert _is_under(gtsp_log_dir, tempfile.gettempdir())
+
+
+def test_each_test_class_gets_its_own_backend_storage_root(monkeypatch):
+    """两个不同测试类的**后端子进程** `STORAGE_ROOT` 必须不同，且都不是 pytest 会话根（`#438` base 层判据）。
+
+    为什么需要这条：`tests/conftest.py` 那层只兜住 pytest 进程；若 `_start_backend` 不给每类
+    各自的根，两类后端会退化成继承同一个会话根 ⇒ 又回到「全仓后端共享同一个
+    `resources/.staging/`」（`#436` 的根因）。没有这条，**摘掉 `_start_backend` 的兜底不会红**。
+
+    实现上不真起后端：把 `subprocess.Popen` 换成「记下 env 再抛」，只验 env 装配这一层。
+    """
+    import subprocess as _subprocess
+    import shutil as _shutil
+
+    from tests.base import ServiceTestCase
+
+    captured: list[dict] = []
+
+    class _StopBeforeSpawn(Exception):
+        """拦在真正拉起后端之前。"""
+
+    def _fake_popen(cmd, cwd=None, env=None, **kwargs):  # noqa: ANN001, ANN202
+        captured.append(env)
+        raise _StopBeforeSpawn()
+
+    monkeypatch.setattr(_subprocess, "Popen", _fake_popen)
+
+    class _ClassA(ServiceTestCase):
+        pass
+
+    class _ClassB(ServiceTestCase):
+        pass
+
+    roots: list[str] = []
+    try:
+        for cls in (_ClassA, _ClassB):
+            with pytest.raises(_StopBeforeSpawn):
+                cls._start_backend()
+            roots.append(captured[-1]["STORAGE_ROOT"])
+
+        assert roots[0] != roots[1], (
+            "两个测试类的后端拿到了同一个 STORAGE_ROOT —— `_start_backend` 的兜底被摘掉了？"
+            f"（{roots}）"
+        )
+        session_root = os.environ["STORAGE_ROOT"]
+        for root in roots:
+            assert root != session_root, f"后端直接继承了 pytest 会话根，没有独立根: {root}"
+            assert _is_under(root, tempfile.gettempdir()), f"不是临时根: {root}"
+    finally:
+        for cls in (_ClassA, _ClassB):
+            if getattr(cls, "_owns_storage_root", False) and cls._storage_root:
+                _shutil.rmtree(cls._storage_root, ignore_errors=True)
+            cls._storage_root = ""
+            cls._owns_storage_root = False
