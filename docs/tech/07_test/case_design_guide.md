@@ -104,6 +104,26 @@
         ```
         **不红 ⇒ 判据本身失效，先修判据**；但**看到全绿要先确认自己是不是漏了 `--serial`**——假绿长在自查动作自己身上，比它本来要防的假绿更容易骗人。
 
+        **先证明变异真生效，再看颜色**（只看 `5 passed` 分不清"变异没生效"与"判据失效"）。打印要打在**消费侧**——也就是变异那个 `import appPaths` 之后，让它把 import 时拿到的值打出来：
+
+        ```python
+        import sys; import appPaths   # 变异：env 赋值被挪到 import 之后
+        print("appPaths.STORAGE_ROOT at import =", appPaths.STORAGE_ROOT, file=sys.stderr)
+        ```
+
+        ```
+        --serial -s  →  appPaths.STORAGE_ROOT at import = /Users/Alexa/.togospace      ← 变异生效
+                        3 failed（红点见上）
+
+        -n auto  -s  →  master    = /Users/Alexa/.togospace
+                        10 workers = /var/folders/…/T/teamagent-tests-storage-9e1miu_o   ← 10 个同后缀
+                        5 passed
+        ```
+
+        **「10 个 worker 打印同一个后缀」本身是判据，不是注解**：worker 若各自去取宿主环境，必然出现 10 个不同的 `mkdtemp` 后缀。
+        - **10 个同后缀** ⇒ 拿到的是 master 侧 conftest 已换好的那份继承值 ⇒ 全绿属于「变异被运行时环境兜住」，不是「判据失效」；
+        - **10 个不同后缀（或 worker 也打出真实目录）** ⇒ 上面的"继承"解释不成立，**别拿它解释全绿**，要回头查这一轮为什么还是绿。
+
 - **自建自删 + 尊重子类**:
     - `_storage_root` 为空 ⇒ 基座建临时根并置 `_owns_storage_root=True`（`tests/base.py:651-653`）；`teardown_class` 里**只删自建**（`tests/base.py:366-369`），子类给的根归子类自己清理。
     - 子类显式给了根就**尊重、不覆盖、也不删**。活例子是 `tests/api/test_ws_frontend_log/test.py`：它按 `cls._storage_root` 推算 `logs/backend/frontend/frontend.log` 的盘上路径再断言（`test.py:79`），被覆盖就必红。它的 `_start_backend` 见 `test.py:47-67`，自己的根在 `teardown_class` 里删（`test.py:70-74`）。它的顺序**本身就是机制成立的条件**：
