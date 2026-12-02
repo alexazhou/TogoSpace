@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import os
 import time
 from types import SimpleNamespace
@@ -447,3 +448,68 @@ async def test_delete_all_team_resources_clears_records_and_directory(env):
     assert not (env.root / f"team_{TEAM_ID}").exists()
     assert await gtResourceManager.count_resources(TEAM_ID) == 0
     assert await gtResourceManager.get_resource(OTHER_TEAM_ID, other.id) is not None
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# `os.replace` 的 ENOENT 标记（#437 B）
+#
+# 背景：`os.replace` 的 ENOENT 有两种**同形**成因（staging 被并发回收 / 目标团队目录被
+# 并发删除），`rename(2)` 分不出来，且两者可重试性相反 ⇒ **不给错误码、不改契约**，
+# 只留一条可检索标记，异常照旧冒泡（500 + `error_code` null）。
+# ─────────────────────────────────────────────────────────────────────────────
+
+
+async def test_replace_enoent_logs_marker_and_reraises(env, monkeypatch, caplog):
+    """`os.replace` 拿到 ENOENT ⇒ 留标记、抛的仍是 `FileNotFoundError`、失败路径干净。
+
+    构造方式（确定性、不靠真竞态）：把 `_sha256_of` 包一层，算完摘要后删掉 staging 文件
+    —— 正是「摘要算完、`os.replace` 之前」那个窗口，即并发 `_clean_staging` 回收它的时刻。
+
+    造红点：删掉 `logger.warning` ⇒ 标记断言红；把 `raise` 换成 `raise TogoException(...)`
+    ⇒ 异常类型断言红（HTTP 也会从 500 静默变成 400）。
+    """
+    original_sha256 = resourceService._sha256_of
+
+    def digest_then_vanish(path: str) -> str:
+        value = original_sha256(path)
+        os.unlink(path)
+        return value
+
+    monkeypatch.setattr(resourceService, "_sha256_of", digest_then_vanish)
+
+    with caplog.at_level(logging.WARNING, logger=resourceService.__name__):
+        with pytest.raises(FileNotFoundError) as excinfo:
+            await _upload(env)
+
+    # 判据③：异常类型仍是原始的 FileNotFoundError（没有被包成 TogoException）
+    assert not isinstance(excinfo.value, TogoException)
+
+    # 判据①：恰好一条标记，且只带 team_id + 文件名
+    messages = [
+        record.getMessage()
+        for record in caplog.records
+        if "ingest_replace_enoent" in record.getMessage()
+    ]
+    assert len(messages) == 1, messages
+    assert f"team={TEAM_ID}" in messages[0]
+    assert ".tmp" in messages[0]
+
+    # 不打绝对路径（用户真实数据目录不得进日志）
+    assert str(env.root) not in messages[0]
+
+    # 失败路径仍然干净：staging 无残留、无最终文件、无库记录
+    assert _staging_entries(env) == []
+    assert _team_files(env) == []
+    assert await gtResourceManager.count_resources(TEAM_ID) == 0
+
+
+async def test_successful_upload_does_not_log_replace_marker(env, caplog):
+    """反向对照：正常入库**不得**出现该标记（否则「每次都打一行」也能满足判据①）。"""
+    with caplog.at_level(logging.WARNING, logger=resourceService.__name__):
+        await _upload(env)
+
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if "ingest_replace_enoent" in record.getMessage()
+    ] == []

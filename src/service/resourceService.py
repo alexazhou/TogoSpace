@@ -386,7 +386,23 @@ async def _ingest(
         rel_path = _storage_rel_path(team_id, token, safe_name)
         final_path = blob_path(rel_path)
         await asyncio.to_thread(os.makedirs, os.path.dirname(final_path), exist_ok=True)
-        await asyncio.to_thread(os.replace, staging_path, final_path)
+        try:
+            await asyncio.to_thread(os.replace, staging_path, final_path)
+        except FileNotFoundError:
+            # `os.replace` 的 ENOENT 有两种**同形**成因，`rename(2)` 只给 errno、分不出来：
+            #   1) 自己刚写的 staging 临时文件被并发的 `_clean_staging` 回收 / 被对端进程消费；
+            #   2) 目标团队目录 `team_<id>/` 被并发的团队删除整目录删掉。
+            # 两者的可重试性**相反**（前者可重试、后者重试还会重建已删团队目录），因此
+            # **不给错误码、不改错误契约**：只留一条可检索标记，异常照旧冒泡
+            # （HTTP 500、`error_code` 仍为 null）。
+            # 标记名只承载**观察**（在 `replace` 这一步拿到 ENOENT），不宣称成因、不宣称可重试性。
+            # 只打 `team_id` + 文件名：绝对路径是用户真实数据目录，不能进日志。
+            logger.warning(
+                "ingest_replace_enoent team=%s file=%s",
+                team_id,
+                os.path.basename(staging_path),
+            )
+            raise
     except BaseException:
         # 失败路径上 staging 与 final 只能有一个存在：
         #   - 写入/校验阶段失败：staging 残留 ⇒ 删 staging；

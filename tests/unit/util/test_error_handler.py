@@ -127,3 +127,30 @@ class TestBaseHandlerWriteError:
         written_content = write_call[0][0]
         parsed = json.loads(written_content)
         assert "error_desc" in parsed
+
+class TestWriteErrorKeepsInternalError:
+    """`#437` B 判据②：非 `TogoException` 的错误必须保持 500 且 `error_code` 为 null。
+
+    背景：`_ingest` 里 `os.replace` 的 `FileNotFoundError` 只加了一行日志、`raise` 原样，
+    目的是**不改错误契约**。若有人顺手把它包成 `TogoException`，`write_error` 会把状态码
+    改写成 400 并带上 `error_code` —— 500 静默变 400，前端分类随之改变。本用例钉住这条。
+    """
+
+    def test_file_not_found_error_keeps_500_and_null_error_code(self):
+        handler = mock.MagicMock(spec=BaseHandler)
+        handler.enhance = {}
+        handler.set_header = mock.MagicMock()
+        handler.write = mock.MagicMock()
+        handler.set_status = mock.MagicMock()
+
+        try:
+            raise FileNotFoundError(2, "No such file or directory", "/tmp/<uuid>.tmp")
+        except FileNotFoundError as exc:
+            exc_info = (FileNotFoundError, exc, None)
+
+        BaseHandler.write_error(handler, 500, exc_info=exc_info)
+
+        # 没有被改写成 400（TogoException 分支才会调 set_status(400)）
+        handler.set_status.assert_not_called()
+        parsed = json.loads(handler.write.call_args[0][0])
+        assert parsed["error_code"] is None
