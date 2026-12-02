@@ -67,14 +67,14 @@
     - **`CONFIG_DIR` 的边界要单写，这里是全节最容易引错的一处**：
         - 结构事实：`CONFIG_DIR` = `STORAGE_ROOT` **本身**（`appPaths.py:73`，不是 `root/config`）；写盘入口是 `ensure_config_dir`（`configUtil/core.py:42-44`），但它**只在没有显式传目录时**才作用于 `appPaths.CONFIG_DIR`（`backend_main.py:190-196`）。没走 `--config-dir` 的进程（桌面入口 `desktopEntry.py:261`、脚本、裸 `python -m`）写的才是真实根下的 `setting.json`。
         - **测试里 `update_setting` 是被真实调用的**（入口：`systemController.py:107`、`initController.py:91`、`settingController.py:100`、`thirdPartyController.py:68`；链路 `update_setting` → `_save_setting_to_file`，`configUtil/core.py:257-269`）。它落不到真实目录，**靠的是另一个层——配置副本**：`_make_isolated_config_dir`（`tests/base.py:92`）把配置复制到 per-worker 临时目录，再经 `--config-dir`（`base.py:663-664`）/ `TEAMAGENT_PRESET_DIR`（`base.py:656-657`）交给后端。
-        - **`STORAGE_ROOT` 这一层兜的是"副本缺失时的回落"**：某个类没有配置源目录时 `_load_config` 直接 return（`base.py:571-572`）⇒ `_backend_config_dir` 为空 ⇒ 后端不带 `--config-dir` ⇒ `backend_main` 走 `ensure_config_dir(appPaths.CONFIG_DIR)`（`backend_main.py:190-196`），而此时**根已被换成临时目录**（`base.py:651-653` 无条件设根）。**两层任一失效，被改的就是真实 `setting.json`。**
+        - **`STORAGE_ROOT` 这一层兜的是"副本缺失时的回落"**：某个类没有配置源目录时 `_load_config` 直接 return（`base.py:571-572`）⇒ `_backend_config_dir` 为空 ⇒ 后端不带 `--config-dir` ⇒ `backend_main` 走 `ensure_config_dir(appPaths.CONFIG_DIR)`（`backend_main.py:190-196`），而此时**根已被换成临时目录**（`base.py:651-654`，无条件赋值在 `654`）。**两层任一失效，被改的就是真实 `setting.json`。**
         - **三层各管什么（"为什么单靠一层不够"的正面答案）**:
 
             | 层 | 负责对象 | 谁设置 |
             |---|---|---|
             | `STORAGE_ROOT` | `data/`、`logs/backend/`、`workspace/`、`resources/`、`skills/`，以及**回落时**的 `CONFIG_DIR` | `tests/conftest.py:23-25`（pytest 进程）+ `tests/base.py:651-654`（后端子进程） |
             | 配置副本 | `setting.json` 的读源与写目标（api 测试的常态路径） | `_make_isolated_config_dir`（`base.py:92`）+ `--config-dir`（`base.py:663-664`）/ `TEAMAGENT_PRESET_DIR`（`base.py:656-657`） |
-            | `TEAMAGENT_DB_PATH` | SQLite 库 | `_get_test_db_path()`（`base.py:636`） |
+            | `TEAMAGENT_DB_PATH` | SQLite 库 | `_get_test_db_path()`（赋值 `base.py:640`；定义 `base.py:222`） |
 
             注意这层不是"例外说明"而是分工：**配置的常态路径由副本层负责**，`STORAGE_ROOT` 只负责回落与其余可写目录——所以既不能写"`STORAGE_ROOT` 保证了配置不被改"，也不能写"配置跟 `STORAGE_ROOT` 无关"。
 - **两层隔离，各自管谁**（只做一层就漏掉一半）:
