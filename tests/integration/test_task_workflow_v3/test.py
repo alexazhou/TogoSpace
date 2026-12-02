@@ -2136,6 +2136,53 @@ class TestOrchestrationPermission443(_WorkflowCase):
         assert task_after["current_owner_id"] == alice, "被拒绝的调用动了持棒人"
         assert task_after["reviewer_id"] == alice, "被拒绝的调用动了兼容列 reviewer_id"
 
+    async def test_444_ready_window_reassign_by_non_creator_holder_is_rejected(self):
+        """**#444 的 `READY` 窗口不破 `#443` 的「换人=仅创建人」硬边界。**
+
+        背景：`#444` 把「轮到」与「已开工」拆成 `READY` / `ACTIVE` 后，**交棒不再等于已开工**，
+        于是「交棒后、认领前」多出一个当前节点为 `READY` 的窗口。本用例钉住该窗口下的口径：
+
+        - **非创建人**持棒人（carol，非创建人、当前节点负责人）换掉当前节点负责人 ⇒ **被拒**
+          `permission_denied`，且库一字未动；
+        - **正向对照**：同一窗口里创建人 alice 换同一节点 ⇒ 放行（`#443` 矩阵「未开始节点可编排」
+          的既有收益，不能因为要拦持棒人而一起挡掉）。
+
+        只判拒绝的话，「一律拒绝」这种实现也能全绿，所以两个方向都要。
+        """
+        task_id, team_id, alice, bob, carol = await self._make(
+            title="444-READY 窗口换人",
+            stages_fn=lambda alice, bob, carol: [
+                bob,
+                {"owner_id": carol, "node_type": "REVIEW", "name": "初审"},
+            ],
+        )
+        await self._claim_and_advance(task_id=task_id, team_id=team_id, caller_id=bob)
+        task = await self._task(team_id, task_id)
+        assert (task["current_stage"], task["current_owner_id"]) == (1, carol), task
+        assert task["status"] == TaskStatus.TODO, task
+        node_status = (await self._stages(task_id))[1][3]
+        assert node_status == "READY", f"交棒后审核节点应为 READY（轮到未认领），实为 {node_status}"
+
+        before = await self._stages(task_id)
+        denied = await taskService.update_task(
+            team_id=team_id, caller_id=carol, task_id=task_id,
+            reassign_stage={"stage_index": 1, "owner_id": alice},
+            note="我自己换我自己",
+        )
+        assert denied["success"] is False, f"非创建人持棒人在 READY 窗口换掉了当前节点：{denied}"
+        assert denied["error_code"] == "permission_denied", denied
+        assert await self._stages(task_id) == before, "被拒绝的调用改了节点链"
+        task_after = await self._task(team_id, task_id)
+        assert task_after["current_owner_id"] == carol, "被拒绝的调用动了持棒人"
+
+        changed = await taskService.update_task(
+            team_id=team_id, caller_id=alice, task_id=task_id,
+            reassign_stage={"stage_index": 1, "owner_id": alice},
+            note="创建人换初审人",
+        )
+        assert changed["success"] is True, f"创建人换未开始节点被误挡：{changed}"
+        assert (await self._stages(task_id))[1][2] == alice, await self._stages(task_id)
+
     async def test_443_cannot_reassign_past_stage(self):
         """已通过（APPROVED）的节点不可换人，创建人也不行 ⇒ `cannot_reassign_past_stage`。"""
         task_id, team_id, alice, bob, carol = await self._make(
