@@ -493,6 +493,77 @@ class TestTaskDependsOnUpdate(ServiceTestCase):
         assert f"当前存在未完成依赖：[{dep.id}]" in event.content
         assert f"状态保持 {inflight}" in event.content
 
+    @staticmethod
+    def _holder_for(inflight: str) -> str:
+        return "creator" if inflight == "IN_PROGRESS" else "worker"
+
+    async def _inflight_task_id(self, inflight: str) -> int:
+        """走真接口造一条**节点链已物化**的在途任务（`IN_PROGRESS` 单节点 / `REVIEWING` 双节点）。"""
+        chain = [self._id("creator")]
+        if inflight == "REVIEWING":
+            chain.append(self._id("worker"))
+        created = await taskService.create_task(
+            team_id=self.team_id, creator_id=self._id("creator"),
+            title=f"在途 - {inflight}", stages=chain,
+        )
+        assert created["success"] is True, created
+        task_id = created["task_id"]
+        claimed = await taskService.update_task(
+            team_id=self.team_id, caller_id=self._id("creator"), task_id=task_id, action="claim",
+        )
+        assert claimed["success"] is True, claimed
+        if inflight == "REVIEWING":
+            advanced = await taskService.update_task(
+                team_id=self.team_id, caller_id=self._id("creator"), task_id=task_id,
+                action="advance", note="交棒审核",
+            )
+            assert advanced["success"] is True, advanced
+            reviewer_claim = await taskService.update_task(
+                team_id=self.team_id, caller_id=self._id("worker"), task_id=task_id, action="claim",
+            )
+            assert reviewer_claim["success"] is True, reviewer_claim
+        assert (await self._reload(task_id)).status == TaskStatus.value_of(inflight)
+        return task_id
+
+    @pytest.mark.parametrize("inflight", ["IN_PROGRESS", "REVIEWING"])
+    async def test_inflight_task_with_unfinished_dep_survives_hold_resume(self, inflight):
+        """**在途 + 未完成依赖，经 hold/resume 一轮后状态不得变成 `PENDING`。**
+
+        上一条（`test_inflight_task_keeps_status_and_records_unfinished_dep`）只覆盖
+        「改依赖时不动状态」——那条路径里 `_handle_depends_on_change` 根本不调
+        `_sync_task_status`，所以它**证明不了** `_derive_task_status` 里那条「依赖闸门只拦
+        未开工任务」的豁免真的存在（架构师 02:23 打回点：摘掉豁免后全量门仍全绿）。
+        这里让在途任务真的走一次重新派生（hold、resume 各调一次 `_sync_task_status`），
+        摘掉豁免就会掉回 `PENDING`。
+        """
+        task_id = await self._inflight_task_id(inflight)
+        holder = self._id(self._holder_for(inflight))
+        dep = await self._make_task(status=TaskStatus.PENDING, title="前置")
+
+        res = await taskService.update_task(
+            team_id=self.team_id, caller_id=self._id("creator"), task_id=task_id,
+            depends_on=[dep.id], note="在途补记依赖",
+        )
+        assert res["success"] is True, res
+        assert res["status"] == inflight
+
+        held = await taskService.update_task(
+            team_id=self.team_id, caller_id=holder, task_id=task_id, action="hold", note="挂起一下",
+        )
+        assert held["success"] is True, held
+        assert (await self._reload(task_id)).status == TaskStatus.ON_HOLD
+
+        resumed = await taskService.update_task(
+            team_id=self.team_id, caller_id=holder, task_id=task_id, action="resume", note="恢复",
+        )
+        assert resumed["success"] is True, resumed
+        reloaded = await self._reload(task_id)
+        assert reloaded.status == TaskStatus.value_of(inflight), (
+            f"在途任务被未完成依赖打回了 {reloaded.status.value}："
+            "依赖闸门不该拦已开工的任务"
+        )
+        assert reloaded.status != TaskStatus.PENDING
+
     # ---------------- D5：事务性（真回滚） ----------------
 
     async def test_event_failure_rolls_back_depends_on_and_status(self):

@@ -257,8 +257,9 @@ def _derive_task_status(
     依赖进度覆盖（文档 §3 的反例）。
 
     依赖闸门**只拦未开工的任务**：已经在途（当前节点 `ACTIVE` / 游标已越过首棒）的任务
-    补加未完成依赖时状态保持不变（沿用 #437 的既有语义），否则会出现在途任务被依赖变更
-    打回 `PENDING` 的回归。
+    补加未完成依赖时状态保持不变（设计文档 §3 判定序：依赖在 `hold` 之后、链位置之前，
+    但不得覆盖「已开工」这一既成事实），否则会出现在途任务被依赖变更打回 `PENDING` 的
+    回归——判据见 `test_derive_status_dep_gate_does_not_demote_claimed_task`。
     """
     if cancelled:
         return TaskStatus.CANCELLED
@@ -820,7 +821,8 @@ async def _handle_depends_on_change(
     stages = await _load_stages(task)
     cursor = _effective_cursor(task, stages)
     # 只有「依赖闸门管得着的状态」（PENDING / TODO）才联动改状态；在途任务加/改依赖
-    # 一律保持原状态（沿用 #437 语义），避免把在途任务按节点链重算成别的状态。
+    # 一律保持原状态（设计 §3 判定序 + 依赖闸门只拦未开工任务），避免把在途任务按节点链
+    # 重算成别的状态。
     stage_updates: dict[int, StageStatus] = {}
     if old_status in (TaskStatus.PENDING, TaskStatus.TODO) and not unfinished:
         stage_updates = _ready_updates(stages, cursor)

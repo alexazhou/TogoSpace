@@ -201,6 +201,64 @@ def _expected_filters(**overrides) -> dict:
     return filters
 
 
+# ---------------------------------------------------------------------------
+# `_derive_task_status` 的依赖闸门：只拦未开工任务（正反两向）
+#
+# 架构师 02:23 打回点：把 `if unfinished_deps and not _claimed_from_stages(...)` 改成
+# `if unfinished_deps:` 之后全量门依然全绿 —— 说明这条豁免只有注释、没有判据。
+# 下面两组就是那条判据：在途 ⇒ 不得被打回 PENDING；未开工 ⇒ 必须被打回 PENDING。
+# ---------------------------------------------------------------------------
+
+
+def _chain(*statuses):
+    """按位置造只读节点链（0 号 EXECUTION，其余 REVIEW）。"""
+    return [
+        {
+            "stage_index": index,
+            "node_type": StageNodeType.EXECUTION if index == 0 else StageNodeType.REVIEW,
+            "stage_status": status,
+        }
+        for index, status in enumerate(statuses)
+    ]
+
+
+@pytest.mark.parametrize(
+    ("statuses", "expected"),
+    [
+        ((StageStatus.ACTIVE, StageStatus.WAITING), TaskStatus.IN_PROGRESS),
+        ((StageStatus.APPROVED, StageStatus.ACTIVE), TaskStatus.REVIEWING),
+    ],
+)
+def test_derive_status_dep_gate_does_not_demote_claimed_task(statuses, expected):
+    """**在途 + 未完成依赖 ⇒ 状态不得变成 `PENDING`**（PM 点名硬约束的可观察判据）。
+
+    摘掉 `_derive_task_status` 里的 `not _claimed_from_stages(stages)` 豁免，本用例会拿到
+    `PENDING`——即「在途任务被依赖变更打回未开工」的回归。
+    """
+    assert (
+        taskService._derive_task_status(None, _chain(*statuses), unfinished_deps=[9])
+        == expected
+    )
+
+
+@pytest.mark.parametrize(
+    ("statuses", "expected"),
+    [
+        ((StageStatus.READY, StageStatus.WAITING), TaskStatus.PENDING),
+        ((StageStatus.WAITING, StageStatus.WAITING), TaskStatus.PENDING),
+    ],
+)
+def test_derive_status_dep_gate_still_blocks_unclaimed_task(statuses, expected):
+    """**对照组**：未开工 + 未完成依赖 ⇒ 必须 `PENDING`。
+
+    没有这条，上一条可以靠「干脆永不判 PENDING」通过——等于拆掉闸门也全绿。
+    """
+    assert (
+        taskService._derive_task_status(None, _chain(*statuses), unfinished_deps=[9])
+        == expected
+    )
+
+
 @pytest.mark.asyncio
 async def test_create_task_same_owner_adjacent_review_is_rejected(task_manager_mock):
     """#417：链上「执行人自己审自己」在写库前被 `_validate_chain_invariants` 拦下。
