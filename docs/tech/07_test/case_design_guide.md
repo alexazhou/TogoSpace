@@ -60,17 +60,14 @@
 
     ⇒ `appPaths.py:67` 那句注释「换 `STORAGE_ROOT` 换整套可写目录」**措辞过宽**，不要照抄——上面两个"会写"就是例外。配置写那一层见 [execution_architecture.md](./execution_architecture.md) §5.2。
 
-- **为什么必须隔离（主例：用户配置；这条是整节的地基）**:
-    - `CONFIG_DIR` = `STORAGE_ROOT` 本身（`appPaths.py:73`）⇒ 配置引导**直接写根**（`configUtil/core.py:42-44`，`ensure_config_dir` 调用点见 `backend_main.py:196`、`desktopEntry.py:261`）：
-        ```python
-        os.makedirs(config_dir, exist_ok=True)
-        _copy_template_if_missing("config_template.json", config_dir, "setting.json")
-        sync_file_if_changed("docs/setting.README.md", config_dir, "setting.README.md")
-        ```
-        **隔离失效时被改的是用户的 `setting.json`**：资源文件坏了能重传，**配置坏了用户直接感知**。
-    - 为什么看不见：开发模式 `STORAGE_ROOT` = `<repo>/dev_storage_root`（`appPaths.py:53-56`），而 `~/.togospace` 是它的 **symlink**（本机 `ls -ld`：`~/.togospace -> /Volumes/PDATA/GitDB/TeamAgent/dev_storage_root`）⇒ 打包模式与开发模式**指向同一物理目录**；`.gitignore:42` 忽略 `dev_storage_root/` ⇒ 往这里写的东西**在 `git status` 里完全隐形**，"我们一直以为已经隔离了"就是这么来的。
-    - 宿主进程本身经常已经设了 `STORAGE_ROOT`（本机 agent 运行时 = `/Users/Alexa/.togospace`）⇒ 后端子进程"继承宿主 env"等于直接写真实数据目录。
-    - 不隔离的实测后果：**一轮 integration 就往真实 `logs/backend/gtsp/` 新增数十个 `gt-agent-*.log`**（本机实测；**非恒定值**，取决于该轮起了多少 agent 会话）。
+- **为什么必须隔离（这条是整节的地基）**:
+    - **漏了就写进真实数据目录，而且在 git 里完全隐形**：开发模式 `STORAGE_ROOT` = `<repo>/dev_storage_root`（`appPaths.py:53-56`），而 `~/.togospace` 是它的 **symlink**（本机 `ls -ld`：`~/.togospace -> /Volumes/PDATA/GitDB/TeamAgent/dev_storage_root`）⇒ 打包模式与开发模式**指向同一物理目录**；`.gitignore:42` 忽略 `dev_storage_root/` ⇒ 往这里写的东西**在 `git status` 里完全隐形**，「我们一直以为已经隔离了」就是这么来的。
+    - **宿主进程本身经常已经设了 `STORAGE_ROOT`**（本机 agent 运行时 = `/Users/Alexa/.togospace`）⇒ 后端子进程「继承宿主 env」就等于直接写真实数据目录；所以判据不能看 `os.environ` 里有什么，要看不覆盖时子进程实际拿到的落点。
+    - **实测后果**：一轮 integration 就往真实 `logs/backend/gtsp/` 新增数十个 `gt-agent-*.log`（本机实测；**非恒定值**，取决于该轮起了多少 agent 会话）。
+    - **`CONFIG_DIR` 的边界要单写，这里是全节最容易引错的一处**：
+        - 结构事实：`CONFIG_DIR` = `STORAGE_ROOT` **本身**（`appPaths.py:73`，不是 `root/config`）；写盘入口是 `ensure_config_dir`（`configUtil/core.py:42-44`），但它**只在没有显式传目录时**才作用于 `appPaths.CONFIG_DIR`（`backend_main.py:190-196`）。没走 `--config-dir` 的进程（桌面入口 `desktopEntry.py:261`、脚本、裸 `python -m`）写的才是真实根下的 `setting.json`。
+        - **测试里改的不是真实 `setting.json`**：`ServiceTestCase._load_config` 把配置目录复制到 per-class 临时副本（`tests/base.py:575-580` → `_make_isolated_config_dir`:`92`），后端子进程带 `--config-dir` 指过去（`tests/base.py:664`），in-process 侧也用这份副本 ⇒ **配置写由 §5.2 配置写隔离兜住，不是 `STORAGE_ROOT` 的功劳**。
+        - 所以本层负责的是 `logs/` `resources/` `workspace/` `skills/` 这些目录。**别把「测试不会改用户配置」记在本层账上**，也别反过来用配置举例证明本层必要。
 
 - **两层隔离，各自管谁**（只做一层就漏掉一半）:
 
@@ -115,7 +112,7 @@
     ~/.togospace/setting.json      3,889 字节   mtime 23:18:25
     assets/config_template.json    1,743 字节   cmp → 不同
     ```
-    mtime 被写过、内容又不是模板 ⇒ 那次改动来自**正常业务**（`_copy_template_if_missing` 只在目标缺失时才写，见 `configUtil/core.py:90-91`；改已有文件只能走 `update_setting()` → `_save_setting_to_file()`，`core.py:257-269`）。**真实配置目录本来就是"活的"、有常驻进程在正常写它** ⇒ "事后看真实目录的 mtime / 内容有没有变"**根本不能判断测试有没有写过它**，正常写入会把痕迹盖掉。判据必须钉**落点（验值）**，不能钉**结果（事后看有没有被污染）**。
+    mtime 被写过、内容又不是模板 ⇒ 那次改动来自**正常业务写盘**（`_copy_template_if_missing` 只在目标缺失时才写，见 `configUtil/core.py:90-91`；改已有文件只能走 `update_setting()` → `_save_setting_to_file()`，`core.py:257-269`；**具体是哪个进程写的不可归因**，这里只用它说明真实根是「活的」）。**真实配置目录本来就是"活的"、有常驻进程在正常写它** ⇒ "事后看真实目录的 mtime / 内容有没有变"**根本不能判断测试有没有写过它**，正常写入会把痕迹盖掉。判据必须钉**落点（验值）**，不能钉**结果（事后看有没有被污染）**。
 - **结论的量程（按这个措辞写）**: 真实根上有常驻进程在 append（本机实测：开发后端 + 打包 app 两套，共 60 个 gtsp 子进程）⇒ 计数差、体积差必被污染，只有文件名集合差能用；但集合差**只看得见新建的名字**，看不见"覆盖/追加到已存在文件" ⇒ 结论只能写「**没有新的文件名出现**」，**不能写「没有写入」**。
 - **未覆盖项要给出可观察的征兆**: 如果漏网者 append 到已存在文件，你会看到「**集合差 = 0 而 `backend.log` 体积涨了**」这种组合——出现即说明漏了，不是"没写"。
 
