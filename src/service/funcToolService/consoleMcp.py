@@ -13,7 +13,9 @@ from service import mcpRegistryService as registry
 from service import mcpSessionService as sessions
 
 from . import consoleParsing as cp
+from . import mcpToolView
 from .consoleParsing import ConsoleError
+from .mcpToolView import EX_CALL, render_tools_text
 # `_save_binary` 是 #300 已交付的落盘入口（内部即 `_persist()`：超限/扩展名/magic 校验/
 # 写入/占位全在一处）。这里**只调用、不复制**：mcpContent.py 属已验收契约（#300），本单
 # 一个字节都不改，避免出现第二条落盘实现与第二套占位口径。
@@ -27,7 +29,8 @@ from .mcpContent import render_content_text
 EX_LIST = "mcp list <server-name>"
 EX_LIST_SCHEMA = "mcp list <server-name>.<tool-name> --schema"
 EX_LIST_STDIO = "mcp list --stdio '<server-command>' --brief"
-EX_CALL = "mcp call <server-name>.<tool-name> --args '{\"key\":\"value\"}'"
+# `EX_CALL` 只有一份实现（`mcpToolView`）：渲染尾行、help、错误指路共用，
+# 工具面（`list_mcp_servers` 的 hint）也引同一串。#441 把它挪到视图层。
 EX_CALL_NAMED = "mcp call <server-name>.<tool-name> <parameter-name>=<parameter-value>"
 EX_CONFIG_LIST = "mcp config list"
 EX_CONFIG_ADD = "mcp config add <server-name> <server-url>"
@@ -184,27 +187,14 @@ def _output_mode(options: dict[str, Any]) -> str:
 
 
 def _render_tools(server: str, tools: list[Any], *, brief: bool, full: bool) -> str:
-    """工具清单的人读形态（`--brief` 只名字；`--all-parameters` 加参数表）。"""
-    lines = [f"{server}：{len(tools)} 个工具"]
-    for tool in tools:
-        schema = getattr(tool, "inputSchema", None) or {}
-        props = (schema.get("properties") or {}) if isinstance(schema, dict) else {}
-        if brief:
-            lines.append(f"  {tool.name}")
-            continue
-        description = (getattr(tool, "description", None) or "").strip().splitlines()
-        head = f"  {tool.name}"
-        if description:
-            head += f"  — {description[0]}"
-        lines.append(head)
-        if full and props:
-            for name, spec in props.items():
-                kind = (spec or {}).get("type", "any") if isinstance(spec, dict) else "any"
-                required = name in (schema.get("required") or [])
-                lines.append(f"      {name}: {kind}{'' if required else '（可选）'}")
-    if not brief:
-        lines.append(f"调用：{EX_CALL}")
-    return "\n".join(lines)
+    """工具清单的人读形态（`--brief` 只名字；`--all-parameters` 加参数表）。
+
+    实现搬到 `mcpToolView.render_tools_text`（#441：与 Agent 工具 `list_mcp_servers`
+    共用同一份渲染）。这里保留同名薄封装，是为了让本模块内的调用点与既有无
+    （文本逐行断言）的用例不动——**换位置，不换形态**。
+    """
+
+    return render_tools_text(server, tools, brief=brief, full=full)
 
 
 def _content_text(result: Any, tool_name: str = "") -> str:
@@ -406,8 +396,11 @@ async def _list_one_tool_schema(
 async def _list_from_ref(
     ref: sessions.ServerRef, options: dict[str, Any], mode: str, context: Any
 ) -> dict[str, Any]:
-    result = await _with_connection(context, ref, "list_tools")
-    tools = list(getattr(result, "tools", None) or [])
+    team_id, agent_id = _identity(context)
+    # 属性访问而不是 from-import：`list_tools_via_sdk` 是跨面共用的数据来源，按模块取
+    # 才能被测试单点替换（`monkeypatch.setattr(mcpToolView, ...)` 对 from-import 的名字无效
+    # ——那会让用例变成"真连外网还绿"）。
+    tools = await mcpToolView.list_tools_via_sdk(ref, team_id=team_id, agent_id=agent_id)
     body: dict[str, Any] = {
         "success": True,
         "server": ref.display,

@@ -413,13 +413,34 @@ async def test_rm_missing_name_reports_not_found(mcp_db, leader_ctx, loaded_tool
 
 @pytest.mark.asyncio
 async def test_resolved_from_registry_always_present(
-    mcp_db, leader_ctx, loaded_tools, stub_mcp2cli
+    mcp_db, leader_ctx, loaded_tools, stub_mcp2cli, monkeypatch
 ):
+    """`resolved_from_registry` / `name` 恒出现；命中 kind=mcp 时走 SDK 活体（#441）。
+
+    stub 点：已登记 `kind=mcp` 的 name 不再经 mcp2cli，改走
+    `mcpToolView.list_tools_via_sdk`。不 stub 会真的去连 `mcp.context7.com`（能连上
+    ⇒ 用例变慢且依赖外网，且 `resolved_from_registry` 只是失败体里的字段，判据会被
+    "连不上也算命中"糊过去）。
+    """
+    from types import SimpleNamespace
+
+    from service.funcToolService import mcpToolView
+
+    async def _fake_list_tools(ref, *, team_id, agent_id):
+        return [SimpleNamespace(name="a"), SimpleNamespace(name="b")]
+
+    monkeypatch.setattr(mcpToolView, "list_tools_via_sdk", _fake_list_tools)
     await _register_server()
 
     hit = await list_mcp_servers(name_or_target="ctx7", _context=leader_ctx)
     assert hit["resolved_from_registry"] is True
     assert hit["name"] == "ctx7"
+    # 活体视角的可判别字段（#441 契约第 1 条）：读数来自真连、kind 来自登记值。
+    assert hit["view"] == "live"
+    assert hit["kind"] == "mcp"
+    assert hit["kind_source"] == "registry"
+    assert hit["count"] == 2 and [tool["name"] for tool in hit["tools"]] == ["a", "b"]
+    assert stub_mcp2cli.runtime_argvs == [], "kind=mcp 不得落到 mcp2cli"
 
     miss = await list_mcp_servers(name_or_target="https://direct.example.com", _context=leader_ctx)
     assert miss["resolved_from_registry"] is False

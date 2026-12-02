@@ -120,6 +120,78 @@ async def webfetch(url: str, _context: ToolCallContext = None) -> dict:
         return _tool_error_result(exc)
 
 
+def _mcp_sdk_context(context: Any) -> tuple[Any, Any]:
+    """从工具上下文取 `(team_id, agent_id)`：会话键只从可信上下文来（缺则由 sessions 拒）。"""
+
+    return getattr(context, "team_id", None), getattr(context, "agent_id", None)
+
+
+async def _list_registry_mcp_tools(
+    *, registry_name: str, action: str, context: Any
+) -> dict[str, Any]:
+    """已登记的 kind=mcp server ⇒ 走原生 SDK 列工具清单（**必须真连**，不得回落配置）。
+
+    数据来源与 console `mcp list <name>` 是同一条（`mcpToolView.list_tools_via_sdk`），
+    归一化/渲染也是同一份（`mcpToolView`）——但**失败语义各自持有**：console 侧抛
+    `ConsoleError`，这里转成 `success=False` 的工具返回体。连不上就是失败：不拿注册表
+    里的配置凑一份"看起来能用"的清单，那是假绿。
+
+    `action != "list"` 时**尽早**给专门错误（本单只统一「列工具清单」；MCP 的 call /
+    resource 仍走 console `mcp call` / `mcp resource`），不往深层丢一个 `kind` 相关的错。
+    """
+
+    normalized = (action or "list").strip().lower()
+    if normalized != "list":
+        return {
+            "success": False,
+            "error_code": "mcp_action_not_supported",
+            "view": "live",
+            "kind": "mcp",
+            "kind_source": "registry",
+            "resolved_from_registry": True,
+            "name": registry_name,
+            "message": (
+                "已登记的 MCP server 在 `list_mcp_servers` 里只支持 action=list"
+                f"（列工具清单），收到 {action!r}。"
+                "调用工具请用 console `mcp call <server-name>.<tool-name>`。"
+            ),
+        }
+
+    from service import mcpSessionService as mcpSessions
+    from service.funcToolService import mcpToolView
+
+    team_id, agent_id = _mcp_sdk_context(context)
+    try:
+        ref = await mcpSessions.resolve_ref(registry_name)
+        tools = await mcpToolView.list_tools_via_sdk(
+            ref, team_id=team_id, agent_id=agent_id
+        )
+    except Exception as exc:  # noqa: BLE001 —— 连接 / SDK 失败一律转结构化失败体
+        body = toolResult.error_result(exc)
+        body.update(
+            {
+                "view": "live",
+                "kind": "mcp",
+                "kind_source": "registry",
+                "resolved_from_registry": True,
+                "name": registry_name,
+            }
+        )
+        return body
+
+    return {
+        "success": True,
+        "view": "live",
+        "kind": "mcp",
+        "kind_source": "registry",
+        "resolved_from_registry": True,
+        "name": registry_name,
+        "server": getattr(ref, "display", registry_name) or registry_name,
+        "count": len(tools),
+        "tools": mcpToolView.normalize_tools(tools),
+    }
+
+
 async def _call_spec(
     target: str,
     action: str = "list",
@@ -131,7 +203,14 @@ async def _call_spec(
     *,
     allow_default_kind_override: bool = False,
 ) -> dict:
-    """内部共享实现：解析全局注册表并调用 mcp2cli（仅支持 openapi / graphql）。"""
+    """内部共享实现：解析全局注册表并按 `kind` 分派（mcp → 原生 SDK，openapi / graphql → mcp2cli）。
+
+    「列工具清单」的**数据来源按 kind 分派**，视图（归一化/渲染）由 `mcpToolView` 统一，
+    见该模块 docstring 的合并边界。`kind == "mcp"` 有一条硬约束（#441 契约）：
+    **只对已登记的 server 有效**。未登记 + 显式 `kind="mcp"` 必须早报并指路，
+    不得尝试直连 —— `#291` 删掉的正是直连路径，走回去会摔在只认 openapi/graphql 的
+    `build_argv` 上（本单要修的就是那个现象，不能换个地方复活）。
+    """
     registry_name: str | None = None
     resolved_from_registry = False
     config: dict | None = None
@@ -175,6 +254,30 @@ async def _call_spec(
                 target = entry.target
                 config = mcpRegistryService.config_of(entry)
 
+    if kind == "mcp":
+        # `kind=mcp` 硬约束：必须有注册表命中（见本函数 docstring）。未命中就是错，
+        # 不是"回落到默认 openapi 走 mcp2cli"——那样会走到 build_argv 报 mcp_invalid_kind，
+        # 也就是把本单要修的同一个现象换个入口复现一遍。
+        if not resolved_from_registry:
+            return {
+                "success": False,
+                "error_code": "mcp_kind_requires_registry",
+                "view": "live",
+                "kind": "mcp",
+                "kind_source": "argument",
+                "resolved_from_registry": False,
+                "message": (
+                    f"kind=mcp 只对已登记的 MCP server 有效，收到未命中的 target {target!r}。"
+                    "先登记再调：\n"
+                    "  mcp config add <server-name> <server-url>\n"
+                    "登记后用 list_mcp_servers(name_or_target=\"<server-name>\")；"
+                    "临时看某个 URL 的工具清单可用 console `mcp list <server-url> --brief`。"
+                ),
+            }
+        return await _list_registry_mcp_tools(
+            registry_name=str(registry_name), action=action, context=_context
+        )
+
     result = await mcpTool.call_mcp(
         kind=kind,
         target=target,
@@ -194,6 +297,12 @@ async def _call_spec(
         base = str(result.get("message") or "").rstrip()
         result["message"] = f"{base}{MCP_KIND_SUGGESTION}" if base else MCP_KIND_SUGGESTION.lstrip("\n")
     result["resolved_from_registry"] = resolved_from_registry
+    # #441 契约第 1 条：返回体要能自证「这条读数是哪一侧产生的」。`view` 区分
+    # 配置视角（无参，纯本地）与活体视角（有参，真连）；`kind_source` 说明生效的
+    # kind 来自注册表登记值还是调用方入参（`allow_default_kind_override` 的覆盖不再静默）。
+    result.setdefault("view", "live")
+    result.setdefault("kind", kind)
+    result.setdefault("kind_source", "registry" if resolved_from_registry else "argument")
     if registry_name is not None:
         result["name"] = registry_name
     return result
@@ -414,21 +523,33 @@ async def list_mcp_servers(
 ) -> dict:
     """无参列出**全局** MCP 注册表；有参时对 name/完整 target 列工具清单（`mcp list` / `mcp config list` 的底层工具）。
 
-    **无参**：返回 `{success, servers: [...], count}`——每条只含脱敏摘要
+    **无参**（配置视角，`view="registry"`，纯本地、**不连接任何 server**）：
+    返回 `{success, view, servers: [...], count}`——每条只含脱敏摘要
     （`target_masked` / `config_masked` / `has_config` / `enable`；#277 起
     凭证给**掩码**——保留少量前缀便于识别、主体 `***`，启用/禁用两态同一份代码
     路径、打码形态一致），**不含** `result`。禁用条目**仍然列出**并标注 enable=false
     （禁用 ≠ 删除，要看得见才好启用；#273）。
-    **有参**：等价于 `mcp_call(action="list", target=…)`——name 命中则用注册项的
-    target/kind/凭证（禁用项在此分支报 `mcp_server_disabled`），未命中按完整 target
-    原样透传；返回结构沿用 `mcp_call` 的 list 形态（不套 `servers`）。两个分支共用
-    同一条 name 解析（`resolve_name`）。
+
+    **有参**（活体视角，`view="live"`，**必须真连**；连不上就是失败，不会拿配置数据
+    冒充成功）——按 kind 分派：
+    - name **命中注册表** ⇒ 以登记为准。`kind=mcp` 走原生 SDK，返回
+      `{success, view, kind, kind_source, name, server, count, tools}`，其中
+      `tools` 每项是 `{name, description, input_schema}`；`kind=openapi` / `graphql`
+      走 mcp2cli，返回结构沿用 `mcp_call` 的 list 形态（不套 `servers`）。
+      传入的 kind 与登记值矛盾时以登记为准，生效值见 `kind`、出处见 `kind_source`（不静默）。
+    - name **未命中** ⇒ 按调用方 kind 处理：`openapi` / `graphql` 原样透传（向后兼容）；
+      **`kind=mcp` 报 `mcp_kind_requires_registry` 并指路**——未登记的裸 MCP URL 不能经本工具
+      列工具，先 `mcp config add <server-name> <server-url>` 登记，或用 console
+      `mcp list <server-url> --brief` 临时查看。
+    禁用项在两条 kind 路径上都报 `mcp_server_disabled`。两个分支共用同一条 name 解析
+    （`resolve_name`）。
 
     Args:
         name_or_target: 省略 = 列注册表；给出 = name 或完整 target（对它列工具清单）。
         tool: （有参分支）预留透传，见 `mcp_call`。
         args: （有参分支）预留透传，见 `mcp_call`。
-        kind: （有参分支）来源类型；name 命中时以注册项为准。
+        kind: （有参分支）来源类型；**name 命中注册表时以登记为准**。`kind=mcp` 只对
+            已登记的 MCP server 有效，未登记会报 `mcp_kind_requires_registry`。
         extra: （有参分支）透传 mcp2cli 全局开关，见 `mcp_call`。**不支持 session 开关**
             （`--session` / `--session-start` / `--session-stop` / `--session-list`）：
             依赖 mcp2cli 起会话 daemon，打包产物无 Python 解释器 ⇒ 起不来，传了直接拒。
@@ -441,6 +562,7 @@ async def list_mcp_servers(
         servers = [mcpRegistryService.entry_summary(entry) for entry in entries]
         body: dict[str, Any] = {
             "success": True,
+            "view": "registry",
             "servers": servers,
             "count": len(servers),
             "resolved_from_registry": False,

@@ -131,9 +131,14 @@ def build_argv(
     """
     flag = _SOURCE_FLAGS.get(kind)
     if flag is None:
+        # #441：`kind=mcp` 有多来源（SDK），在 `tools._call_spec` 就按 kind 分派走了，
+        # 不会到这里。本层的 kind 只可能是 openapi / graphql —— 文案要如实说这一点，
+        # 别再写"（MCP 服务请走 console `mcp` 命令）"：那是 #291 之后、本单之前的口径，
+        # 现在 MCP 注册项也能直接列工具，那句话会指错路。
         raise McpCallError(
             "mcp_invalid_kind",
-            f"kind 只支持 {' / '.join(_SOURCE_FLAGS)}，收到 {kind!r}（MCP 服务请走 console `mcp` 命令）。",
+            f"kind 只支持 {' / '.join(_SOURCE_FLAGS)}，收到 {kind!r}"
+            "（MCP 服务走原生 SDK 路径，不经 mcp2cli）。",
         )
     if not target or not str(target).strip():
         raise McpCallError("mcp_invalid_target", "target 不能为空（填 spec 路径或 GraphQL URL）。")

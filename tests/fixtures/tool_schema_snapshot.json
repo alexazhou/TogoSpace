@@ -768,7 +768,7 @@
         }
       },
       "kind": {
-        "description": "（有参分支）来源类型；name 命中时以注册项为准。",
+        "description": "（有参分支）来源类型；**name 命中注册表时以登记为准**。`kind=mcp` 只对 已登记的 MCP server 有效，未登记会报 `mcp_kind_requires_registry`。",
         "schema": {
           "type": "string"
         }

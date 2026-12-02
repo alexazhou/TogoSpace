@@ -918,7 +918,15 @@ async def test_optional_enum_param_keeps_null_accepted() -> None:
 # 其中 required +4：`upload_resource.file_path` 与三个 `resource_id`；余 10 项为可选）。
 # 变的是「新增 5 个模型可见工具」，不是既有工具的文案改写 —— 复核方式：在 `7bc459ad`
 # 与改后代码上各现算结构化快照并 diff，差异键集应恰好是这 5 个工具名。
-BASELINE_TEXT_DIGEST = "fc921e10040ecb27b6c47041482577833f92ebbc33970744f681e6037659886f"
+#
+# #441 重算（`fc921e10…` → `2fb13d3e…`）：**只动 `list_mcp_servers` 一个工具**——
+# 有参分支改按 kind 分派（kind=mcp 走原生 SDK，未登记 + 显式 kind=mcp 报
+# `mcp_kind_requires_registry`），工具说明与 `kind` 参数说明随之改写；工具数 54 /
+# 参数数 169 / required 全部不变。复核方式：在 `0bf7ba75` 与本树各现算结构化快照并
+# diff，差异键集应恰好是 `{list_mcp_servers}`（description 与 parameters.kind.description
+# 两处）。**这是「模型的接口说明确实该变」**：`kind=mcp` 从"必然失败"变成"需要登记"，
+# 不写进说明等于实现改了而模型不知道。
+BASELINE_TEXT_DIGEST = "2fb13d3e18af8448ac19eab3d1ee0454d14df61a628f2d9e0204159ba976dec8"
 
 
 def _text_digest() -> tuple[str, int, int]:

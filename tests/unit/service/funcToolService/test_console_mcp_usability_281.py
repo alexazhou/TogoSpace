@@ -114,8 +114,10 @@ async def test_p1_example_declared_once_and_shared():
         if re.match(r"^EX_CALL\s*(?::|=)", line)
     ]
     # 只断言「哪一个文件、几条定义」，**不绑行号**：行号会随无关改动漂移
-    assert [entry.split(":")[0] for entry in definitions] == ["consoleMcp.py"], (
-        f"示例常量应只在 consoleMcp.py 定义一次，实得：{definitions}"
+    # #441：`EX_CALL` 随渲染一起搬进 `mcpToolView.py`（工具面与 console 面共用同一串），
+    # 单一实现的语义不变——仍然恰好一条定义、仍然只有一处来源。
+    assert [entry.split(":")[0] for entry in definitions] == ["mcpToolView.py"], (
+        f"示例常量应只在 mcpToolView.py 定义一次，实得：{definitions}"
     )
 
     parsing_src = (
@@ -225,19 +227,28 @@ def mcpTool_ls_hint() -> str:
 
 @pytest.mark.asyncio
 async def test_p5_ls_with_name_has_call_template(mcp_db, leader_ctx, monkeypatch):
-    """P5：`mcp ls <名称>` 成功体补一行固定 `mcp call` 模板（`--tool` 取 name 字段）。"""
-    from service.funcToolService import tools
+    """P5：`mcp ls <名称>` 成功体补一行固定 `mcp call` 模板（`--tool` 取 name 字段）。
+
+    #441：已登记 `kind=mcp` 的 name 改走原生 SDK（与 console `mcp list <name>` 同一条数据
+    来源），不再经 mcp2cli ⇒ stub 点从 `mcpTool.call_mcp` 换成
+    `mcpToolView.list_tools_via_sdk`。判据本身（成功体带 `MCP_LS_CALL_HINT`、模板两段都在）
+    一字未改；stub 不换的话这条会真的去连 context7（实测能连上，于是变成"假绿"）。
+    """
+    from types import SimpleNamespace
+
+    from service.funcToolService import mcpToolView, tools
 
     await mcpRegistryService.save_server(
         name="ctx7", kind="mcp", target="https://mcp.context7.com/mcp"
     )
 
-    async def _fake_call_mcp(**_kwargs):
-        return {"success": True, "result": [], "result_type": "array", "truncated": False}
+    async def _fake_list_tools(ref, *, team_id, agent_id):
+        return [SimpleNamespace(name="get-a"), SimpleNamespace(name="get-b")]
 
-    monkeypatch.setattr(mcpTool, "call_mcp", _fake_call_mcp)
+    monkeypatch.setattr(mcpToolView, "list_tools_via_sdk", _fake_list_tools)
     body = await tools.list_mcp_servers(name_or_target="ctx7", _context=leader_ctx)
     assert body["success"] is True
+    assert body["count"] == 2
     assert body["hint"] == tools.MCP_LS_CALL_HINT
     assert "--tool <工具名>" in body["hint"] and '"参数名":"值"' in body["hint"]
 

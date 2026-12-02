@@ -37,8 +37,12 @@ logger = logging.getLogger(__name__)
 #: 依据是解析器边界（shlex / `--` 前缀当选项 / `-h` 全局短路），不是偏好。
 _NAME_RE = re.compile(r"^[a-z][a-z0-9_-]{0,31}$")
 
-#: kind 合法值（`tools.mcp_call` 同一口径，`mcpTool._SOURCE_FLAGS` 的键集）：
-#: 「来源是什么」。MCP 的传输差异不进 kind，见 VALID_PROTOCOLS。
+#: kind 合法值：「来源是什么」。MCP 的传输差异不进 kind，见 VALID_PROTOCOLS。
+#:
+#: ⚠️ **不要**以为这就是 `mcpTool._SOURCE_FLAGS` 的键集：那里只有
+#: `openapi` / `graphql`（mcp2cli 的两个来源开关），`mcp` 走的是原生 SDK 路径，
+#: 由 `tools._call_spec` 按 kind 分派（#441）。旧注释写「与 `_SOURCE_FLAGS` 同一口径」
+#: 是错的——两套口径宽度不同正是本单的根因，别再被这句话带回去。
 VALID_KINDS = ("mcp", "openapi", "graphql")
 
 #: protocol 合法值（仅 kind=mcp 有意义）：MCP 的三种传输，与 mcp2cli 引擎的
