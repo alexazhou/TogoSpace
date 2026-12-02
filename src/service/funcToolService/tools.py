@@ -2914,9 +2914,9 @@ async def update_task(
         action: 动作动词（传意图即可，目标状态由引擎计算）：claim=认领首棒（TODO→在途）；advance=完成本棒并交棒（末节点则整单 DONE）；reject=打回前序节点（需 note）；hold=搁置；resume=恢复（搁置前未认领则回 TODO）；cancel=取消；comment=追加评论。除 claim/comment 外均只有**当前持棒人**（见 get_task_detail 的 current_owner_id）可执行；取消在未认领时仅创建人、认领后仅持棒人。
         note: 说明：advance 写结果、reject 必填原因、hold 写阻塞原因、comment 为评论正文。
         target_stage: 仅配合 action="reject"：打回目标节点序号，合法范围 0 .. current_stage-1，省略默认 0。
-        append_stages: 后置加签：在节点链末尾追加节点，格式同 create_task 的 stages（整数简写默认审核节点）。认领后只有当前持棒人可加；非创建人不能把审核节点加到自己或首棒负责人名下（防自审）。
-        remove_stage_index: 删除未开始的节点序号。节点 0 与已过节点不可删；认领后 REVIEW 节点一律不可删（防绕过审批）。
-        reassign_stage: 节点换人：{"stage_index": 1, "owner_id": 9}。只能改当前或后续节点；首棒新负责人须是自己或下属；非创建人的持棒人不能改后续审核节点的负责人。
+        append_stages: 后置加签：在节点链末尾追加节点，格式同 create_task 的 stages（整数简写默认审核节点）。创建人随时可加，当前持棒人也能加（只能加在自己之后 = 链尾）；其他成员不可。非创建人不能把审核节点加到自己或首棒负责人名下（防自审）。
+        remove_stage_index: 删除尚未开始的节点序号（**仅创建人**：减人 = 撤销已指派出去的活）。节点 0、在途节点与已过节点不可删；认领后 REVIEW 节点一律不可删（防绕过审批）。
+        reassign_stage: 节点换人：{"stage_index": 1, "owner_id": 9}（**仅创建人**，且只能换尚未开始的节点）。首棒新负责人须是自己或下属；非创建人不能改后续审核节点的负责人。
         depends_on: 修改任务依赖（**三态，务必区分**）：①**省略本参数 = 不改依赖**；②**显式传 [] = 清空依赖**；③传 [1, 2] = 整体替换为新依赖列表（不是增量追加）。只有**任务创建人**能改。拒绝条件（错误码全部 `task_depends_on_*` 前缀）：目标任务不存在/不属于本团队（task_depends_on_invalid_target）、成环（task_depends_on_cycle）、任务已 DONE/CANCELLED（task_depends_on_terminal）、非创建人（task_depends_on_not_creator）、形态非法（task_depends_on_invalid_input）。状态联动：依赖全部完成或已清空且任务为 PENDING ⇒ 自动转 TODO；给 TODO 任务加未完成依赖 ⇒ 回到 PENDING；已 IN_PROGRESS/REVIEWING 的任务状态不变。
     """
     import service.taskService as taskService

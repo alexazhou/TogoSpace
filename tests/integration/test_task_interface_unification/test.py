@@ -389,11 +389,14 @@ class TestC5IsClaimedConsistency(_Case):
         |---|---|---|
         | `can_cancel` / `cancel` | 仅创建人 | 仅当前持棒人（创建人得 `creator_cannot_cancel_after_claim`） |
         | `resume` | 创建人或首棒负责人 | 仅当前持棒人 |
-        | `append_stages`（`_apply_stage_update`） | 仅创建人 | 仅当前持棒人 |
+        | `append_stages`（`_apply_stage_update`） | 仅创建人 | **创建人或当前持棒人**（#443：加人可逆，创建人交棒后仍可加） |
 
         任一消费点改用 `status not in (TODO, PENDING)` 之类的本地写法，就会在
         `legacy_hold`（ON_HOLD + `stages[0]=ACTIVE` + 无开工事件）这一行翻车——
         它正是三处判定唯一会分叉的形态。
+
+        #443 只放松了 `append` 的「已认领」那一列（创建人也放行），未认领列与其他两行
+        一字未动：本用例仍是「认领态三处同源」的判据。
         """
         shapes = ("unclaimed_hold", "legacy_hold", "claimed_hold")
         checked = 0
@@ -435,12 +438,14 @@ class TestC5IsClaimedConsistency(_Case):
                             f"{label}: resume={res}，未认领应为「创建人或首棒负责人」，已认领应为「仅持棒人」"
                         )
                     else:
+                        # #443：加人按「动作可逆性」切——创建人随时可加；持棒人仅认领后可加。
+                        append_expected = (caller == row.creator_id) or (claimed and caller == holder)
                         res = await taskService.update_task(
                             team_id=team_id, caller_id=caller, task_id=task_id,
                             append_stages=[{"owner_id": carol, "node_type": "REVIEW", "name": "加签"}],
                         )
-                        assert res["success"] is expected, (
-                            f"{label}: append={res} ⇒ _apply_stage_update 与 _is_claimed 不同源"
+                        assert res["success"] is append_expected, (
+                            f"{label}: append={res} ⇒ 加人权限口径不符（创建人恒可加 / 持棒人认领后可加）"
                         )
                     checked += 1
 

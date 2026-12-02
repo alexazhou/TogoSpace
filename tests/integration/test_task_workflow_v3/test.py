@@ -471,7 +471,11 @@ class TestStageProtection(_WorkflowCase):
         assert task["reviewer_id"] is None
 
     async def test_append_execution_stage_then_remove_it(self):
-        """后置加签加一个执行节点（可删），再加一个审核节点（不可删）。"""
+        """后置加签加一个执行节点（未开始，可删）：加人可由持棒人做，减人只有创建人能删。
+
+        #443 权限收敛后「减人」只留给创建人（撤销承诺不可逆），所以加签仍用持棒人 bob、
+        删除改用创建人 alice —— 两个动作的身份口径不同，是本单的核心改动点之一。
+        """
         task_id, team_id, alice, bob = await self._create_chain(title="v3-加签")
         await taskService.update_task(
             team_id=team_id,
@@ -489,7 +493,7 @@ class TestStageProtection(_WorkflowCase):
         assert (await self._stages(task_id))[3][1] == StageNodeType.EXECUTION.value
 
         removed = await taskService.update_task(
-            team_id=team_id, caller_id=bob, task_id=task_id, remove_stage_index=3,
+            team_id=team_id, caller_id=alice, task_id=task_id, remove_stage_index=3,
             note="复用现有用例，无需补测",
         )
         assert removed["success"] is True, removed
@@ -1130,36 +1134,26 @@ class TestReviewFix253(_WorkflowCase):
 
     # ---------------- S-1：reviewer_id 变更必须同步节点链与持棒人 ----------------
 
-    async def test_s1_change_reviewer_while_reviewing_moves_holder(self):
-        """REVIEWING 换验收人：节点 1 负责人与 `current_owner_id` 必须一起换，新验收人可收尾。
+    async def test_s1_change_reviewer_before_claim_syncs_chain_and_compat(self):
+        """换验收人（认领前）：节点负责人、`reviewer_id` 与后来的持棒人必须一起换，新验收人可收尾。
 
         原缺陷：`_update_reviewer_with_event` 只改 `agent_tasks.reviewer_id`，节点链与
         持棒人不动 ⇒ 新验收人调 DONE/advance/reject 全被拒，待办仍挂在旧人名下。
+
+        #443：换人边界收敛为「只能编排尚未开始的节点」，**认领后在途节点不可换人**
+        （见 `TestOrchestrationPermission443.test_443_cannot_reassign_active_stage_after_claim`），
+        故这条兼容列同步的判据落在唯一合法路径——认领前换后续审核节点。
         """
         team_id, alice, bob = await self._agents()
         carol = await self._third_agent(team_id)
         created = await taskService.create_task(
             team_id=team_id,
             creator_id=alice,
-            title="S1-REVIEWING换验收人",
+            title="S1-换验收人（认领前）",
             stages=[bob, alice],
         )
         assert created["success"] is True, created
         task_id = created["task_id"]
-        await taskService.update_task(
-            team_id=team_id,
-            caller_id=bob,
-            task_id=task_id,
-            action="claim",
-        )
-        submitted = await taskService.update_task(
-            team_id=team_id,
-            caller_id=bob,
-            task_id=task_id,
-            action="advance",
-            note="提交验收",
-        )
-        assert submitted["success"] is True, submitted
         assert (await self._stages(task_id))[1][2] == alice, "前置：节点 1 应是旧验收人"
 
         # #417：换审核节点负责人 = `reassign_stage`（`reviewer_id` 入参已删除）
@@ -1171,7 +1165,19 @@ class TestReviewFix253(_WorkflowCase):
 
         task = await self._task(team_id, task_id)
         assert (await self._stages(task_id))[1][2] == carol, "节点 1 负责人没跟着换 ⇒ v3 侧持棒人仍是旧人"
-        assert task["current_owner_id"] == carol, "主表持棒人没跟着换"
+        assert task["reviewer_id"] == carol, "兼容列 reviewer_id 没跟着换"
+
+        await taskService.update_task(
+            team_id=team_id, caller_id=bob, task_id=task_id, action="claim",
+        )
+        submitted = await taskService.update_task(
+            team_id=team_id, caller_id=bob, task_id=task_id,
+            action="advance", note="提交验收",
+        )
+        assert submitted["success"] is True, submitted
+
+        task = await self._task(team_id, task_id)
+        assert task["current_owner_id"] == carol, "换人后的验收人没拿到持棒权"
         assert task["reviewer_id"] == carol
 
         done = await taskService.update_task(
@@ -1804,3 +1810,331 @@ class TestFirstActiveTask253(_WorkflowCase):
         assert holder_task is not None and holder_task.id == task_id, (
             "真正持棒的 carol 反而查不到该任务（判据不能靠「谁都不返回」过关）"
         )
+
+
+class TestOrchestrationPermission443(_WorkflowCase):
+    """#443：编排权限按「动作是否可逆」收敛（`need_fix_5.md` §3，Operator 2026-12-02 拍板）。
+
+    | 操作 | 创建人 | 当前持棒人 | 其他成员 |
+    |---|---|---|---|
+    | 加人 `append_stages` | ✅ | ✅ 只能加在自己之后 | ❌ |
+    | 减人 `remove_stage_index` | ✅ | ❌ | ❌ |
+    | 换人 `reassign_stage` | ✅ | ❌ | ❌ |
+
+    改造前：认领后 `append` / `remove` 仅持棒人、`reassign` 持棒人或创建人 ⇒ 持棒人能
+    砍掉/换掉别人未来的活（越权），创建人交棒后反而不能编排自己的单。改造后按「动作
+    可逆性」切：加人不撤销任何已给出的承诺，减人/换人都是撤销承诺（不可逆），只留给创建人。
+
+    编排边界另有一条独立判据：只动尚未开始的节点，认领后的游标节点（= 在途）与已通过
+    节点不可动。**每条都成对**：拒绝 + 库一字未动；放行 + 副作用真的生效 —— 只判拒绝的话，
+    「一律拒绝」这种实现也能全绿（本单最容易被误判的失效向）。
+    """
+
+    async def _make(self, *, title: str, stages_fn) -> tuple[int, int, int, int, int]:
+        """建任务（创建人 alice），返回 (task_id, team_id, alice, bob, carol)。
+
+        `stages_fn(alice, bob, carol)` 而非直接给 `stages`：节点负责人 ID 要等团队夹具起来
+        才知道，调用处直接写 `stages=[bob, ...]` 会撞上「局部变量在赋值前引用」。
+        """
+        team_id, alice, bob = await self._agents()
+        carol = await self._third_agent(team_id)
+        specs = stages_fn(alice, bob, carol)
+        created = await taskService.create_task(
+            team_id=team_id, creator_id=alice, title=title, stages=specs,
+        )
+        assert created["success"] is True, created
+        return created["task_id"], team_id, alice, bob, carol
+
+    async def _claim_and_advance(self, *, task_id: int, team_id: int, caller_id: int) -> None:
+        for action in ("claim", "advance"):
+            result = await taskService.update_task(
+                team_id=team_id, caller_id=caller_id, task_id=task_id, action=action, note=action,
+            )
+            assert result["success"] is True, result
+
+    # ---------------- 加人：创建人 + 持棒人（只能加在自己之后） ----------------
+
+    async def test_443_creator_can_append_after_claim(self):
+        """创建人交棒后**仍可加人**（改造前被「认领后仅持棒人」挡掉，是本单的核心收益）。"""
+        task_id, team_id, alice, bob, carol = await self._make(
+            title="443-创建人认领后加人",
+            stages_fn=lambda alice, bob, carol: [bob, {"owner_id": alice, "node_type": "REVIEW", "name": "初审"}],
+        )
+        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, action="claim")
+
+        added = await taskService.update_task(
+            team_id=team_id, caller_id=alice, task_id=task_id,
+            append_stages=[{"owner_id": carol, "node_type": "EXECUTION", "name": "补做"}],
+        )
+        assert added["success"] is True, f"创建人认领后加人被误挡：{added}"
+        stages = await self._stages(task_id)
+        assert len(stages) == 3, stages
+        assert stages[2] == (2, "EXECUTION", carol, "WAITING"), stages
+        # 加人不改持棒与兼容列：棒仍在 bob 手里，reviewer 仍是初审 alice
+        task = await self._task(team_id, task_id)
+        assert task["current_owner_id"] == bob, "加人动了当前持棒人"
+        assert task["reviewer_id"] == alice, "加人把 reviewer_id 改坏了"
+
+    async def test_443_holder_can_append_and_new_node_lands_after_holder(self):
+        """持棒人仍可加人，且新节点落在**自己节点之后**（链尾恒在游标之后的结构性保证）。"""
+        task_id, team_id, alice, bob, carol = await self._make(
+            title="443-持棒人加人",
+            stages_fn=lambda alice, bob, carol: [bob, {"owner_id": alice, "node_type": "REVIEW", "name": "初审"}],
+        )
+        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, action="claim")
+        cursor_before = (await self._task(team_id, task_id))["current_stage"]
+
+        added = await taskService.update_task(
+            team_id=team_id, caller_id=bob, task_id=task_id,
+            append_stages=[{"owner_id": carol, "node_type": "EXECUTION", "name": "补做"}],
+        )
+        assert added["success"] is True, added
+        task = await self._task(team_id, task_id)
+        assert task["current_stage"] == cursor_before, "加人动了游标"
+        assert task["stages"][-1]["stage_index"] == len(task["stages"]) - 1
+        assert task["stages"][-1]["stage_index"] > cursor_before, (
+            f"新节点没落在持棒人节点之后：{task['stages']}"
+        )
+
+    async def test_443_outsider_cannot_append_after_claim(self):
+        """认领后第三方（非创建人、非持棒人）不能加人 ⇒ `not_current_stage_owner`。"""
+        task_id, team_id, alice, bob, carol = await self._make(
+            title="443-第三方认领后加人",
+            stages_fn=lambda alice, bob, carol: [bob, {"owner_id": alice, "node_type": "REVIEW", "name": "初审"}],
+        )
+        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, action="claim")
+
+        denied = await taskService.update_task(
+            team_id=team_id, caller_id=carol, task_id=task_id,
+            append_stages=[{"owner_id": carol, "node_type": "EXECUTION", "name": "硬加"}],
+        )
+        assert denied["success"] is False, denied
+        assert denied["error_code"] == "not_current_stage_owner", denied
+        assert len(await self._stages(task_id)) == 2, "被拒绝的调用改了节点链"
+
+    async def test_443_outsider_cannot_append_before_claim(self):
+        """未认领时第三方不能加人 ⇒ `permission_denied`。"""
+        task_id, team_id, alice, bob, carol = await self._make(
+            title="443-第三方认领前加人", stages_fn=lambda alice, bob, carol: [bob],
+        )
+        denied = await taskService.update_task(
+            team_id=team_id, caller_id=carol, task_id=task_id,
+            append_stages=[{"owner_id": carol, "node_type": "EXECUTION", "name": "硬加"}],
+        )
+        assert denied["success"] is False, denied
+        assert denied["error_code"] == "permission_denied", denied
+        assert len(await self._stages(task_id)) == 1, "被拒绝的调用改了节点链"
+
+    # ---------------- 减人：仅创建人，且只能删尚未开始的节点 ----------------
+
+    async def test_443_holder_cannot_remove_not_started_stage(self):
+        """持棒人不能减人（改造前可以删掉后面未开始的节点 = 砍掉别人未来的活）。"""
+        task_id, team_id, alice, bob, carol = await self._make(
+            title="443-持棒人减人",
+            stages_fn=lambda alice, bob, carol: [
+                bob,
+                {"owner_id": alice, "node_type": "REVIEW", "name": "初审"},
+                {"owner_id": bob, "node_type": "EXECUTION", "name": "返工"},
+            ],
+        )
+        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, action="claim")
+        before = await self._stages(task_id)
+
+        denied = await taskService.update_task(
+            team_id=team_id, caller_id=bob, task_id=task_id, remove_stage_index=2,
+        )
+        assert denied["success"] is False, f"持棒人竟删掉了未开始的节点：{denied}"
+        assert denied["error_code"] == "permission_denied", denied
+        assert await self._stages(task_id) == before, "被拒绝的调用改了节点链"
+
+    async def test_443_outsider_cannot_remove_not_started_stage(self):
+        """第三方不能减人。"""
+        task_id, team_id, alice, bob, carol = await self._make(
+            title="443-第三方减人",
+            stages_fn=lambda alice, bob, carol: [
+                bob,
+                {"owner_id": alice, "node_type": "REVIEW", "name": "初审"},
+                {"owner_id": bob, "node_type": "EXECUTION", "name": "返工"},
+            ],
+        )
+        before = await self._stages(task_id)
+        denied = await taskService.update_task(
+            team_id=team_id, caller_id=carol, task_id=task_id, remove_stage_index=2,
+        )
+        assert denied["success"] is False, denied
+        assert denied["error_code"] == "permission_denied", denied
+        assert await self._stages(task_id) == before, "被拒绝的调用改了节点链"
+
+    async def test_443_creator_can_remove_not_started_stage_after_claim(self):
+        """创建人认领后仍可删掉**尚未开始**的执行节点（正向对照，避免「一律拒绝」假绿）。"""
+        task_id, team_id, alice, bob, carol = await self._make(
+            title="443-创建人减人",
+            stages_fn=lambda alice, bob, carol: [
+                bob,
+                {"owner_id": alice, "node_type": "REVIEW", "name": "初审"},
+                {"owner_id": bob, "node_type": "EXECUTION", "name": "返工"},
+            ],
+        )
+        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, action="claim")
+
+        removed = await taskService.update_task(
+            team_id=team_id, caller_id=alice, task_id=task_id, remove_stage_index=2,
+            note="返工节点不需要",
+        )
+        assert removed["success"] is True, f"创建人认领后删未开始节点被误挡：{removed}"
+        assert [s[0] for s in await self._stages(task_id)] == [0, 1]
+        task = await self._task(team_id, task_id)
+        assert task["current_owner_id"] == bob, "减人动了当前持棒人"
+        assert task["reviewer_id"] == alice, "减人没同步 reviewer_id"
+
+    async def test_443_creator_cannot_remove_active_or_past_stage(self):
+        """编排边界：在途节点与已过节点不可删，**创建人也不行**。"""
+        task_id, team_id, alice, bob, carol = await self._make(
+            title="443-创建人删在途",
+            stages_fn=lambda alice, bob, carol: [
+                bob,
+                {"owner_id": alice, "node_type": "REVIEW", "name": "初审"},
+                {"owner_id": bob, "node_type": "EXECUTION", "name": "返工"},
+            ],
+        )
+        # 游标推到 2（返工节点在途 = ACTIVE）
+        await self._claim_and_advance(task_id=task_id, team_id=team_id, caller_id=bob)
+        advanced = await taskService.update_task(
+            team_id=team_id, caller_id=alice, task_id=task_id, action="advance", note="初审通过",
+        )
+        assert advanced["success"] is True, advanced
+        task = await self._task(team_id, task_id)
+        assert (task["current_stage"], task["current_owner_id"]) == (2, bob), task
+        before = await self._stages(task_id)
+
+        denied_active = await taskService.update_task(
+            team_id=team_id, caller_id=alice, task_id=task_id, remove_stage_index=2,
+        )
+        assert denied_active["success"] is False, f"在途节点被删掉了：{denied_active}"
+        assert denied_active["error_code"] == "cannot_remove_active_or_past_stage", denied_active
+
+        denied_past = await taskService.update_task(
+            team_id=team_id, caller_id=alice, task_id=task_id, remove_stage_index=0,
+        )
+        assert denied_past["success"] is False, f"已过节点被删掉了：{denied_past}"
+        assert denied_past["error_code"] == "cannot_remove_active_or_past_stage", denied_past
+        assert await self._stages(task_id) == before, "被拒绝的调用改了节点链"
+
+    # ---------------- 换人：仅创建人，且只能换尚未开始的节点 ----------------
+
+    async def test_443_holder_cannot_reassign_not_started_stage(self):
+        """持棒人不能换人（改造前能换掉自己后面的人 = 越权）。"""
+        task_id, team_id, alice, bob, carol = await self._make(
+            title="443-持棒人换人",
+            stages_fn=lambda alice, bob, carol: [
+                bob,
+                {"owner_id": alice, "node_type": "REVIEW", "name": "初审"},
+                {"owner_id": bob, "node_type": "EXECUTION", "name": "返工"},
+            ],
+        )
+        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, action="claim")
+        before = await self._stages(task_id)
+
+        denied = await taskService.update_task(
+            team_id=team_id, caller_id=bob, task_id=task_id,
+            reassign_stage={"stage_index": 2, "owner_id": alice},
+        )
+        assert denied["success"] is False, f"持棒人竟换掉了后续节点负责人：{denied}"
+        assert denied["error_code"] == "permission_denied", denied
+        assert await self._stages(task_id) == before, "被拒绝的调用改了节点链"
+
+    async def test_443_outsider_cannot_reassign_not_started_stage(self):
+        """第三方不能换人。"""
+        task_id, team_id, alice, bob, carol = await self._make(
+            title="443-第三方换人",
+            stages_fn=lambda alice, bob, carol: [
+                bob,
+                {"owner_id": alice, "node_type": "REVIEW", "name": "初审"},
+                {"owner_id": bob, "node_type": "EXECUTION", "name": "返工"},
+            ],
+        )
+        before = await self._stages(task_id)
+        denied = await taskService.update_task(
+            team_id=team_id, caller_id=carol, task_id=task_id,
+            reassign_stage={"stage_index": 2, "owner_id": carol},
+        )
+        assert denied["success"] is False, denied
+        assert denied["error_code"] == "permission_denied", denied
+        assert await self._stages(task_id) == before, "被拒绝的调用改了节点链"
+
+    async def test_443_creator_can_reassign_not_started_stage_after_claim(self):
+        """创建人认领后可换**尚未开始**节点的负责人（正向对照）。"""
+        task_id, team_id, alice, bob, carol = await self._make(
+            title="443-创建人换人",
+            stages_fn=lambda alice, bob, carol: [
+                bob,
+                {"owner_id": alice, "node_type": "REVIEW", "name": "初审"},
+                {"owner_id": bob, "node_type": "EXECUTION", "name": "返工"},
+            ],
+        )
+        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, action="claim")
+
+        changed = await taskService.update_task(
+            team_id=team_id, caller_id=alice, task_id=task_id,
+            reassign_stage={"stage_index": 2, "owner_id": carol},
+            note="返工交给 carol",
+        )
+        assert changed["success"] is True, f"创建人换未开始节点被误挡：{changed}"
+        stages = await self._stages(task_id)
+        assert stages[2][2] == carol, stages
+        task = await self._task(team_id, task_id)
+        assert task["current_owner_id"] == bob, "换后续节点动了当前持棒人"
+
+    async def test_443_cannot_reassign_active_stage_after_claim(self):
+        """编排边界：认领后的在途节点不可换人（含创建人）⇒ `cannot_reassign_active_stage`。
+
+        这条同时钉住一个已登记的能力变化：改造前「REVIEWING 期间创建人换验收人」是
+        `reassign_stage` 的既有用法（旧用例 `test_s1_change_reviewer_while_reviewing_moves_holder`），
+        改造后按文档 §3「不得动当前在途节点」变为拒绝。闸门只能拒、不能半改：节点负责人、
+        持棒人、兼容列都必须一字未动。
+        """
+        task_id, team_id, alice, bob, carol = await self._make(
+            title="443-换在途节点",
+            stages_fn=lambda alice, bob, carol: [bob, {"owner_id": alice, "node_type": "REVIEW", "name": "初审"}],
+        )
+        await self._claim_and_advance(task_id=task_id, team_id=team_id, caller_id=bob)
+        task = await self._task(team_id, task_id)
+        assert (task["current_stage"], task["current_owner_id"]) == (1, alice), task
+
+        denied = await taskService.update_task(
+            team_id=team_id, caller_id=alice, task_id=task_id,
+            reassign_stage={"stage_index": 1, "owner_id": carol},
+        )
+        assert denied["success"] is False, f"在途节点被换掉了：{denied}"
+        assert denied["error_code"] == "cannot_reassign_active_stage", denied
+
+        stages = await self._stages(task_id)
+        assert stages[1][2] == alice, f"被拒绝的调用改了节点负责人：{stages}"
+        task_after = await self._task(team_id, task_id)
+        assert task_after["current_owner_id"] == alice, "被拒绝的调用动了持棒人"
+        assert task_after["reviewer_id"] == alice, "被拒绝的调用动了兼容列 reviewer_id"
+
+    async def test_443_cannot_reassign_past_stage(self):
+        """已通过（APPROVED）的节点不可换人，创建人也不行 ⇒ `cannot_reassign_past_stage`。"""
+        task_id, team_id, alice, bob, carol = await self._make(
+            title="443-换已过节点",
+            stages_fn=lambda alice, bob, carol: [
+                bob,
+                {"owner_id": alice, "node_type": "REVIEW", "name": "初审"},
+                {"owner_id": bob, "node_type": "EXECUTION", "name": "返工"},
+            ],
+        )
+        await self._claim_and_advance(task_id=task_id, team_id=team_id, caller_id=bob)
+        advanced = await taskService.update_task(
+            team_id=team_id, caller_id=alice, task_id=task_id, action="advance", note="初审通过",
+        )
+        assert advanced["success"] is True, advanced
+
+        denied = await taskService.update_task(
+            team_id=team_id, caller_id=alice, task_id=task_id,
+            reassign_stage={"stage_index": 0, "owner_id": carol},
+        )
+        assert denied["success"] is False, f"已过节点被换掉了：{denied}"
+        assert denied["error_code"] == "cannot_reassign_past_stage", denied
+        assert (await self._stages(task_id))[0][2] == bob, "被拒绝的调用改了首棒负责人"
+        assert (await self._task(team_id, task_id))["assignee_id"] == bob, "兼容列 assignee_id 被改"

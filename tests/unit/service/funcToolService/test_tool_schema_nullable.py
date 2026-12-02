@@ -927,7 +927,22 @@ async def test_optional_enum_param_keeps_null_accepted() -> None:
 # 两处）。**这是「模型的接口说明确实该变」**：`kind=mcp` 从"必然失败"变成"需要登记"，
 # 不写进说明等于实现改了而模型不知道。
 # #442：放开资源上传源/下载目标的目录边界 ⇒ 两工具的 `description` + `file_path`/`dest_path` 说明改写（模型可见面要区分「宿主任意路径」与「容器仍限挂载目录内」）；**工具数 54 / 参数数 169 / required 全部不变**，变化的只有 `upload_resource` 与 `download_resource` 两条。**合入 #441 后全量重算（`2fb13d3e…` → `28467382…`）**：与 `0bf7ba75` 的结构化快照差异键集恰好 5 个 —— 本条 4 个（`upload_resource.description` / `upload_resource.parameters.file_path` / `download_resource.description` / `download_resource.parameters.dest_path`）+ #441 的 `list_mcp_servers.parameters.kind`。回滚自检：把本条四处文案退回旧文本重算，digest 恰好回到 `2fb13d3e…`。
-BASELINE_TEXT_DIGEST = "284673824ec493a1d67d5809a36be5c924b978cba092559812ed0b75eb1ceb16"
+
+# #443 重算（**相对 rebase 后基点 `4f5d1867`：`28467382…` → `da228856…`**）：编排权限按
+# 「动作可逆性」收敛，`update_task` 的 `append_stages` / `remove_stage_index` /
+# `reassign_stage` **三处参数说明**从旧权限口径（认领后仅持棒人 / 持棒人也能换人）改成新口径
+# （加人=创建人+持棒人；减人/换人=仅创建人，且只能动尚未开始的节点）。不改文案的代价是模型
+# 照旧「认领后找持棒人改链」，而服务层会回 `permission_denied` —— 工具说明必须与服务层权限一致。
+# **口径写清「相对谁」**：相对 `4f5d1867`（= #441 + #442 已合入的主干）增量**恰好 3 项**；
+# 相对本轮起点 `0bf7ba75` 累计 **8 项** = #441 的 1 项（`list_mcp_servers.parameters.kind`）
+# + #442 的 4 项（`upload_resource.description` / `.file_path`、`download_resource.description`
+# / `.dest_path`）+ 本条 3 项（`update_task` 三个编排参数说明）。
+# **工具数 54 / 参数数 169 / required 全部不变**；结构化快照 diff（脚本 flatten 后逐项比对）
+# 相对 `4f5d1867` 的差异键集实测 = 恰好这 3 项，无夹带。
+# 复核方式（可复现，回滚自检）：只把 `src/service/funcToolService/tools.py` 换回 `4f5d1867` 版、
+# 其余不动，用同一套 `_text_digest` 口径现算得 `28467382…`（与基点常量逐字相同）⇒ 本单没有
+# 顺手改别的工具文案；换回改后版本得 `da228856…`。
+BASELINE_TEXT_DIGEST = "da228856e34579b2b1b2b60bbec03437b6ddc51607f961ed7bd8a82ae5952f3d"
 
 
 def _text_digest() -> tuple[str, int, int]:

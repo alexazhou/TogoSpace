@@ -1408,6 +1408,79 @@ async def _apply_task_action(
     }
 
 
+# ---------------------------------------------------------------------------
+# 节点链编排权限：按「动作是否可逆」切，而非按身份切（need_fix_5 §3，Operator 2026-12-02 拍板）
+# ---------------------------------------------------------------------------
+
+_ORCH_APPEND = "append"
+_ORCH_REMOVE = "remove"
+_ORCH_REASSIGN = "reassign"
+
+_ORCH_CREATOR_ONLY_MESSAGE = {
+    _ORCH_REMOVE: (
+        "只有创建人可以删除节点：减人 = 把已指派出去的活拿回来（撤销承诺），属不可逆动作，"
+        "当前持棒人也不行；需要更少审核请找创建人（换人用 reassign_stage，但同样只有创建人能做）"
+    ),
+    _ORCH_REASSIGN: (
+        "只有创建人可以更换节点负责人：换人 = 撤销一个人的活 + 转给另一个人，按「减」从严，"
+        "当前持棒人也不行；需要调整请找创建人处理"
+    ),
+}
+
+
+def _orchestration_denial(
+    kind: str,
+    *,
+    task: GtAgentTask,
+    stages: list,
+    claimed: bool,
+    is_creator: bool,
+    is_holder: bool,
+) -> Optional[dict]:
+    """编排权限小表（need_fix_5 §3）：`None` = 放行，否则返回拒绝回执。
+
+    | 动作 | 创建人 | 当前持棒人 | 其他成员 |
+    |---|---|---|---|
+    | 加人 `append_stages` | ✅ | ✅ 只能加在自己之后 | ❌ |
+    | 减人 `remove_stage_index` | ✅ | ❌ | ❌ |
+    | 换人 `reassign_stage` | ✅ | ❌ | ❌ |
+
+    **为什么按动作切**：加人只是往后排更多活（不动任何已给别人的承诺，可逆），
+    减人/换人是撤销已指派出去的活（不可逆），所以后两者只留给创建人。这与「谁拿着
+    棒谁说了算」正交：推进类动作看持棒人，编排类动作看创建人。
+
+    **持棒人「只能加在自己之后」是结构性保证**：`append_stages` 只往链尾追加，
+    而链尾恒在游标（= 持棒节点的下标）之后，无需额外下标校验；本函数只负责身份口径。
+
+    **边界与红线不在这里**：`WAITING`/`READY` 才可编排、`RUNNING`/`APPROVED` 不可动
+    的编排边界，以及「认领后不可删 REVIEW」「非创建人不可换后续 REVIEW」等红线，
+    由三个分支各自判定（红线先于本闸门，见各分支注释）。
+    """
+    if is_creator:
+        return None
+    if kind == _ORCH_APPEND:
+        if claimed and is_holder:
+            return None
+        if claimed:
+            return {
+                "success": False,
+                "message": (
+                    f"任务已被认领，只有创建人或当前持棒人（agent_id={_holder_of(task, stages)}）才能追加节点"
+                ),
+                "error_code": "not_current_stage_owner",
+            }
+        return {
+            "success": False,
+            "message": "任务尚未认领，只有创建人可以追加节点",
+            "error_code": "permission_denied",
+        }
+    return {
+        "success": False,
+        "message": _ORCH_CREATOR_ONLY_MESSAGE[kind],
+        "error_code": "permission_denied",
+    }
+
+
 async def _apply_stage_update(
     team_id: int,
     task: GtAgentTask,
@@ -1421,10 +1494,15 @@ async def _apply_stage_update(
 ) -> dict:
     """节点链编排：`append_stages` / `remove_stage_index` / `reassign_stage`（三者互斥）。
 
-    权限（设计 §3.2，全部以 `_is_claimed` 同源判定「是否已认领」）：
-    - **认领前**：创建人可编排 `1..N-1` 任意节点（含删掉建错的 `REVIEW`）；
-    - **认领后**：`append` / `remove` 仅当前持棒人；`reassign` 允许当前持棒人或创建人；
-      `REVIEW` 节点认领后只允许创建人换人（持棒人换后续审批人 = 篡改审批人，红线）。
+    权限（need_fix_5 §3，按「动作是否可逆」切，见 `_orchestration_denial` 的小表）：
+    - `append`：创建人随时可加；当前持棒人也可加（只能加在自己之后 = 链尾）；
+    - `remove` / `reassign`：**仅创建人**（撤销承诺不可逆）。持棒人在认领后不再能减人/换人；
+      创建人交棒之后**仍保留**编排链中尚未开始部分的能力。
+    - 编排边界：只动尚未开始的节点（游标之后的 `WAITING` / 未认领时的游标节点 `READY`），
+      不动在途（认领后的游标节点 = `RUNNING`）与已通过（`APPROVED`）节点。
+    红线（身份无关的链约束先于权限闸门判定，避免权限拒绝把红线错误码掩盖掉）：
+    认领后任何人不可删 `REVIEW`；非创建人不可换后续 `REVIEW`；首棒换人须创建人本人或下属；
+    防隔位加签自审；`_validate_chain_invariants`（首棒 `EXECUTION`、相邻 `REVIEW` 不同人）。
     三个分支写库前统一过 `_validate_chain_invariants(target_chain)`，事务**外**统一补发
     `TASK_CHANGED`（Web 列表实时刷新需要它，事件追加推送 `_publish_event_appended` 不够）。
     """
@@ -1437,18 +1515,13 @@ async def _apply_stage_update(
     is_holder = _is_holder(task, stages, caller_id)
 
     if append_stages is not None:
-        if claimed and not is_holder:
-            return {
-                "success": False,
-                "message": f"任务已被认领，只有当前持棒人（agent_id={_holder_of(task, stages)}）才能追加节点",
-                "error_code": "not_current_stage_owner",
-            }
-        if not claimed and not is_creator:
-            return {
-                "success": False,
-                "message": "任务尚未认领，只有创建人可以追加节点",
-                "error_code": "permission_denied",
-            }
+        denied = _orchestration_denial(
+            _ORCH_APPEND,
+            task=task, stages=stages,
+            claimed=claimed, is_creator=is_creator, is_holder=is_holder,
+        )
+        if denied is not None:
+            return denied
         specs, error = _normalize_stage_specs(append_stages)
         if error is not None:
             return error
@@ -1508,18 +1581,6 @@ async def _apply_stage_update(
         }
 
     if remove_stage_index is not None:
-        if claimed and not is_holder:
-            return {
-                "success": False,
-                "message": f"任务已被认领，只有当前持棒人（agent_id={_holder_of(task, stages)}）才能删除节点",
-                "error_code": "not_current_stage_owner",
-            }
-        if not claimed and not is_creator:
-            return {
-                "success": False,
-                "message": "任务尚未认领，只有创建人可以删除节点",
-                "error_code": "permission_denied",
-            }
         if not isinstance(remove_stage_index, int) or isinstance(remove_stage_index, bool):
             return {"success": False, "message": "remove_stage_index 必须是整数", "error_code": "invalid_stages"}
         if remove_stage_index < 0 or remove_stage_index > last_index:
@@ -1528,17 +1589,10 @@ async def _apply_stage_update(
                 "message": f"remove_stage_index 越界：{remove_stage_index}，有效范围 0..{last_index}",
                 "error_code": "invalid_stages",
             }
-        if remove_stage_index == 0 or remove_stage_index <= cursor:
-            return {
-                "success": False,
-                "message": (
-                    f"不能删除节点 0 或已过节点（stage_index={remove_stage_index}，当前游标 {cursor}）；"
-                    "首棒换人请用 reassign_stage"
-                ),
-                "error_code": "cannot_remove_active_or_past_stage",
-            }
         target_node_type = _stage_field(stages[remove_stage_index], "node_type")
         # REVIEW 红线：**认领之后任何人均不可删除**（认领前创建人仍可纠正建错的流程）。
+        # 本条身份无关、先于权限闸门判定：否则非法调用者只会拿到「你没有删除权」，
+        # 红线那条错误码永远不出现，红线是否还生效就失去观测点。
         if target_node_type == StageNodeType.REVIEW and claimed:
             return {
                 "success": False,
@@ -1547,6 +1601,22 @@ async def _apply_stage_update(
                     "删除 REVIEW 节点等于绕过审批，这是红线。需要更少审核请换人（reassign_stage），不能删。"
                 ),
                 "error_code": "cannot_remove_review_stage",
+            }
+        denied = _orchestration_denial(
+            _ORCH_REMOVE,
+            task=task, stages=stages,
+            claimed=claimed, is_creator=is_creator, is_holder=is_holder,
+        )
+        if denied is not None:
+            return denied
+        if remove_stage_index == 0 or remove_stage_index <= cursor:
+            return {
+                "success": False,
+                "message": (
+                    f"不能删除节点 0 或已过节点（stage_index={remove_stage_index}，当前游标 {cursor}）；"
+                    "只能编排尚未开始的节点，首棒换人请用 reassign_stage"
+                ),
+                "error_code": "cannot_remove_active_or_past_stage",
             }
         remaining_preview = [
             stage for index, stage in enumerate(stages) if index != remove_stage_index
@@ -1579,20 +1649,6 @@ async def _apply_stage_update(
         }
 
     # ---- reassign_stage ----
-    if claimed and not (is_holder or is_creator):
-        return {
-            "success": False,
-            "message": (
-                f"只有当前持棒人（agent_id={_holder_of(task, stages)}）或创建人才能更换节点负责人"
-            ),
-            "error_code": "not_current_stage_owner",
-        }
-    if not claimed and not is_creator:
-        return {
-            "success": False,
-            "message": "任务尚未认领，只有创建人可以更换节点负责人",
-            "error_code": "permission_denied",
-        }
     if not isinstance(reassign_stage, dict):
         return {"success": False, "message": "reassign_stage 必须是 {stage_index, owner_id} 对象", "error_code": "invalid_stages"}
     raw_index = reassign_stage.get("stage_index")
@@ -1607,11 +1663,41 @@ async def _apply_stage_update(
             "message": f"reassign_stage.stage_index 越界：{raw_index}，有效范围 0..{last_index}",
             "error_code": "invalid_stages",
         }
+    # 防「执行人偷换审批人」：非创建人不能换后续 REVIEW 节点（否则可在交棒前把审批人换成自己人）。
+    # 身份相关的红线，先于权限闸门判定：换人整体已收敛为「仅创建人」，若让权限闸门先返回
+    # `permission_denied`，这条红线的错误码就再也不会出现，等于失去观测点。
+    if not is_creator and raw_index > cursor and _stage_field(stages[raw_index], "node_type") == StageNodeType.REVIEW:
+        return {
+            "success": False,
+            "message": (
+                f"无权更换后续审核节点（stage_index={raw_index}）的负责人：只有创建人可以改，"
+                "否则执行人可在交棒前把审批人换成自己人"
+            ),
+            "error_code": "cannot_reassign_review_stage",
+        }
+    denied = _orchestration_denial(
+        _ORCH_REASSIGN,
+        task=task, stages=stages,
+        claimed=claimed, is_creator=is_creator, is_holder=is_holder,
+    )
+    if denied is not None:
+        return denied
+    # 编排边界：只能换尚未开始的节点。已通过（APPROVED）与在途（认领后游标节点 = RUNNING）
+    # 都不可换 —— 在途换人属「撤销正在进行的承诺」，需要先 reject / 走完再编排。
     if raw_index < cursor:
         return {
             "success": False,
             "message": f"不能更换已完成节点的负责人（stage_index={raw_index} 已通过）",
             "error_code": "cannot_reassign_past_stage",
+        }
+    if claimed and raw_index == cursor:
+        return {
+            "success": False,
+            "message": (
+                f"不能更换当前在途节点（stage_index={raw_index}）的负责人：任务已认领，该节点正在持棒中。"
+                "需要换人请先由持棒人 reject 回未开始节点，或等本节点交棒后再编排"
+            ),
+            "error_code": "cannot_reassign_active_stage",
         }
     owner_error = await _validate_stage_owners(team_id, task.creator_id, [raw_owner])
     if owner_error is not None:
@@ -1627,16 +1713,6 @@ async def _apply_stage_update(
                 ),
                 "error_code": "assignee_not_allowed",
             }
-    # 防「执行人偷换审批人」：非创建人的持棒人只能换自己当前持棒节点或后续 EXECUTION 节点
-    if not is_creator and raw_index > cursor and _stage_field(stages[raw_index], "node_type") == StageNodeType.REVIEW:
-        return {
-            "success": False,
-            "message": (
-                f"无权更换后续审核节点（stage_index={raw_index}）的负责人：只有创建人可以改，"
-                "否则执行人可在交棒前把审批人换成自己人"
-            ),
-            "error_code": "cannot_reassign_review_stage",
-        }
     old_owner = _stage_field(stages[raw_index], "owner_id")
     virtual_chain = [
         (
