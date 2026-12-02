@@ -25,6 +25,7 @@ import tarfile
 import pytest
 
 from constants import CONTAINER_SELF_MOUNT_PATH, CONTAINER_SHARED_MOUNT_PATH, ExecEnv
+from dal.db import gtResourceManager
 from exception import TogoException
 from model.coreModel.agentModel import ExecEnvState
 from service import agentService, resourceService
@@ -261,9 +262,46 @@ async def test_upload_relative_path_in_container_is_rejected(container_env):
     assert "绝对路径" in err.value.error_message
 
 
+async def test_upload_from_mount_rejects_escape_outside_mount_dir(container_env):
+    """#442：宿主侧边界放开后，容器模式的两个挂载支路仍必须落在各自挂载目录内。
+
+    `/workspace/self/../../secret.txt` 映射回宿主就是 `<agent_workdir>/../../secret.txt`
+    —— 留在团队目录里、但在该 Agent 的工作目录外。这条**曾经**由宿主函数的
+    `is_path_within(source, team_workdir)` 顺手拦着；该判定按授权去掉后必须在这里判，
+    否则容器里的 Agent 用 `../` 就拿到了宿主任意读权限（容器隔离在这条通道上失效）。
+    """
+    env, _ = container_env
+    (env.team_workdir / "secret.txt").write_text("top secret", encoding="utf-8")
+
+    with pytest.raises(TogoException) as self_escape:
+        await resourceService.upload_from_agent(
+            team_id=TEAM_ID,
+            creator_id=AGENT_ID,
+            agent_id=AGENT_ID,
+            file_path=f"{CONTAINER_SELF_MOUNT_PATH}/../../secret.txt",
+            agent_workdir=str(env.agent_workdir),
+        )
+    assert self_escape.value.error_code == resourceService.ERR_RESOURCE_SOURCE_INVALID
+    assert CONTAINER_SELF_MOUNT_PATH in self_escape.value.error_message
+
+    with pytest.raises(TogoException) as shared_escape:
+        await resourceService.upload_from_agent(
+            team_id=TEAM_ID,
+            creator_id=AGENT_ID,
+            agent_id=AGENT_ID,
+            file_path=f"{CONTAINER_SHARED_MOUNT_PATH}/../secret.txt",
+            agent_workdir=str(env.agent_workdir),
+        )
+    assert shared_escape.value.error_code == resourceService.ERR_RESOURCE_SOURCE_INVALID
+    assert CONTAINER_SHARED_MOUNT_PATH in shared_escape.value.error_message
+
+    assert await gtResourceManager.count_resources(TEAM_ID) == 0, "越界源不得入库"
+
+
 # ─────────────────────────────────────────────────────────────────────────────
 # 3. 分派（下载）
 # ─────────────────────────────────────────────────────────────────────────────
+
 
 
 async def _one_resource(env):
@@ -292,6 +330,52 @@ async def test_download_to_self_mount_writes_host_file(container_env):
     assert (env.agent_workdir / "a.csv").read_bytes() == b"payload"
     assert result["path"] == str((env.agent_workdir / "a.csv").resolve())
     assert cli.calls == []
+
+
+async def test_download_to_mount_rejects_escape_outside_mount_dir(container_env):
+    """#442：容器模式的下载支路仍只能写进自己的挂载目录（宿主侧才允许任意路径）。
+
+    三向都钉：挂载内可用（正向打底）、`/workspace/self/../../../x` 必须拒、
+    容器模式下的相对路径（同样落到宿主）也必须拒。后两条在旧实现里被宿主函数的
+    `is_path_within(target, agent_workdir)` 顺手挡着，改为挂载支路显式判定。
+    """
+    env, _ = container_env
+    row = await _one_resource(env)
+
+    ok = await resourceService.download_to_agent_env(
+        team_id=TEAM_ID,
+        agent_id=AGENT_ID,
+        agent_workdir=str(env.agent_workdir),
+        resource_id=row.id,
+        dest_path=f"{CONTAINER_SELF_MOUNT_PATH}/ok.csv",
+    )
+    assert ok["path"] == str((env.agent_workdir / "ok.csv").resolve())
+    assert (env.agent_workdir / "ok.csv").read_bytes() == b"payload"
+
+    with pytest.raises(TogoException) as self_escape:
+        await resourceService.download_to_agent_env(
+            team_id=TEAM_ID,
+            agent_id=AGENT_ID,
+            agent_workdir=str(env.agent_workdir),
+            resource_id=row.id,
+            dest_path=f"{CONTAINER_SELF_MOUNT_PATH}/../../../escape.csv",
+            overwrite=True,
+        )
+    assert self_escape.value.error_code == resourceService.ERR_RESOURCE_DEST_INVALID
+    assert CONTAINER_SELF_MOUNT_PATH in self_escape.value.error_message
+    assert not (env.workspace / "escape.csv").exists()
+
+    with pytest.raises(TogoException) as rel_escape:
+        await resourceService.download_to_agent_env(
+            team_id=TEAM_ID,
+            agent_id=AGENT_ID,
+            agent_workdir=str(env.agent_workdir),
+            resource_id=row.id,
+            dest_path="../../../rel-escape.csv",
+            overwrite=True,
+        )
+    assert rel_escape.value.error_code == resourceService.ERR_RESOURCE_DEST_INVALID
+    assert not (env.workspace / "rel-escape.csv").exists()
 
 
 async def test_download_to_shared_mount_is_rejected(container_env):
@@ -369,14 +453,25 @@ async def test_upload_from_agent_falls_back_to_host_when_not_loaded(env):
     )
     assert row.resource_path == "/notes.md"
 
+    # #442 起宿主路径不再要求落在团队工作目录内 ⇒ 目录外也能入库
     outside = env.workspace / "secret.txt"
     outside.write_text("secret", encoding="utf-8")
+    outside_row = await resourceService.upload_from_agent(
+        team_id=TEAM_ID,
+        creator_id=AGENT_ID,
+        agent_id=AGENT_ID,
+        file_path=str(outside),
+        agent_workdir=str(env.agent_workdir),
+    )
+    assert outside_row.resource_path == "/secret.txt"
+
+    # 保留项：不存在的路径仍按宿主规则拒
     with pytest.raises(TogoException) as err:
         await resourceService.upload_from_agent(
             team_id=TEAM_ID,
             creator_id=AGENT_ID,
             agent_id=AGENT_ID,
-            file_path=str(outside),
+            file_path=str(env.workspace / "does-not-exist.txt"),
             agent_workdir=str(env.agent_workdir),
         )
     assert err.value.error_code == resourceService.ERR_RESOURCE_SOURCE_INVALID

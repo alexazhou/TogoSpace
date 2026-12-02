@@ -926,7 +926,8 @@ async def test_optional_enum_param_keeps_null_accepted() -> None:
 # diff，差异键集应恰好是 `{list_mcp_servers}`（description 与 parameters.kind.description
 # 两处）。**这是「模型的接口说明确实该变」**：`kind=mcp` 从"必然失败"变成"需要登记"，
 # 不写进说明等于实现改了而模型不知道。
-BASELINE_TEXT_DIGEST = "2fb13d3e18af8448ac19eab3d1ee0454d14df61a628f2d9e0204159ba976dec8"
+# #442：放开资源上传源/下载目标的目录边界 ⇒ 两工具的 `description` + `file_path`/`dest_path` 说明改写（模型可见面要区分「宿主任意路径」与「容器仍限挂载目录内」）；**工具数 54 / 参数数 169 / required 全部不变**，变化的只有 `upload_resource` 与 `download_resource` 两条。**合入 #441 后全量重算（`2fb13d3e…` → `28467382…`）**：与 `0bf7ba75` 的结构化快照差异键集恰好 5 个 —— 本条 4 个（`upload_resource.description` / `upload_resource.parameters.file_path` / `download_resource.description` / `download_resource.parameters.dest_path`）+ #441 的 `list_mcp_servers.parameters.kind`。回滚自检：把本条四处文案退回旧文本重算，digest 恰好回到 `2fb13d3e…`。
+BASELINE_TEXT_DIGEST = "284673824ec493a1d67d5809a36be5c924b978cba092559812ed0b75eb1ceb16"
 
 
 def _text_digest() -> tuple[str, int, int]:

@@ -479,10 +479,10 @@
     "required": []
   },
   "download_resource": {
-    "description": "把一条团队资源的文件复制到你的工作区，返回落地路径。",
+    "description": "把一条团队资源的文件复制到你指定的路径（省略时落在你的工作区），返回落地路径。",
     "parameters": {
       "dest_path": {
-        "description": "落地路径。省略时用资源路径的文件名，落在你的私有工作目录里； 相对路径相对该目录，绝对路径也必须在其中。",
+        "description": "落地路径。省略时用资源路径的文件名，落在你的私有工作目录里。 宿主环境下相对路径相对该目录、绝对路径可以指向任意位置；容器环境下用 `/workspace/self/...`（个人目录）或容器内的绝对路径。",
         "schema": {
           "type": [
             "string",
@@ -1755,7 +1755,7 @@
     ]
   },
   "upload_resource": {
-    "description": "把你所在团队的工作目录里的一个文件上传为团队资源（其他成员与管理后台都能看到）。",
+    "description": "把一个文件上传为团队资源（其他成员与管理后台都能看到）。",
     "parameters": {
       "description": {
         "description": "可选说明，便于其他人理解这个资源的用途。",
@@ -1767,7 +1767,7 @@
         }
       },
       "file_path": {
-        "description": "要上传的文件路径。宿主环境下必须位于团队工作目录内；容器环境下 用 `/workspace/self/...`（个人目录）、`/workspace/team_shared/...`（团队共享） 或容器内的绝对路径（如 `/tmp/report.csv`）。",
+        "description": "要上传的文件路径。宿主环境下可以是**任意路径**（不必在团队工作目录内）； 容器环境下用 `/workspace/self/...`（个人目录）、`/workspace/team_shared/...` （团队共享）或容器内的绝对路径（如 `/tmp/report.csv`），挂载路径须落在该挂载目录内。 文件必须存在且是普通文件。",
         "schema": {
           "type": "string"
         }

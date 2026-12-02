@@ -15,12 +15,23 @@
 - 删：**先删库再删盘**。反过来的话，删盘成功、删库失败会留下「列表里有、下载 404」
   的鬼记录；先删库后即使删盘失败，最多是磁盘上一份无人引用的文件（可被后续清扫）。
 
-**为什么路径校验用 `realpath`**
+**路径的边界在哪里（#442 起放开的两条与仍保留的一条）**
 
-`resource_path` 决定的是**逻辑**路径，但上传源是宿主/容器里的**真实**路径。软链接
-`ln -s ../../setting.json report.csv` 在 `abspath` 下完全合法，`realpath` 才能看出
-它逃出了团队工作目录。同理，`storage_rel_path` 从库里读回来也要再验一次边界
-（库被外部改过 / 迁移异常时，不能让一个 `../..` 直接把删除操作指到别处）。
+上传源与下载目标**不再限定在团队工作目录 / Agent 工作目录内**：`ln -s /etc/hosts x.csv`、
+`download_resource(..., dest_path="/tmp/out.csv")`、`dest_path="../../x.csv"` 都会被接受
+（Operator 2026-12-03 明确授权放开，理由是 Agent 侧本来就能用别的方式搬运同样的文件，
+只拦目录边界只增加了使用成本）。**这两条不再做边界判定，不要在实现里补一层等价拦截。**
+
+**但容器模式仍保留自己的挂载边界**（`_require_within_mount`）：`upload_from_agent` /
+`download_to_agent_env` 的挂载支路在调用下面这两个宿主函数之前，会要求映射出来的宿主
+路径落在该 Agent 的挂载目录内（`/workspace/self` ↔ `agent_workdir`、`/workspace/team_shared`
+↔ `shared`）。否则容器里的 Agent 用 `/workspace/self/../../../etc/hosts` 就能读写宿主任意
+路径——那是「容器隔离失效」，不是 Operator 要放开的那两条。
+
+仍保留的边界是**资源库内部**那一条：`storage_rel_path` 从库里读回来要再验一次
+`blob_path`（`storage_rel_path` 必须规范且落在 `resources_root` 内）——库被外部改过 /
+迁移异常时，不能让一个 `../..` 直接把删除、读取操作指到别处。那里同样用 `realpath`，
+因为判别目标是「真实落点」而不是字面路径。
 
 **不在本层做的事**
 
@@ -465,20 +476,11 @@ async def upload_from_host_path(
 ) -> GtResource:
     """从宿主路径入库（Agent 在宿主环境上传走这里）。
 
-    源文件必须落在**团队工作目录**内（含 `shared/` 与 `agent/<name>/`）：只校验
-    「存在且是普通文件」等于允许 Agent 用 `upload_resource` 把 `setting.json`、
-    `data.db` 或宿主上任意文件搬进团队可见区。
+    源路径可以是宿主上**任意位置**（不再要求落在团队工作目录内，#442）：唯一的门槛是
+    「存在且是普通文件」。软链接按 `realpath` 之后的落点判，所以指向普通文件的软链接
+    也会被接受。
     """
     source = os.path.realpath(os.path.expanduser(file_path))
-    team_workdir = os.path.realpath(await _team_workdir(team_id))
-    if not resourceUtil.is_path_within(source, team_workdir):
-        raise TogoException(
-            error_message=(
-                f"上传源必须位于团队工作目录内: {file_path}"
-                f"（团队工作目录 {team_workdir}）"
-            ),
-            error_code=ERR_RESOURCE_SOURCE_INVALID,
-        )
     if not os.path.isfile(source):
         raise TogoException(
             error_message=f"上传源不存在或不是普通文件: {file_path}",
@@ -564,10 +566,11 @@ async def download_to_agent(
     dest_path: Optional[str] = None,
     overwrite: bool = False,
 ) -> dict:
-    """把资源文件复制到 Agent 工作区，返回落地路径。
+    """把资源文件复制到指定路径（省略 `dest_path` 时落在 Agent 工作区），返回落地路径。
 
-    `dest_path` 相对则相对 `agent_workdir`；绝对路径也**必须落在其内**——否则这个
-    工具就成了「把任意团队资源写到宿主任意位置」的跳板。
+    `dest_path` 相对则相对 `agent_workdir`；绝对路径可以指向宿主上**任意位置**
+    （不再要求落在 Agent 工作目录内，#442）。仍保留：目标不能是目录、已存在且未显式
+    `overwrite` 仍拒。
     """
     resource = await _require_resource(team_id, resource_id)
     source = blob_path(resource.storage_rel_path)
@@ -582,13 +585,6 @@ async def download_to_agent(
     raw_target = dest_path or default_name
     target = raw_target if os.path.isabs(raw_target) else os.path.join(root, raw_target)
     target = os.path.realpath(target)
-    if not resourceUtil.is_path_within(target, root):
-        raise TogoException(
-            error_message=(
-                f"下载目标必须位于 Agent 工作目录内: {dest_path}（工作目录 {root}）"
-            ),
-            error_code=ERR_RESOURCE_DEST_INVALID,
-        )
     if os.path.isdir(target):
         raise TogoException(
             error_message=f"下载目标是一个目录，请指定文件名: {target}",
@@ -690,7 +686,7 @@ async def delete_all_team_resources(team_id: int) -> dict:
 # 容器环境桥接（任务 4）
 #
 # 三路分派，先看路径再看环境：
-#   1. 宿主（`ExecEnv.HOST`）：直接读宿主路径（团队工作目录内）；
+#   1. 宿主（`ExecEnv.HOST`）：直接读宿主路径（任意宿主路径，#442 起不再限定工作目录）；
 #   2. 受管容器的两个挂载点：`/workspace/self` → `agent_workdir`、
 #      `/workspace/team_shared` → `<team_workdir>/shared`，**映射回宿主处理**，
 #      不绕 docker（挂载点本来就是同一份文件）；`team_shared` 只允许读，不允许写；
@@ -732,6 +728,23 @@ def map_container_path_to_host(
             return None, None
         return os.path.join(shared_workdir, *relative.split("/")), "shared"
     return None, None
+
+
+def _require_within_mount(
+    host_path: str, root: str, *, message: str, error_code: str
+) -> None:
+    """容器模式下的挂载边界（#442）。
+
+    宿主侧的目录边界已按 Operator 授权去掉（任意宿主路径都可上传/下载），但**容器里的
+    Agent 只应看到它自己挂载的那两个目录**：`/workspace/self/../../../etc/hosts` 映射回
+    宿主就是 `<agent_workdir>/../../../etc/hosts`，若这里不再判一次，容器隔离在这条通道
+    上就等于没有——那超出了「去掉上传源/下载目标限制」的授权范围。
+
+    宿主模式（`ExecEnv.HOST`）不走本函数。
+    """
+    if resourceUtil.is_path_within(os.path.realpath(host_path), os.path.realpath(root)):
+        return
+    raise TogoException(error_message=message, error_code=error_code)
 
 
 def extract_single_tar_member(
@@ -980,6 +993,24 @@ async def upload_from_agent(
         # 挂载点就是同一份文件：直接按宿主路径处理，不必绕 docker。
         # `resource_path` 传原值（不拿容器路径兜底）：`/workspace/self/x` 是容器内部
         # 布局，漏进逻辑路径会让同一次上传在容器/宿主两种环境下得到不同的路径。
+        if mount == "self":
+            _require_within_mount(
+                host_path,
+                agent_workdir,
+                message=(
+                    f"容器内上传源必须位于 {CONTAINER_SELF_MOUNT_PATH} 内: {file_path}"
+                ),
+                error_code=ERR_RESOURCE_SOURCE_INVALID,
+            )
+        else:
+            _require_within_mount(
+                host_path,
+                shared_workdir,
+                message=(
+                    f"容器内上传源必须位于 {CONTAINER_SHARED_MOUNT_PATH} 内: {file_path}"
+                ),
+                error_code=ERR_RESOURCE_SOURCE_INVALID,
+            )
         return await upload_from_host_path(
             team_id=team_id,
             creator_id=creator_id,
@@ -1061,6 +1092,14 @@ async def download_to_agent_env(
         )
     if mount == "self":
         assert host_path is not None
+        _require_within_mount(
+            host_path,
+            agent_workdir,
+            message=(
+                f"容器内下载目标必须位于 {CONTAINER_SELF_MOUNT_PATH} 内: {raw_target}"
+            ),
+            error_code=ERR_RESOURCE_DEST_INVALID,
+        )
         return await download_to_agent(
             team_id=team_id,
             agent_workdir=agent_workdir,
@@ -1069,7 +1108,16 @@ async def download_to_agent_env(
             overwrite=overwrite,
         )
     if not os.path.isabs(raw_target):
-        # 相对路径默认落在 Agent 私有工作区（与宿主环境语义一致）
+        # 相对路径默认落在 Agent 私有工作区（与宿主环境语义一致）。
+        # 容器模式下这条同样会写到宿主：`../../x.csv` 必须一样拦在挂载目录内。
+        _require_within_mount(
+            os.path.join(agent_workdir, raw_target),
+            agent_workdir,
+            message=(
+                f"容器内下载目标必须位于 {CONTAINER_SELF_MOUNT_PATH} 内: {raw_target}"
+            ),
+            error_code=ERR_RESOURCE_DEST_INVALID,
+        )
         return await download_to_agent(
             team_id=team_id,
             agent_workdir=agent_workdir,

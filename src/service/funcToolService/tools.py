@@ -3693,15 +3693,16 @@ async def upload_resource(
     description: Optional[str] = None,
     _context: "ToolCallContext" = None,
 ) -> dict[str, Any]:
-    """把你所在团队的工作目录里的一个文件上传为团队资源（其他成员与管理后台都能看到）。
+    """把一个文件上传为团队资源（其他成员与管理后台都能看到）。
 
     上传走「临时盘 → 原子移动 → 写库」，失败不会留下孤儿文件；同一路径重复上传是
     **新增一条资源**，不覆盖旧资源（资源只读不覆盖）。
 
     Args:
-        file_path: 要上传的文件路径。宿主环境下必须位于团队工作目录内；容器环境下
-            用 `/workspace/self/...`（个人目录）、`/workspace/team_shared/...`（团队共享）
-            或容器内的绝对路径（如 `/tmp/report.csv`）。
+        file_path: 要上传的文件路径。宿主环境下可以是**任意路径**（不必在团队工作目录内）；
+            容器环境下用 `/workspace/self/...`（个人目录）、`/workspace/team_shared/...`
+            （团队共享）或容器内的绝对路径（如 `/tmp/report.csv`），挂载路径须落在该挂载目录内。
+            文件必须存在且是普通文件。
         resource_path: 资源的逻辑路径，省略或以 `/` 结尾时自动用源文件名补全，
             例如 `/reports/q4/` 会变成 `/reports/q4/<文件名>`。
         description: 可选说明，便于其他人理解这个资源的用途。
@@ -3849,12 +3850,13 @@ async def download_resource(
     overwrite: bool = False,
     _context: "ToolCallContext" = None,
 ) -> dict[str, Any]:
-    """把一条团队资源的文件复制到你的工作区，返回落地路径。
+    """把一条团队资源的文件复制到你指定的路径（省略时落在你的工作区），返回落地路径。
 
     Args:
         resource_id: 资源 ID（正整数）。
-        dest_path: 落地路径。省略时用资源路径的文件名，落在你的私有工作目录里；
-            相对路径相对该目录，绝对路径也必须在其中。
+        dest_path: 落地路径。省略时用资源路径的文件名，落在你的私有工作目录里。
+            宿主环境下相对路径相对该目录、绝对路径可以指向任意位置；容器环境下用
+            `/workspace/self/...`（个人目录）或容器内的绝对路径。
         overwrite: 目标已存在时是否覆盖（默认 False，此时报 `resource_exists`）。
     """
     from service import resourceService

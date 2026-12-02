@@ -8,8 +8,9 @@
 
 - 写库失败 ⇒ 不得残留孤儿文件（`test_insert_failure_leaves_no_orphan_blob`）；
 - 删盘失败 ⇒ 库记录必须已经删掉（`test_delete_removes_record_before_blob`）；
-- 上传源越界（含软链接逃逸 `ln -s ../../secret`）⇒ 拒绝；
-- 下载目标越界 ⇒ 拒绝；已存在且未开 overwrite ⇒ 拒绝；
+- 上传源 / 下载目标**不再受目录边界限制**（#442 放开）：任意宿主路径可用，软链接与
+  `../` 也会被接受；保留的门槛是「源须存在且是普通文件」「目标不能是目录」「已存在且
+  未开 overwrite 仍拒」；
 - 跨团队 / 他人资源 ⇒ 一律 `resource_not_found` / `resource_delete_forbidden`。
 """
 
@@ -146,8 +147,15 @@ async def test_insert_failure_leaves_no_orphan_blob(env, monkeypatch):
     assert await gtResourceManager.count_resources(TEAM_ID) == 0
 
 
-async def test_upload_from_host_path_happy_and_outside_rejected(env):
-    """宿主上传：工作目录内的文件可以；目录外的文件 / 软链接逃逸一律拒。"""
+async def test_upload_from_host_path_accepts_paths_outside_workdir(env):
+    """宿主上传：#442 起源路径可以在团队工作目录外，门槛只剩「存在且是普通文件」。
+
+    三向都钉住，避免把「放开边界」做成「把校验整段删掉」：
+    - 工作目录内 ⇒ 接受（原有行为）；
+    - 目录外（`env.workspace/secret.txt`）⇒ **现在也接受**并真的入库；
+    - 软链接指向目录外 ⇒ 按 `realpath` 后的落点判，是普通文件 ⇒ 接受（不再拦"逃逸"）；
+    - 反向：目录、不存在的路径 ⇒ 仍拒 `resource_source_invalid`。
+    """
     inside = env.agent_workdir / "notes.md"
     inside.write_text("content", encoding="utf-8")
     row = await resourceService.upload_from_host_path(
@@ -159,24 +167,40 @@ async def test_upload_from_host_path_happy_and_outside_rejected(env):
     assert row.resource_path == "/notes.md"
     assert row.mime_type.startswith("text/markdown") or row.mime_type == "text/markdown"
 
+    # 目录外 ⇒ 允许
     outside = env.workspace / "secret.txt"
     outside.write_text("top secret", encoding="utf-8")
-    with pytest.raises(TogoException) as err:
-        await resourceService.upload_from_host_path(
-            team_id=TEAM_ID, creator_id=AGENT_ID, file_path=str(outside)
-        )
-    assert err.value.error_code == resourceService.ERR_RESOURCE_SOURCE_INVALID
+    outside_row = await resourceService.upload_from_host_path(
+        team_id=TEAM_ID, creator_id=AGENT_ID, file_path=str(outside)
+    )
+    assert outside_row.resource_path == "/secret.txt"
+    assert outside_row.size_bytes == len(b"top secret")
 
-    # 软链接逃逸：链接文件本身在工作目录内，realpath 指向目录外 ⇒ 必须拒
+    # 软链接逃逸 ⇒ 不再拒（realpath 后是普通文件）
     escape = env.agent_workdir / "innocent.csv"
     escape.symlink_to(outside)
-    with pytest.raises(TogoException) as linked:
-        await resourceService.upload_from_host_path(
-            team_id=TEAM_ID, creator_id=AGENT_ID, file_path=str(escape)
-        )
-    assert linked.value.error_code == resourceService.ERR_RESOURCE_SOURCE_INVALID
+    linked_row = await resourceService.upload_from_host_path(
+        team_id=TEAM_ID, creator_id=AGENT_ID, file_path=str(escape)
+    )
+    assert linked_row.size_bytes == len(b"top secret")
 
-    assert await gtResourceManager.count_resources(TEAM_ID) == 1, "只有第一个合法文件入库"
+    # 保留项：目录不接受
+    with pytest.raises(TogoException) as directory:
+        await resourceService.upload_from_host_path(
+            team_id=TEAM_ID, creator_id=AGENT_ID, file_path=str(env.workspace)
+        )
+    assert directory.value.error_code == resourceService.ERR_RESOURCE_SOURCE_INVALID
+
+    # 保留项：不存在的路径不接受
+    with pytest.raises(TogoException) as missing:
+        await resourceService.upload_from_host_path(
+            team_id=TEAM_ID,
+            creator_id=AGENT_ID,
+            file_path=str(env.workspace / "does-not-exist.txt"),
+        )
+    assert missing.value.error_code == resourceService.ERR_RESOURCE_SOURCE_INVALID
+
+    assert await gtResourceManager.count_resources(TEAM_ID) == 3, "三份合法源都应入库"
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -200,7 +224,8 @@ async def test_list_and_get_resource(env):
     assert one["resource_path"] == "/reports/b.csv"
 
 
-async def test_download_to_agent_uses_resource_name_and_guards_dest(env):
+async def test_download_to_agent_writes_outside_workdir_and_keeps_guards(env):
+    """下载目标：#442 起可落到 Agent 工作目录外，保留「非目录 / overwrite」两条门槛。"""
     row = await _upload(env, resource_path="/reports/a.csv", source_name="a.csv", data=b"payload")
 
     result = await resourceService.download_to_agent(
@@ -226,16 +251,38 @@ async def test_download_to_agent_uses_resource_name_and_guards_dest(env):
     )
     assert result2["path"] == str(saved.resolve())
 
-    # 目标越界（跳出 agent_workdir）⇒ 拒
-    with pytest.raises(TogoException) as escape:
+    # 相对路径越界（跳出 agent_workdir，连团队目录也出了）⇒ 现在允许
+    escaped = await resourceService.download_to_agent(
+        team_id=TEAM_ID,
+        agent_workdir=str(env.agent_workdir),
+        resource_id=row.id,
+        dest_path="../../../escape.csv",
+        overwrite=True,
+    )
+    assert escaped["path"] == str((env.workspace / "escape.csv").resolve())
+    assert (env.workspace / "escape.csv").read_bytes() == b"payload"
+
+    # 绝对路径落在工作目录外（含不存在的父目录）⇒ 允许，父目录自动创建
+    absolute = env.workspace / "elsewhere" / "deep" / "b.csv"
+    abs_result = await resourceService.download_to_agent(
+        team_id=TEAM_ID,
+        agent_workdir=str(env.agent_workdir),
+        resource_id=row.id,
+        dest_path=str(absolute),
+    )
+    assert abs_result["path"] == str(absolute.resolve())
+    assert absolute.read_bytes() == b"payload"
+
+    # 保留项：目标是目录 ⇒ 拒（目录也在工作目录外时同样拒）
+    with pytest.raises(TogoException) as is_dir:
         await resourceService.download_to_agent(
             team_id=TEAM_ID,
             agent_workdir=str(env.agent_workdir),
             resource_id=row.id,
-            dest_path="../../escape.csv",
+            dest_path=str(env.workspace),
             overwrite=True,
         )
-    assert escape.value.error_code == resourceService.ERR_RESOURCE_DEST_INVALID
+    assert is_dir.value.error_code == resourceService.ERR_RESOURCE_DEST_INVALID
 
 
 async def test_delete_requires_ownership_and_removes_blob(env):
