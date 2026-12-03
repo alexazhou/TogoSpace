@@ -56,7 +56,6 @@ async def restore_team(
         team.id,
         running_task_error_message=running_task_error_message,
     )
-    await roomService.restore_team_rooms_runtime_state(team.id)
     await schedulerService.start_scheduling(team.name)
     logger.info("Team '%s' 运行时恢复完成", team.name)
 

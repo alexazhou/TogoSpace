@@ -53,9 +53,6 @@ async def test_restore_team_restores_agent_state_before_rooms(monkeypatch):
         assert running_task_error_message == "restart-reason"
         call_order.append("restore_agent_state")
 
-    async def _restore_team_rooms_runtime_state(_team_id: int):
-        call_order.append("restore_room_state")
-
     async def _start_scheduling(_team_name: str):
         assert _team_name == "default"
         call_order.append("start_scheduling")
@@ -65,7 +62,6 @@ async def test_restore_team_restores_agent_state_before_rooms(monkeypatch):
     monkeypatch.setattr(agentService, "load_team_agents", _load_team_agents)
     monkeypatch.setattr(roomService, "load_team_rooms", _refresh_rooms)
     monkeypatch.setattr(agentService, "restore_team_agents_runtime_state", _restore_team_agents_runtime_state)
-    monkeypatch.setattr(roomService, "restore_team_rooms_runtime_state", _restore_team_rooms_runtime_state)
     monkeypatch.setattr(schedulerService, "start_scheduling", _start_scheduling)
 
     await teamService.restore_team(
@@ -79,7 +75,6 @@ async def test_restore_team_restores_agent_state_before_rooms(monkeypatch):
         "load_team",
         "refresh_rooms",
         "restore_agent_state",
-        "restore_room_state",
         "start_scheduling",
     ]
 
@@ -91,13 +86,11 @@ async def test_restore_team_returns_if_target_not_found(monkeypatch):
     load_team_agents = AsyncMock()
     refresh_rooms = AsyncMock()
     restore_team_agents_runtime_state = AsyncMock()
-    restore_team_rooms_runtime_state = AsyncMock()
     start_scheduling = AsyncMock()
 
     monkeypatch.setattr(agentService, "load_team_agents", load_team_agents)
     monkeypatch.setattr(roomService, "load_team_rooms", refresh_rooms)
     monkeypatch.setattr(agentService, "restore_team_agents_runtime_state", restore_team_agents_runtime_state)
-    monkeypatch.setattr(roomService, "restore_team_rooms_runtime_state", restore_team_rooms_runtime_state)
     monkeypatch.setattr(schedulerService, "start_scheduling", start_scheduling)
 
     await teamService.restore_team(1)
@@ -105,7 +98,6 @@ async def test_restore_team_returns_if_target_not_found(monkeypatch):
     load_team_agents.assert_not_awaited()
     refresh_rooms.assert_not_awaited()
     restore_team_agents_runtime_state.assert_not_awaited()
-    restore_team_rooms_runtime_state.assert_not_awaited()
     start_scheduling.assert_not_awaited()
 
 
