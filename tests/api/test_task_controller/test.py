@@ -43,11 +43,18 @@ class TestTaskController(ServiceTestCase):
     def _seed_task(
         self, *, team_id: int, agent_id: int, title: str, priority: str = "NORMAL",
         reviewer_id: int | None = None, updated_at: str | None = None,
+        with_stage: bool = False,
     ) -> int:
         """直接写一行任务 + 两条事件，返回 task_id。
 
         `updated_at` 显式传入时按原样落库（格式 `YYYY-MM-DD HH:MM:SS.ffffff`）：
         排序断言不能依赖「插入顺序 = 时间戳单调」这种巧合，需要可控时间戳时必须写死。
+
+        **`with_stage`（#459 裁定后新增）**：默认 `False` = 只写主表与事件、**不写节点行**
+        ⇒ 缺链形态，用于验证「缺链详情降级为 200 + `stages: []` + `stages_missing: True`」。
+        传 `True` 时补一行 `EXECUTION/READY` 节点 ⇒ 有链形态，用于验证
+        `stages_missing: False` 且 `stages` 非空。两种数据形态都要覆盖，否则「降级」与
+        「本来就没有节点」在 api 层无法区分（小马哥 04:21 转李哥要求）。
 
         **`current_owner_id` 必须写**，这里与真实创建路径保持一致（`taskService.py`
         创建任务时写 `current_owner_id=assignee_id`）。`GET /agents/<id>/tasks.json`
@@ -82,6 +89,15 @@ class TestTaskController(ServiceTestCase):
                 " VALUES (?, ?, 'TODO', 'IN_PROGRESS', ?)",
                 (task_id, agent_id, _LONG_NOTE),
             )
+            if with_stage:
+                # v3 节点链：一节 EXECUTION/READY（与「TODO 且轮到、未认领」自洽）。
+                # `node_type` / `stage_status` 存的是枚举 value 字符串（EnumField）。
+                conn.execute(
+                    "INSERT INTO agent_task_stages"
+                    " (task_id, stage_index, node_type, name, owner_id, stage_status)"
+                    " VALUES (?, 0, 'EXECUTION', '', ?, 'READY')",
+                    (task_id, agent_id),
+                )
             conn.commit()
         return task_id
 
@@ -114,9 +130,37 @@ class TestTaskController(ServiceTestCase):
         assert "result" not in task and "block_reason" not in task
         assert task["events_total"] == 2
         assert isinstance(task["depends_on_details"], list)
+        # #459 裁定：这条造数**故意不写节点行**（缺链形态）⇒ 详情照旧 200，但必须降级并带标记。
+        # 「静默返空」不允许：调用方要能分清「数据缺失」与「本来没有节点」。
+        assert task["stages"] == [], task["stages"]
+        assert task["stages_missing"] is True, task
         # 事件按 id 降序（最新在前），与工具层口径一致
         ids = [e["id"] for e in task["events"]]
         assert ids == sorted(ids, reverse=True)
+
+    async def test_detail_with_stage_chain_reports_stages(self):
+        """**有链形态的正向对照**：`stages_missing` 必须是 `False` 且 `stages` 非空。
+
+        与上一条（缺链 ⇒ `True` + `[]`）配对，钉住「两种数据形态可区分」：
+        若把标记实现成 `len(stages) == 0` 的同义词，这条会红（有链时它恒为 False 倒也对，
+        但缺链那条会与「确实没有节点」混同——两条一起才咬得住）。
+        """
+        async with aiohttp.ClientSession() as session:
+            team_id, agent_id = await self._resolve_ids(session)
+            task_id = self._seed_task(
+                team_id=team_id, agent_id=agent_id, title="api detail with chain", with_stage=True,
+            )
+
+            async with session.get(f"{self.backend_base_url}/tasks/{task_id}.json") as resp:
+                assert resp.status == 200
+                detail = await resp.json()
+
+        task = detail["task"]
+        assert task["stages_missing"] is False, task
+        assert len(task["stages"]) == 1, task["stages"]
+        assert task["stages"][0]["node_type"] == "EXECUTION"
+        assert task["stages"][0]["stage_status"] == "READY"
+        assert task["stages"][0]["owner_id"] == agent_id
 
     async def test_detail_does_not_truncate_content(self):
         """Web 口径：超长 content 完整返回（Agent 摘要口径会截断）。"""

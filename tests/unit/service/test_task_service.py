@@ -2547,6 +2547,52 @@ async def test_review_ready_window_cancel_belongs_to_creator_then_flips(
 
 
 @pytest.mark.asyncio
+async def test_review_red_line_blocks_creator_in_ready_window(
+    task_manager_mock, event_manager_mock, stage_manager_mock
+):
+    """审核节点 `READY`（未认领）时，**创建人**也删不掉审核节点：红线先于权限闸门。
+
+    这条补的是「权限不回归」下更严重的后果，也是验收人指出的判据缺口（原来只钉了
+    「持棒人被拒且错误码不对」，但持棒人本来就被权限闸门挡着，**发现不了创建人真把
+    审批节点删掉**）：
+
+    - 窗口内 `_is_claimed` 为 False（A 口径）⇒ `_orchestration_denial` 对 `remove` 只放行创建人
+      ⇒ **创建人是这个窗口里唯一有删节点权限的人**；
+    - 若红线的判据用 `_is_claimed`（窗口内 False），创建人会通过闸门并**真的删掉**审核节点
+      （`stage_index=2` 在游标之后，连「当前节点不可删」都不会兜住）——等于绕过审批；
+    - 所以红线必须用 `_claimed_from_stages`（任务是否已开工），且必须**先于**权限闸门判定。
+
+    两个下标都钉：`index=1`（当前节点，删了会被「当前节点不可删」兜成另一个错误码）与
+    `index=2`（游标之后、没有任何别的守卫能兜住，红线一旦失守就是真删）。
+    """
+    task = _build_task(status=TaskStatus.REVIEWING, assignee_id=11, creator_id=99, reviewer_id=20)
+    task_manager_mock.get_task = AsyncMock(return_value=task)
+    handed = [
+        SimpleNamespace(stage_index=0, node_type=StageNodeType.EXECUTION,
+                        owner_id=11, name="", stage_status=StageStatus.APPROVED),
+        SimpleNamespace(stage_index=1, node_type=StageNodeType.REVIEW,
+                        owner_id=20, name="", stage_status=StageStatus.READY),
+        SimpleNamespace(stage_index=2, node_type=StageNodeType.REVIEW,
+                        owner_id=30, name="", stage_status=StageStatus.WAITING),
+    ]
+    stage_manager_mock.get_stages_by_task = AsyncMock(return_value=list(handed))
+
+    for index in (1, 2):
+        res = await taskService.update_task(
+            team_id=1, caller_id=99, task_id=1, remove_stage_index=index,
+            note=f"创建人想删审核节点 {index}",
+        )
+        assert res["success"] is False, f"创建人真删掉了审核节点 {index}：{res}"
+        assert res["error_code"] == "cannot_remove_review_stage", (
+            f"index={index} 的红线错误码退化了：{res}"
+        )
+
+    # 链一字未动（红线拦在写库之前）
+    stage_manager_mock.delete_stage_and_reindex.assert_not_awaited()
+    event_manager_mock.append_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_review_ready_window_holder_can_reject_back_to_execution(
     task_manager_mock, event_manager_mock, stage_manager_mock
 ):
@@ -2634,6 +2680,98 @@ async def test_load_stages_missing_chain_fails_explicitly(task_manager_mock, sta
     assert excinfo.value.error_code == "task_stage_missing"
     # 反向检查：合成兜底若复活，这里会拿到一条 1~2 节点的链
     stage_manager_mock.get_stages_by_task.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_get_task_missing_chain_degrades_with_flag(
+    task_manager_mock, stage_manager_mock
+):
+    """**只读详情缺链不失败**：返回 `stages: []` + `stages_missing: True`（小马哥 04:20 裁定）。
+
+    缺链行让 `GET /tasks/<id>.json` 从 200 变 400，前端就是「详情打不开」，属边界外扩散；
+    但静默返空也不允许（调用方分不清「数据坏了」和「本来没有节点」），所以必须带标记。
+
+    断言同时覆盖「降级了但真降级」：`success is True`、详情字段照旧、`stages == []`、
+    `stages_missing is True`。只看 `stages == []` 的话，「静默返空」也能绿。
+    """
+    task = _build_task(status=TaskStatus.TODO, assignee_id=11, creator_id=11, reviewer_id=None)
+    task_manager_mock.get_task = AsyncMock(return_value=task)
+    stage_manager_mock.get_stages_by_task = AsyncMock(return_value=[])
+
+    res = await taskService.get_task(team_id=1, task_id=1)
+
+    assert res["success"] is True, res
+    detail = res["task"]
+    assert detail["stages_missing"] is True
+    assert detail["stages"] == []
+    # 降级不影响详情本身（这正是不许 400 的理由）
+    assert detail["id"] == 1
+    assert detail["events_total"] == 0
+
+
+@pytest.mark.asyncio
+async def test_get_task_with_chain_reports_flag_false(
+    task_manager_mock, stage_manager_mock
+):
+    """正向对照：有链 ⇒ `stages_missing: False` 且 `stages` 非空（字段恒存在，不是只在缺链时出现）。"""
+    task = _build_task(status=TaskStatus.TODO, assignee_id=11, creator_id=11, reviewer_id=None)
+    task_manager_mock.get_task = AsyncMock(return_value=task)
+    # `_build_task` 已登记一条真链，这里显式给出来让判据自足
+    stage_manager_mock.get_stages_by_task = AsyncMock(return_value=[
+        SimpleNamespace(stage_index=0, node_type=StageNodeType.EXECUTION,
+                        owner_id=11, name="", stage_status=StageStatus.READY),
+    ])
+
+    res = await taskService.get_task(team_id=1, task_id=1)
+
+    assert res["success"] is True, res
+    assert res["task"]["stages_missing"] is False
+    assert len(res["task"]["stages"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_get_task_empty_chain_without_error_is_distinguishable(
+    task_manager_mock, stage_manager_mock
+):
+    """**标记不是「stages 为空」的同义词**：链能正常读出来但恰好 0 节点 ⇒ `stages_missing: False`。
+
+    这是「两种数据形态必须可区分」的判据（小马哥 04:21 转李哥要求）：
+    - 缺链（数据层报错）⇒ `stages_missing: True` + `stages: []`
+    - 确实没有节点（`_load_stages` 正常返回空链）⇒ `stages_missing: False` + `stages: []`
+
+    两者 `stages` 都是 `[]`，只有标记能分开。若标记改由 `len(stages) == 0` 推导，这条立刻红
+    ——这正是这条判据存在的意义。
+    """
+    task = _build_task(status=TaskStatus.TODO, assignee_id=11, creator_id=11, reviewer_id=None)
+    task_manager_mock.get_task = AsyncMock(return_value=task)
+    # 模拟「数据层没有报错、就是没有节点」：直接让 `_load_stages` 正常返回空链
+    with patch.object(taskService, "_load_stages", AsyncMock(return_value=[])):
+        res = await taskService.get_task(team_id=1, task_id=1)
+
+    assert res["success"] is True, res
+    assert res["task"]["stages"] == []
+    assert res["task"]["stages_missing"] is False, (
+        "标记退化成了「stages 为空」的同义词：无法区分缺链与确实没有节点"
+    )
+
+
+@pytest.mark.asyncio
+async def test_write_path_still_fails_explicitly_on_missing_chain(
+    task_manager_mock, stage_manager_mock
+):
+    """**写/权限/派生路径仍显式失败**：降级只发生在只读详情，`claim` 仍然抛 `task_stage_missing`。
+
+    这条是「降级不能蔓延」的守卫。若有人图省事把 `_load_stages` 本身改成返回 `[]`，
+    写路径会拿到空链继续算（例如把「缺链」当成「没有节点」而静默放行），这条立刻红。
+    """
+    task = _build_task(status=TaskStatus.TODO, assignee_id=11, creator_id=11, reviewer_id=None)
+    task_manager_mock.get_task = AsyncMock(return_value=task)
+    stage_manager_mock.get_stages_by_task = AsyncMock(return_value=[])
+
+    with pytest.raises(TogoException) as excinfo:
+        await taskService.update_task(team_id=1, caller_id=11, task_id=1, action="claim")
+
+    assert excinfo.value.error_code == "task_stage_missing"
 
 
 # ---------------------------------------------------------------------------
