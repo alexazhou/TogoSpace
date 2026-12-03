@@ -4,7 +4,7 @@ from service import messageBus
 from service.messageBus import EventBusMessage
 from service import agentService, roomService as chat_room, serviceUtil
 from dal.db import gtScheduleJobManager, gtTeamManager
-from constants import AgentStatus, MessageBusTopic, ScheduleJobType, SpecialAgent, ScheduleState
+from constants import AgentStatus, MessageBusTopic, RoomState, ScheduleJobType, SpecialAgent, ScheduleState
 from model.coreModel.serviceStatus import ServiceStatusInfo
 from model.dbModel.gtAgent import GtAgent
 from util import configUtil
@@ -146,11 +146,42 @@ async def _on_room_status_changed(msg: EventBusMessage) -> None:
         agent.start_consumer_task()
 
 
-async def _resume_pending_agent_jobs(team_name: str | None = None) -> None:
-    """启动/恢复调度时，唤醒存在可消费 PENDING 任务的非 FAILED Agent。
+async def _ensure_scheduling_room_jobs(team_name: str | None = None) -> None:
+    """阶段 1b：为处于 SCHEDULING 状态的房间幂等补齐缺失的 ROOM_MESSAGE 任务。
 
-    房间无活跃轮次（speaker_index=None）时会直接恢复为 IDLE、不发房间调度事件；
-    停机前已落库的 PENDING 任务（如 TODO_TASK）在此处显式拉起消费协程。
+    兜住两类窄窗口（B318）：
+    1) 停机前 `rooms.turn_pos` 已落库，但异步 `messageBus` 尚未 `create_job` 即崩溃
+       ⇒ 房间重启后是 SCHEDULING，却没有对应调度任务，消费协程起来也无事可做；
+    2) 调度闸门 BLOCKED 期间已激活的房间，闸门切回 RUNNING 时补建任务。
+    已有同房 PENDING / FAILED 任务时不重复创建（`include_failed=True` 保持与运行期去重口径一致）。
+    """
+    for room in chat_room.get_all_rooms():
+        if team_name is not None and room.team_name != team_name:
+            continue
+        if room.state != RoomState.SCHEDULING:
+            continue
+        turn_agent_id = room.get_current_turn_agent_id()
+        if SpecialAgent.value_of(turn_agent_id) is not None:
+            continue
+        if await gtScheduleJobManager.has_pending_room_job(turn_agent_id, room.room_id, include_failed=True):
+            continue
+        logger.info(
+            "补齐缺失的房间调度任务: room=%s, agent_id=%s", room.key, turn_agent_id,
+        )
+        await gtScheduleJobManager.create_job(
+            turn_agent_id,
+            ScheduleJobType.ROOM_MESSAGE,
+            {"room_id": room.room_id},
+        )
+
+
+async def _start_agents_with_unfinished_jobs(team_name: str | None = None) -> None:
+    """阶段 2：批量查出存在未完成任务（PENDING / RUNNING / FAILED）的 Agent 并逐个拉起。
+
+    无未完成任务的空闲 Agent **不启动**：`JobConsumer.consume()` 进循环会先写一次
+    `ACTIVE` 活动记录再退回 `IDLE`，盲目全量拉起会凭空产生 2n 条活动记录与前端闪烁。
+    本阶段只在启动/重载期调用，故 FAILED 也拉起重跑；运行期房间事件仍不自动拉起 FAILED
+    （见 `_on_room_status_changed`，B318 §2.3）。
     """
     agents = agentService.get_all_agents()
     if not agents:
@@ -160,21 +191,28 @@ async def _resume_pending_agent_jobs(team_name: str | None = None) -> None:
         if team is None:
             return
         agents = [a for a in agents if a.gt_agent.team_id == team.id]
+    if not agents:
+        return
 
+    agent_ids = [a.gt_agent.id for a in agents if a.gt_agent.id is not None]
+    active_ids = await gtScheduleJobManager.get_agent_ids_with_unfinished_jobs(agent_ids)
     for agent in agents:
-        if agent.status == AgentStatus.FAILED:
-            continue
-        if await gtScheduleJobManager.has_consumable_job(agent.gt_agent.id):
+        if agent.gt_agent.id in active_ids:
             agent.start_consumer_task()
 
 
 async def start_scheduling(team_name: str | None = None) -> None:
-    """统一开始调度入口：激活/重放房间轮次事件。仅在 RUNNING 状态下执行。"""
+    """统一开始调度入口：先恢复全部房间状态（m），再拉起有未完成任务的 Agent（n）。
+
+    两阶段职责正交（B318）：阶段 1 `activate_rooms` 只还原房间状态、阶段 1b 幂等补齐
+    缺失的房间任务，阶段 2 按 Agent 维度批量拉起。仅在 RUNNING 状态下执行。
+    """
     if _schedule_state != ScheduleState.RUNNING:
         logger.info("调度闸门未开启，跳过房间激活: state=%s, team=%s", _schedule_state.value, team_name or "ALL")
         return
     await chat_room.activate_rooms(team_name)
-    await _resume_pending_agent_jobs(team_name)
+    await _ensure_scheduling_room_jobs(team_name)
+    await _start_agents_with_unfinished_jobs(team_name)
     logger.info("开始调度完成: team=%s", team_name or "ALL")
 
 

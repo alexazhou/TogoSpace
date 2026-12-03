@@ -139,7 +139,14 @@ class RoomScheduler:
             self._state = RoomState.IDLE
 
     def activate(self) -> None:
-        """激活：退出 INIT 冻结态，按持久化的 speaker_index 还原为 IDLE 或 SCHEDULING。"""
+        """激活：退出 INIT 冻结态，按持久化的 speaker_index 还原为 IDLE 或 SCHEDULING。
+
+        只还原房间自身状态并广播状态同步（``need_scheduling=False``），**不经消息总线
+        派发调度**：启动/重载期的「对齐缺失 job」与「拉起停下未跑完的 Agent」由
+        ``schedulerService.start_scheduling`` 的 m+n 两阶段统一完成（B318）。
+        这里若仍置 ``need_scheduling=True``，会对每个房间走一次运行期事件路径，
+        既退化成 O(m×k) 空转，又与「运行期不自动拉起 FAILED」的守卫冲突。
+        """
         if self._current_speaker_index is None:
             self._state = RoomState.IDLE
             self.publish_status(current_turn_agent_id=None, need_scheduling=False)
@@ -148,7 +155,7 @@ class RoomScheduler:
         self._state = RoomState.SCHEDULING
         next_id = self._advance_to_first_dispatchable()
         if next_id is not None:
-            self.publish_status(current_turn_agent_id=next_id, need_scheduling=True)
+            self.publish_status(current_turn_agent_id=next_id, need_scheduling=False)
 
     def cancel_current_turn(self) -> None:
         """人工停止 → IDLE。"""

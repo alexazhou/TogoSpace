@@ -78,6 +78,32 @@ async def has_consumable_job(agent_id: int) -> bool:
     return first_job is not None and first_job.status == ScheduleJobStatus.PENDING
 
 
+async def get_agent_ids_with_unfinished_jobs(agent_ids: list[int]) -> set[int]:
+    """批量返回存在未完成调度任务（PENDING / RUNNING / FAILED）的 agent_id 集合。
+
+    启动/重载恢复阶段 2 用：一次 `SELECT DISTINCT agent_id` 取代 n 次单 Agent 往返查询，
+    把「哪些 Agent 还需要拉起消费协程」的判断压到一次数据库往返（B318）。
+    FAILED 计入未完成，是因为进程重启/热重载打断的在飞任务需要被自动续跑。
+    """
+    if not agent_ids:
+        return set()
+    rows = await (
+        GtScheduleJob
+        .select(GtScheduleJob.agent_id)
+        .distinct()
+        .where(
+            GtScheduleJob.agent_id.in_(agent_ids),  # type: ignore[attr-defined]
+            GtScheduleJob.status.in_([  # type: ignore[attr-defined]
+                ScheduleJobStatus.PENDING,
+                ScheduleJobStatus.RUNNING,
+                ScheduleJobStatus.FAILED,
+            ]),
+        )
+        .aio_execute()
+    )
+    return {row.agent_id for row in rows}
+
+
 async def has_pending_collaboration_job(agent_id: int, agent_task_id: int) -> bool:
     """检查是否已存在对应 agent_task_id 的 PENDING TODO_TASK 调度记录（幂等检查）。"""
     jobs = await (
