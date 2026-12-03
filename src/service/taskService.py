@@ -2173,8 +2173,31 @@ async def get_task(
         task, truncate_content=truncate_content
     )
 
-    # v3：节点链视图（含各自局部状态与展示名），前端/TUI 据此渲染工作流进度条
-    stages = await _load_stages(task)
+    # v3：节点链视图（含各自局部状态与展示名），前端/TUI 据此渲染工作流进度条。
+    #
+    # **只读详情不因缺链而失败**（小马哥 04:20 裁定，方案 a）：缺链行让
+    # `GET /tasks/<id>.json` 从 200 变 400，前端表现就是「任务详情打不开」，属边界外扩散。
+    # 这里降级成 `stages: []` + `stages_missing: True`。
+    #
+    # **`stages_missing` 不是「`stages` 为空」的同义词**：它只由「数据层是否报缺链」决定，
+    # 不由 `len(stages) == 0` 推导。所以「确实没有节点」这种形态（若某天 `_load_stages`
+    # 能正常返回空链）会得到 `stages_missing: False` + `stages: []`，与「缺链」可区分——
+    # 否则调用方无法分辨「数据坏了」和「本来就没有节点」，等于静默降级（裁定明确不允许）。
+    #
+    # 写 / 权限 / 状态派生路径**不受影响**：它们各自调 `_load_stages`，缺链仍抛
+    # `task_stage_missing`（本函数只是自己把它接住，不改 `_load_stages` 的契约）。
+    stages_missing = False
+    try:
+        stages = await _load_stages(task)
+    except TogoException as exc:
+        if getattr(exc, "error_code", None) != "task_stage_missing":
+            raise
+        logger.warning(
+            "任务详情降级：节点链缺失，返回 stages=[] + stages_missing=True（task_id=%s, status=%s）",
+            task_id, getattr(task, "status", None),
+        )
+        stages = []
+        stages_missing = True
     stage_names = await _resolve_display_names(
         [task.current_owner_id, *(_stage_field(stage, "owner_id") for stage in stages)]
     )
@@ -2185,6 +2208,7 @@ async def get_task(
         if task.current_owner_id is not None else None
     )
     task_dict["stages"] = _stages_payload(stages, stage_names)
+    task_dict["stages_missing"] = stages_missing
 
     return {"success": True, "task": task_dict}
 
