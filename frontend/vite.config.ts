@@ -155,9 +155,11 @@ export default defineConfig({
       '/tasks/': createApiProxy(backendTarget),
       '/rooms/list.json': createApiProxy(backendTarget),
       '/rooms/': createApiProxy(backendTarget),
-      '/teams/list.json': createApiProxy(backendTarget),
-      '/teams/create.json': createApiProxy(backendTarget),
-      '^/teams/.+\\.json(?:\\?.*)?$': createApiProxy(backendTarget),
+      // `/teams/` 整段转发，不按 `.json` 后缀白名单：路由里除了 `.json` 端点，还有
+      // **不带 `.json`** 的流式端点（`/teams/<id>/resources/<id>/content`）。按后缀白名单
+      // 转发时它会落到 vite 的 SPA fallback，浏览器拿到的是 index.html（`text/html`），
+      // 于是「资源预览/下载」在 dev 下必失败、而上传/删除正常（#447）。
+      '/teams/': createApiProxy(backendTarget),
       '/ws': {
         target: 'ws://127.0.0.1:8180',
         ws: true,
