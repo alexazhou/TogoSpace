@@ -159,6 +159,10 @@ export default defineConfig({
       // **不带 `.json`** 的流式端点（`/teams/<id>/resources/<id>/content`）。按后缀白名单
       // 转发时它会落到 vite 的 SPA fallback，浏览器拿到的是 index.html（`text/html`），
       // 于是「资源预览/下载」在 dev 下必失败、而上传/删除正常（#447）。
+      // ⚠️ 这条整段转发成立的**前提是前端用 hash 路由**（`src/router.ts` 的
+      // `createWebHashHistory`）：页面路由都在 `#` 之后，不会被这个前缀截走。
+      // 若将来改成 history 模式、且存在 `/teams/...` 形状的页面路由，这条代理会把
+      // **页面请求也转给后端**（那时要么把代理收窄到 API 形状，要么把页面路由挪出该前缀）。
       '/teams/': createApiProxy(backendTarget),
       '/ws': {
         target: 'ws://127.0.0.1:8180',
