@@ -15,7 +15,7 @@
 --   (team_id, resource_path, id DESC)  —— 路径前缀半开区间查询 + 「按路径取最新」；
 --   (team_id, mime_type, id DESC)      —— 类型前缀（`image/`）过滤；
 --   (team_id, creator_id, id DESC)     —— 按创建者过滤（管理后台「来源」筛选）。
-CREATE TABLE IF NOT EXISTS team_resources (
+CREATE TABLE IF NOT EXISTS resources (
   id                INTEGER PRIMARY KEY AUTOINCREMENT,
   team_id           INTEGER  NOT NULL,
   creator_id        INTEGER  NOT NULL,
@@ -28,9 +28,9 @@ CREATE TABLE IF NOT EXISTS team_resources (
   created_at        DATETIME NOT NULL DEFAULT (datetime('now', 'localtime')),
   updated_at        DATETIME NOT NULL DEFAULT (datetime('now', 'localtime'))
 );
-CREATE INDEX IF NOT EXISTS ix_team_resources_path
-  ON team_resources(team_id, resource_path, id DESC);
-CREATE INDEX IF NOT EXISTS ix_team_resources_mime
-  ON team_resources(team_id, mime_type, id DESC);
-CREATE INDEX IF NOT EXISTS ix_team_resources_creator
-  ON team_resources(team_id, creator_id, id DESC);
+CREATE INDEX IF NOT EXISTS ix_resources_path
+  ON resources(team_id, resource_path, id DESC);
+CREATE INDEX IF NOT EXISTS ix_resources_mime
+  ON resources(team_id, mime_type, id DESC);
+CREATE INDEX IF NOT EXISTS ix_resources_creator
+  ON resources(team_id, creator_id, id DESC);

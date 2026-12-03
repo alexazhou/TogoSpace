@@ -1,4 +1,4 @@
-"""团队资源元数据（#433，表 `team_resources`）。
+"""团队资源元数据（#433，表 `resources`）。
 
 设计依据：`docs/design/2026-12-02-resource-storage/step2_technical.md` §2.2。
 
@@ -54,7 +54,7 @@ class GtResource(DbModelBase):
         return payload
 
     class Meta:
-        table_name = "team_resources"
+        table_name = "resources"
         indexes = (
             (("team_id", "resource_path"), False),
             (("team_id", "mime_type"), False),

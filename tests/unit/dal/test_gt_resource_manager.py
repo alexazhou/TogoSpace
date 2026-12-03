@@ -100,48 +100,48 @@ async def test_migration_creates_table_and_three_indexes(resource_db):
             resource_db, "SELECT name FROM sqlite_master WHERE type='table'"
         )
     }
-    assert "team_resources" in tables
+    assert "resources" in tables
 
     indexes = {
         row[0]
         for row in await _fetch_all(
             resource_db,
-            "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='team_resources'",
+            "SELECT name FROM sqlite_master WHERE type='index' AND tbl_name='resources'",
         )
     }
     assert {
-        "ix_team_resources_path",
-        "ix_team_resources_mime",
-        "ix_team_resources_creator",
+        "ix_resources_path",
+        "ix_resources_mime",
+        "ix_resources_creator",
     } <= indexes
 
     # 索引列序与排序方向逐个核对：`(team_id, col, id DESC)` 才对得上查询形态，
     # 列序错了照样能建出来、照样能查，只是退化成扫索引——所以必须看定义本身。
     index_columns = {}
-    for name in ("ix_team_resources_path", "ix_team_resources_mime", "ix_team_resources_creator"):
+    for name in ("ix_resources_path", "ix_resources_mime", "ix_resources_creator"):
         index_columns[name] = [
             (row[2], bool(row[3]))  # (列名, 是否 DESC)
             for row in await _fetch_all(resource_db, f"PRAGMA index_xinfo({name})")
             if row[5] == 1  # key=1：排除 rowid 这类辅助列
         ]
-    assert index_columns["ix_team_resources_path"] == [
+    assert index_columns["ix_resources_path"] == [
         ("team_id", False),
         ("resource_path", False),
         ("id", True),
     ]
-    assert index_columns["ix_team_resources_mime"] == [
+    assert index_columns["ix_resources_mime"] == [
         ("team_id", False),
         ("mime_type", False),
         ("id", True),
     ]
-    assert index_columns["ix_team_resources_creator"] == [
+    assert index_columns["ix_resources_creator"] == [
         ("team_id", False),
         ("creator_id", False),
         ("id", True),
     ]
 
     columns = {
-        row[1] for row in await _fetch_all(resource_db, "PRAGMA table_info(team_resources)")
+        row[1] for row in await _fetch_all(resource_db, "PRAGMA table_info(resources)")
     }
     assert {
         "id",
@@ -166,7 +166,7 @@ async def test_model_matches_migration_columns(resource_db):
     """
     migration_columns = {
         row[1]
-        for row in await _fetch_all(resource_db, "PRAGMA table_info(team_resources)")
+        for row in await _fetch_all(resource_db, "PRAGMA table_info(resources)")
     }
     model_columns = set(GtResource._meta.fields)
     assert model_columns == migration_columns
