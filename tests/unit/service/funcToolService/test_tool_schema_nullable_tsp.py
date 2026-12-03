@@ -290,14 +290,32 @@ def test_gtsp_real_schema_accepts_null_for_all_listed_fields(gtsp_schemas) -> No
     assert not failures, "gtsp 合法 null 被误杀：\n" + "\n".join(failures)
 
 
-def test_gtsp_schema_really_cannot_express_null(gtsp_tools) -> None:
-    """B1 的**前提**判据：gtsp 这份 schema 自身一个 null 都没表达。
+def test_gtsp_schema_nullable_fields_match_b1_list(gtsp_tools) -> None:
+    """B1 名单与 gtsp schema 的**双向**同步守卫（原名 `test_gtsp_schema_really_cannot_express_null`）。
 
-    如果哪天 gtsp 升级到能表达 null（`type: [t, "null"]`），那「保留豁免」的理由就
-    弱了 —— 这条会红，提醒重新评估分流规则，而不是让理由悄悄过期。
+    ## 历史意图（保留原文，别删成「当前口径」）
+
+    >>> 原 docstring：B1 的**前提**判据 —— gtsp 这份 schema 自身一个 null 都没表达。
+    >>> 如果哪天 gtsp 升级到能表达 null（`type: [t, "null"]`），那「保留豁免」的理由就
+    >>> 弱了 —— 这条会红，提醒重新评估分流规则，而不是让理由悄悄过期。
+
+    它**按设计红了**：`#456` 把 TeamAgent 对齐到新 gtsp（TSP dev `4979554`）后，schema 里
+    30 个可选参数变成 `type: [T, "null"]`。这正是当初写这条判据要等的那一天 ——
+    「保留 null 豁免」的理由已弱化，`_is_ignorable_null` 是否还必要已另立单评估（`#461`）。
+
+    ## 本判据现在守什么（单向 → 双向）
+
+    原断言「schema 可空字段集合恒为空」是一次性的期望，使命完成后无法继续看守任何东西；
+    改为与 `_GTSPS_NULL_CASES`（B1 名单）**逐个集合相等**，两边都咬：
+
+    - gtsp 以后**新增**可空字段 ⇒ 红（名单不补，豁免面就多一个无判据的洞）；
+    - gtsp 以后**收回**可空 ⇒ 红（名单还留着它，正面判据会把对端合法写法误杀）；
+    - 有人手改名单 ⇒ 红。
+
+    名单在 TeamAgent 侧独立维护（外部锚点），不是从 schema 反推的自证。
     """
 
-    null_expressible: list[str] = []
+    null_expressible: set[str] = set()
     total_props = 0
     for tool in gtsp_tools:
         schema = tool["input_schema"]
@@ -306,10 +324,15 @@ def test_gtsp_schema_really_cannot_express_null(gtsp_tools) -> None:
             declared = prop.get("type")
             types = declared if isinstance(declared, list) else [declared]
             if "null" in types:
-                null_expressible.append(f"{tool['name']}.{name}")
+                null_expressible.add(f"{tool['name']}.{name}")
 
+    listed = {f"{tool}.{field}" for tool, field in _GTSPS_NULL_CASES}
     assert total_props == 43, total_props
-    assert null_expressible == [], f"gtsp schema 已能表达 null，分流理由需重估：{null_expressible}"
+    assert null_expressible == listed, (
+        "gtsp schema 的可空字段集合与 B1 名单不一致（两边必须一起改到位，别只改一边）：\n"
+        f"  仅 schema 有（需补进 _GTSPS_NULL_CASES）：{sorted(null_expressible - listed)}\n"
+        f"  仅名单有（schema 已不允许 null，需从名单删）：{sorted(listed - null_expressible)}"
+    )
 
 
 # --------------------------------------------------------------------------- #
