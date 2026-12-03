@@ -166,21 +166,33 @@ class _ConsoleTaskEntryBase(ServiceTestCase):
                 specs.append(dict(spec))
         specs[0].setdefault("node_type", StageNodeType.EXECUTION)
 
-        # 节点状态与任务状态对齐（与 taskService 的推进口径一致）：
-        # IN_PROGRESS ⇒ 首棒 ACTIVE；REVIEWING ⇒ 首棒 APPROVED；DONE ⇒ 全 APPROVED。
-        for index, spec in enumerate(specs):
-            if status == TaskStatus.DONE:
-                spec["stage_status"] = StageStatus.APPROVED
-            elif status == TaskStatus.REVIEWING:
-                spec["stage_status"] = StageStatus.APPROVED if index == 0 else StageStatus.WAITING
-            elif status == TaskStatus.IN_PROGRESS:
-                spec["stage_status"] = StageStatus.ACTIVE if index == 0 else StageStatus.WAITING
-            else:
-                spec["stage_status"] = StageStatus.WAITING
-
         # 游标与节点状态对齐：REVIEWING ⇒ 首棒已 APPROVED、棒在 stage 1 手上。
         # 不一致会让 `_cursor_of` 的读时纠偏改写这里的初始值，用例就不再是「构造的那一个态」。
         cursor = 1 if (status == TaskStatus.REVIEWING and len(specs) > 1) else 0
+
+        # 节点状态与任务状态对齐（与 taskService 的派生口径一致）：
+        # DONE ⇒ 全 APPROVED；IN_PROGRESS ⇒ 当前节点 ACTIVE；DONE 之外的前序节点一律 APPROVED；
+        # REVIEWING ⇒ 当前（审核）节点 READY——交棒后未认领态，`REVIEW + READY ⇒ REVIEWING`；
+        # TODO ⇒ 当前节点 READY——「轮到且未认领」在链上就是 READY，`_claim` 也只放行 READY；
+        # ON_HOLD ⇒ 一律 WAITING（暂停态没有可认领的 READY）。
+        for index, spec in enumerate(specs):
+            if status == TaskStatus.DONE:
+                spec["stage_status"] = StageStatus.APPROVED
+            elif status in (TaskStatus.IN_PROGRESS, TaskStatus.REVIEWING):
+                if index < cursor:
+                    spec["stage_status"] = StageStatus.APPROVED
+                elif index == cursor:
+                    spec["stage_status"] = (
+                        StageStatus.ACTIVE if status == TaskStatus.IN_PROGRESS else StageStatus.READY
+                    )
+                else:
+                    spec["stage_status"] = StageStatus.WAITING
+            elif status == TaskStatus.TODO:
+                spec["stage_status"] = (
+                    StageStatus.READY if index == cursor else StageStatus.WAITING
+                )
+            else:
+                spec["stage_status"] = StageStatus.WAITING
         task = GtAgentTask(
             team_id=self.team_id,
             title=title,
@@ -191,7 +203,8 @@ class _ConsoleTaskEntryBase(ServiceTestCase):
             current_owner_id=specs[cursor]["owner_id"],
             depends_on=list(depends_on or []),
         )
-        await create_task_with_event(task)
+        # 该 helper 自带 specs 链 ⇒ 不让 create_task_with_event 补默认链
+        await create_task_with_event(task, with_stages=False)
         await gtAgentTaskStageManager.create_stages(task.id, specs)
         return await self._reload(task.id)
 

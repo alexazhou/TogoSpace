@@ -91,7 +91,8 @@ class _CollabTaskCase(ServiceTestCase):
             current_stage=0,
             current_owner_id=agent_id,
         )
-        task = await create_task_with_event(task)
+        # 自带 specs 链 ⇒ 不让 helper 补默认链（会撞节点唯一约束）
+        task = await create_task_with_event(task, with_stages=False)
         await gtAgentTaskStageManager.create_stages(
             task.id,
             [{
@@ -127,7 +128,8 @@ class _CollabTaskCase(ServiceTestCase):
             current_stage=1,
             current_owner_id=reviewer_id,
         )
-        task = await create_task_with_event(task)
+        # 自带 specs 链 ⇒ 不让 helper 补默认链（会撞节点唯一约束）
+        task = await create_task_with_event(task, with_stages=False)
         specs = [
             {
                 "owner_id": executor_id,

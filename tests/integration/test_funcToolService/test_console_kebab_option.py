@@ -17,7 +17,7 @@ import sys
 import pytest
 
 import service.ormService as ormService
-from constants import StageNodeType
+from constants import StageNodeType, StageStatus
 from dal.db import (
     gtAgentManager,
     gtAgentTaskManager,
@@ -120,10 +120,18 @@ class TestConsoleKebabEntry(ServiceTestCase):
             current_stage=0,
             current_owner_id=first,
         )
-        task = await create_task_with_event(task)
-        specs = [{"owner_id": first, "node_type": StageNodeType.EXECUTION}]
+        # 自带 specs 链 ⇒ 不让 helper 补默认链（会撞节点唯一约束）；
+        # 首棒按真值表给 READY（「轮到且未认领」），后续审核节点 WAITING。
+        task = await create_task_with_event(task, with_stages=False)
+        specs = [
+            {"owner_id": first, "node_type": StageNodeType.EXECUTION, "stage_status": StageStatus.READY}
+        ]
         if reviewer_id is not None:
-            specs.append({"owner_id": reviewer_id, "node_type": StageNodeType.REVIEW})
+            specs.append({
+                "owner_id": reviewer_id,
+                "node_type": StageNodeType.REVIEW,
+                "stage_status": StageStatus.WAITING,
+            })
         await gtAgentTaskStageManager.create_stages(task.id, specs)
         return task
 

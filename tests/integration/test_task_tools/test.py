@@ -983,7 +983,7 @@ class TestListTasksParticipatedViewRealDb(ServiceTestCase):
             current_stage=current_stage,
             current_owner_id=current_owner,
         )
-        task = await create_task_with_event(task)
+        task = await create_task_with_event(task, with_stages=False)
         await gtAgentTaskStageManager.create_stages(task.id, stages)
         return task
 

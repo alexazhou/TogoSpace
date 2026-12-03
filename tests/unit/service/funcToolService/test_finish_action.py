@@ -1,20 +1,61 @@
 from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
-from constants import ScheduleJobType, TaskStatus
+from constants import ScheduleJobType, StageNodeType, StageStatus, TaskStatus
 from service.funcToolService.tools import finish_action
 from service.roomService.core import ToolCallContext
+
+
+# 造数登记表：`task.id` → 与该任务顶层状态自洽的节点链（dict 形态，`_stage_field` 兼容）。
+# #459 之后 `_is_claimed` 只看链（不再看 `task.status`），且缺链会抛
+# `task_stage_missing`——所以协作任务用例必须**真造一条链**，不能靠空链兜底。
+_STAGE_CHAINS: dict = {}
 
 
 @pytest.fixture(autouse=True)
 def _stage_manager_mock():
     """#417：`taskService.can_cancel` 变 async 且内部要读节点链（`_is_claimed` 同源）。
 
-    这里给一个**空链**：`_load_stages` 会按 v2 字段合成只读链，正好覆盖「存量未物化」
-    的兜底路径，单测不需要真实数据库。
+    链由 `_make_collab_context()` 按「顶层状态 ↔ 节点状态」真值表登记到 `_STAGE_CHAINS`；
+    这里只负责按 task_id 取出来喂给 `taskService`。
     """
+    _STAGE_CHAINS.clear()
     with patch("service.taskService.gtAgentTaskStageManager") as mock_stages:
-        mock_stages.get_stages_by_task = AsyncMock(return_value=[])
+        mock_stages.get_stages_by_task = AsyncMock(
+            side_effect=lambda task_id: _STAGE_CHAINS.get(task_id, [])
+        )
         yield mock_stages
+
+
+def _stage_chain_for(task) -> list[dict]:
+    """按顶层状态造自洽节点链（节点构成与迁移 `0022` 一致）。
+
+    `DONE` ⇒ 全 `APPROVED`；当前节点 `IN_PROGRESS`/`REVIEWING`（已认领）⇒ `ACTIVE`；
+    `PENDING` ⇒ `WAITING`（闸门未放行）；其余（`TODO` 等，轮到未认领）⇒ `READY`。
+    """
+    cursor = max(0, task.current_stage or 0)
+    specs = [(StageNodeType.EXECUTION, task.assignee_id)]
+    if task.reviewer_id is not None:
+        specs.append((StageNodeType.REVIEW, task.reviewer_id))
+    rows: list[dict] = []
+    for index, (node_type, owner_id) in enumerate(specs):
+        if task.status == TaskStatus.DONE or index < cursor:
+            stage_status = StageStatus.APPROVED
+        elif index > cursor:
+            stage_status = StageStatus.WAITING
+        elif task.status in (TaskStatus.IN_PROGRESS, TaskStatus.REVIEWING):
+            stage_status = StageStatus.ACTIVE
+        elif task.status == TaskStatus.PENDING:
+            stage_status = StageStatus.WAITING
+        else:
+            stage_status = StageStatus.READY
+        rows.append({
+            "stage_index": index,
+            "node_type": node_type,
+            "owner_id": owner_id,
+            "name": "",
+            "stage_status": stage_status,
+        })
+    return rows
 
 
 def _make_context(has_content: bool) -> ToolCallContext:
@@ -45,6 +86,7 @@ def _make_collab_context(
     schedule_job.job_type = ScheduleJobType.TODO_TASK
     schedule_job.task_data = {"agent_task_id": 42}
     agent_task = MagicMock()
+    agent_task.id = 42  # 与 `schedule_job.task_data["agent_task_id"]` 一致，供链登记表做 key
     agent_task.title = "测试任务"
     agent_task.status = agent_task_status
     agent_task.assignee_id = assignee_id
@@ -57,6 +99,7 @@ def _make_collab_context(
     agent_task.current_owner_id = (
         reviewer_id if (agent_task_status == TaskStatus.REVIEWING and reviewer_id is not None) else assignee_id
     )
+    _STAGE_CHAINS[agent_task.id] = _stage_chain_for(agent_task)
     return ToolCallContext(agent_id=agent_id, team_id=1, chat_room=None, schedule_job=schedule_job), agent_task
 
 

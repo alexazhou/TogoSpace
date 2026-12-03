@@ -191,9 +191,10 @@ class TestFullChain(_WorkflowCase):
         assert first["success"] is True, first
         assert first["action"] == "advanced"
         task = await self._task(team_id, task_id)
-        # #444：交棒 ≠ 审核人已开工 ⇒ 状态是 TODO，节点 1 是 READY
+        # #444：交棒 ≠ 审核人已开工（节点 1 仍是 READY，不是 ACTIVE）
+        # #459 口径变更：审核节点 READY ⇒ 顶层 REVIEWING（棒已在审核人手上，状态就该显示在审核）
         assert (_status_of(task), task["current_stage"], task["current_owner_id"]) == (
-            "TODO", 1, alice,
+            "REVIEWING", 1, alice,
         )
         assert await self._stages(task_id) == [
             (0, "EXECUTION", bob, "APPROVED"),
@@ -210,8 +211,9 @@ class TestFullChain(_WorkflowCase):
         )
         assert second["success"] is True, second
         task = await self._task(team_id, task_id)
+        # #459：交到下一个审核节点（READY、未认领）同样是 REVIEWING
         assert (_status_of(task), task["current_stage"], task["current_owner_id"]) == (
-            "TODO", 2, bob,
+            "REVIEWING", 2, bob,
         )
 
         third = await taskService.update_task(
@@ -628,8 +630,9 @@ class TestSingleNodeAndSingleReview(_WorkflowCase):
         )
         assert submit["success"] is True, submit
         assert submit["action"] == "advanced"
-        # #444：交到审核节点后是 TODO（节点 1 READY），审核人认领后才 REVIEWING
-        assert _status_of(await self._task(team_id, task_id)) == "TODO"
+        # #459 口径变更：交到审核节点（READY、未认领）后顶层就是 REVIEWING；
+        # 节点仍必须是 READY（#444 的「交棒 ≠ 审核人已开工」不受影响）
+        assert _status_of(await self._task(team_id, task_id)) == "REVIEWING"
 
         approve = await taskService.update_task(
             team_id=team_id,
@@ -883,9 +886,10 @@ class TestJudgeDebt(_WorkflowCase):
         )
         assert first["success"] is True, first
         task = await self._task(team_id, task_id)
-        # #444：交棒后是 TODO；审核人认领一次才回到 REVIEWING
+        # #459：交棒到审核节点（READY）顶层即 REVIEWING；下面的 claim 只把节点 READY→ACTIVE
+        # （顶层仍是 REVIEWING），所以这里同时钉住「游标没被改坏」
         assert (_status_of(task), task["current_stage"], task["current_owner_id"]) == (
-            "TODO", 1, alice,
+            "REVIEWING", 1, alice,
         ), "正常推进的游标被改坏了"
         await taskService.update_task(
             team_id=team_id, caller_id=alice, task_id=task_id, action="claim",
@@ -903,7 +907,7 @@ class TestJudgeDebt(_WorkflowCase):
         assert second["success"] is True, second
         task = await self._task(team_id, task_id)
         assert (_status_of(task), task["current_stage"], task["current_owner_id"]) == (
-            "TODO", 2, bob,
+            "REVIEWING", 2, bob,
         ), "正常推进到节点 2 的游标被改坏了"
         await taskService.update_task(
             team_id=team_id, caller_id=bob, task_id=task_id, action="claim",
@@ -1277,8 +1281,8 @@ class TestReviewFix253(_WorkflowCase):
             note="提交审核",
         )
         assert submitted["success"] is True, f"加签后仍不能提交审核：{submitted}"
-        # #444：提交到审核节点后是 TODO（节点 READY），审核人认领后才 REVIEWING
-        assert _status_of(await self._task(team_id, task_id)) == "TODO"
+        # #459 口径变更：提交到审核节点（READY、未认领）后顶层即 REVIEWING
+        assert _status_of(await self._task(team_id, task_id)) == "REVIEWING"
 
     # ---------------- S-4：节点链调整后同步 v2 兼容列 ----------------
 
@@ -2159,7 +2163,8 @@ class TestOrchestrationPermission443(_WorkflowCase):
         await self._claim_and_advance(task_id=task_id, team_id=team_id, caller_id=bob)
         task = await self._task(team_id, task_id)
         assert (task["current_stage"], task["current_owner_id"]) == (1, carol), task
-        assert task["status"] == TaskStatus.TODO, task
+        # #459：审核节点 READY（未认领）⇒ 顶层 REVIEWING
+        assert task["status"] == TaskStatus.REVIEWING, task
         node_status = (await self._stages(task_id))[1][3]
         assert node_status == "READY", f"交棒后审核节点应为 READY（轮到未认领），实为 {node_status}"
 

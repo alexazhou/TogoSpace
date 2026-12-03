@@ -63,7 +63,8 @@ class _Case(_WorkflowCase):
             current_stage=current_stage,
             current_owner_id=current_owner_id,
         )
-        task = await create_task_with_event(task)
+        # 该用例自己给脏形态链 ⇒ 不让 helper 补默认链（否则撞 stage_index 唯一约束）
+        task = await create_task_with_event(task, with_stages=False)
         await gtAgentTaskStageManager.create_stages(task.id, stages)
         return task
 
@@ -131,8 +132,9 @@ class TestC1MultiExecutionChain(_Case):
         )
         assert second["success"] is True, second
         task = await self._task(team_id, task_id)
-        # #444：交到审核节点后是 TODO（节点 READY），审核人 alice 认领后才 REVIEWING
-        assert _status_of(task) == "TODO", task
+        # #459 口径变更：交到审核节点（READY、未认领）后顶层即 REVIEWING；
+        # 中间段 EXECUTION 交棒仍派生 TODO（见本用例前半段）
+        assert _status_of(task) == "REVIEWING", task
         assert (task["current_stage"], task["current_owner_id"]) == (2, alice), task
 
         # 反向对照：此刻被命中的必须是终审 alice，而不是刚交棒的 carol。
