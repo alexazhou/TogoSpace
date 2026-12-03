@@ -94,7 +94,9 @@ _DECLARED_PARAMETER_ORDER: dict[str, list[str]] = {
     "get_agent_info": ["agent_id", "name"],
     "get_dept_info": ["dept_id", "name"],
     "get_role_template": ["role_name"],
-    "get_room_info": ["room_id", "name"],
+    # #453：`room ls` 按成员过滤。定位（room_id / name）在前，过滤（member_names /
+    # member_ids / match）在后 —— 先确定「查哪个」，再决定「按谁筛」。
+    "get_room_info": ["room_id", "name", "member_names", "member_ids", "match"],
     "get_task_detail": ["task_id", "event_limit"],
     "get_task_event": ["event_id"],
     "get_time": ["timezone"],

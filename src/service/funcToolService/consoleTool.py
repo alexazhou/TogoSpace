@@ -116,6 +116,11 @@ _HELP_OVERLAY: dict[str, tuple[str, ...]] = {
     # dept get / room get：与 agent get 同一句矛盾（参数描述说的是**工具签名**可以
     # id 或 name 二选一，命令行只有一个位置槽）。need_fix_4 §三.4 只点名 agent get，
     # 这里把同一句一并统一，避免三条 get 的定位口径各说一套。
+    # room ls 是全仓唯一带过滤参数的 `ls`：过滤只在列表分支生效，重名要换通道。
+    "room ls": (
+        "按成员过滤：`--member` 可重复或 CSV（名称为成员名或显示名，重名请用 `--member-id`）；"
+        "`--match all` 要求同时包含全部给定成员，默认 `any`。",
+    ),
     "dept get": (
         "定位只有位置参数 <id>：按名称请先用 `dept ls` 取 ID；工具层的 name 参数只能用 --from payload 传。",
     ),

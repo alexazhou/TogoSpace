@@ -710,7 +710,9 @@ async def test_element_null_rejected_for_all_array_params() -> None:
     #   合计 16 + 4 = 20
     # #417：`update_task.clear_fields` 删除（`reviewer_id` 变更改走 `reassign_stage`）
     #       ⇒ 20 → 19；`create_task.stages` 仍是数组（只是从可选变必填，计数不变）。
-    assert len(array_params) == 19, array_params
+    # #453：19 → 21（`get_room_info.member_names` / `.member_ids` 两个新数组参数，
+    #   元素级 null 同样必须被拦）。
+    assert len(array_params) == 21, array_params
 
     blocked = 0
     for name, param_name in array_params:
@@ -728,7 +730,8 @@ async def test_element_null_rejected_for_all_array_params() -> None:
 
     # #315 P0：数组参数 16 → 20（`save_*` 拆分，见上条注释），元素级 null 逐项全拦。
     # #417：20 → 19（`clear_fields` 删除），读数为**逐项真被拦**的次数，不是扫描数。
-    assert blocked == 19
+    # #453：19 → 21（同上两条数组参数逐项真被拦）。
+    assert blocked == 21
 
 
 @pytest.mark.asyncio
@@ -1007,7 +1010,9 @@ async def test_null_injection_exhaustive_table() -> None:
     #   同时 `overwrite` 被删（4 处）；具体读数以本断言为准，不在这里复述分项算式。
     # #434：155 → 169（团队资源五工具 +14 参数：upload 3 / list 6 / get 1 / download 3 /
     #   delete 1）。按「null 注入应放行 / 应拦」分开算：应拦 +7、应放行 +7。
-    assert p1_required + p1_optional == 169, (p1_required, p1_optional)
+    # #453：169 → 172（`room ls` 三个新参数：member_names / member_ids / match；
+    #   前两个是 `Optional[...] = None`，`match` 是 `Literal[...] = "any"` 也有默认值）。
+    assert p1_required + p1_optional == 172, (p1_required, p1_optional)
     # #315 P0：create_* 的必填项进签名（10 项）+ update_* 的 `*_id` 定位参数（4 项）
     #          − 删掉的 overwrite（各自有默认值，不计入 required）⇒ 55 → 64。
     # #417：64 → 63（−2 `list_tasks.mine` / `include_upcoming` 删除，+1
@@ -1015,14 +1020,18 @@ async def test_null_injection_exhaustive_table() -> None:
     # #434：63 → 70（+4 真必填 `file_path` / 三个 `resource_id`，+3 非 Optional 默认参数
     #   `download_resource.overwrite` / `list_resources.limit` / `.offset`——这三项注入 null
     #   也必须被拦，故计入本表）。
-    assert p1_required == 70, p1_required
+    # #453：70 → 71（`get_room_info.match` 是 `Literal["any","all"] = "any"`：有默认值但注解
+    # 不含 None，按本表口径归入「注入 null 必须被拦」那一类）。
+    assert p1_required == 71, p1_required
     # #417：99 → 92（−2 create_task.status/reviewer_id、−3 list_tasks.assignee/reviewer/scope、
     #   +2 list_tasks.view/owner_id、−4 update_task 四个 v2 参数、+1 update_task.action、
     #   −1 `create_task.stages` 转必填）
     # #434：92 → 99（+7 个 Optional + None 默认参数：upload 2 / list 4 / download 1）。
-    assert p1_optional == 99, p1_optional
+    # #453：99 → 101（room ls 的 member_names / member_ids；`match` 计在 required 那一侧）。
+    assert p1_optional == 101, p1_optional
     # #417：数组参数 20 → 19（`update_task.clear_fields` 删除）
-    assert p2 == 19, f"P2={p2}"
+    # #453：19 → 21（room ls 的两个数组参数）。
+    assert p2 == 21, f"P2={p2}"
     # #315 P0：裸 object 字段 12 → 15（create_agent/update_agent/update_dept 等 i18n 类裸 object 随拆分增多）。
     assert p3_fields == 15, f"P3字段={p3_fields}"
     # P3 内部 key 为 0 ⇒ 本单表达力边界（裸 {"type":"object"} 无 properties），不是漏点
@@ -1042,7 +1051,10 @@ async def test_null_injection_exhaustive_table() -> None:
     # −1 −7 −1 = −9 ⇒ 232 − 9 = 223）。
     # #434 重定基线：49 → 54（p0 +5），p1_required +7、p1_optional +7 ⇒
     # 54 + 70 + 99 + 19 + 0 = **242**（223 + 5 + 7 + 7 = 242）。
-    assert total == 242, total
+    # #453 重定基线：54 + 71 + 101 + 21 + 0 = **247**
+    #   （+5 = `room ls` 的 member_names / member_ids 进 p1_optional(+2) 与 P2(+2)，
+    #    `match` 有默认值但注解不含 None ⇒ 进 p1_required(+1)）。
+    assert total == 247, total
     assert not mismatched, f"{len(mismatched)} 处不符预期：\n" + "\n".join(mismatched)
 
 

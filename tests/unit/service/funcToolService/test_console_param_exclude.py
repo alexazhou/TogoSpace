@@ -58,16 +58,30 @@ def test_container_note_has_no_option_section() -> None:
 
 
 def test_ls_commands_render_no_option_section() -> None:
-    """`dept|room|agent ls` 的单查定位参数被裁掉后没有剩余选项 ⇒ 也不出现「选项：」。"""
-    for key in ("dept ls", "room ls", "agent ls"):
+    """`dept|agent ls` 的单查定位参数被裁掉后没有剩余选项 ⇒ 也不出现「选项：」。
+
+    `room ls` 从 #453 起**不在**这条判据里：它多了成员过滤参数（`--member` / `--member-id`
+    / `--match`），是唯一带选项的 `ls`。这是**判据前提的变化**，不是放宽——它的定位参数
+    仍被裁掉（见 `test_excluded_option_not_rendered` 里 `room ls` 的两条），且选项段另有
+    正向判据 `test_room_ls_renders_filter_options_only`。
+    """
+    for key in ("dept ls", "agent ls"):
         detail = ct.HELP_DETAIL[key]
         assert "选项：" not in detail, f"{key}：\n{detail}"
-        assert "[--选项 ...]" not in detail.splitlines()[0], f"{key} 用法行仍宣称有选项：{detail}"
+        assert "[--选项 ...]" not in detail.splitlines()[0], f"{key} 的用法行仍宣称有选项：{detail}"
 
 
-# --------------------------------------------------------------------------- #
-# ② 解析面：被裁掉的参数进不了白名单（unknown_option，而不是走到业务层）
-# --------------------------------------------------------------------------- #
+def test_room_ls_renders_filter_options_only() -> None:
+    """`room ls` 的选项段**只有**三个过滤参数：定位参数（room_id / name）仍必须被裁掉。"""
+    detail = ct.HELP_DETAIL["room ls"]
+    option_lines = [line.strip() for line in detail.splitlines() if line.strip().startswith("--")]
+
+    assert len(option_lines) == 3, detail
+    rendered = " ".join(option_lines)
+    for option in ("--member", "--member-id", "--match"):
+        assert option in rendered, detail
+    for hidden in ("--room-id", "--room_id", " --name"):
+        assert hidden not in rendered, f"`room ls` 仍渲染了定位参数 {hidden}：\n{detail}"
 
 
 @pytest.mark.parametrize(
@@ -76,6 +90,8 @@ def test_ls_commands_render_no_option_section() -> None:
         ("container note", ["--record-id", "999999"]),
         ("dept get", ["--name", "hq"]),
         ("room get", ["--name", "r"]),
+        # #453：`room get` 也裁掉了过滤参数（过滤只在列表分支生效）。
+        ("room get", ["--member", "alice"]),
         ("agent get", ["--name", "a"]),
         ("dept ls", ["--dept-id", "1"]),
         ("dept ls", ["--name", "hq"]),

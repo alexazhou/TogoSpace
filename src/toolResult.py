@@ -96,6 +96,11 @@ PERMISSION_DENIED = "permission_denied"
 #: 对象存在但**当前状态**不允许该动作（如终态任务再流转、房间成员不足）。
 INVALID_STATE = "invalid_state"
 
+#: 成员名命中多个成员（重名 / 显示名撞车），无法唯一确定要过滤谁。
+#: 与 `NOT_FOUND` 分开的理由是**自纠动作不同**：这里要换通道（`member_ids` / `--member-id`），
+#: 不是去找名字——合成一个码会让调用方重试同一个写法。
+AMBIGUOUS_MEMBER = "ambiguous_member"
+
 #: 缺少执行必需的上下文（无团队 / 房间 / 当前 Agent 上下文）。
 MISSING_CONTEXT = "missing_context"
 

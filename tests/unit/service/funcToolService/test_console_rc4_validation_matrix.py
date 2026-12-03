@@ -374,7 +374,9 @@ def test_commands_with_option_section_still_print_placeholder() -> None:
     )
     # 16 → 19：#434 的 `resource upload` / `resource ls` / `resource download` 带选项段
     # （`resource get` / `resource rm` 只有位置槽，不算）。
-    assert len(with_section) == 19, f"样本数变了（{len(with_section)}，预期 19）：{sorted(with_section)}"
+    # #453：19 → 20 —— `room ls` 以前没有选项（定位参数全被裁掉），加了成员过滤后它进入
+    # 「有选项段」的样本集；这是本单唯一新增的样本，其余 19 条一字未动。
+    assert len(with_section) == 20, f"样本数变了（{len(with_section)}，预期 20）：{sorted(with_section)}"
 
 
 def test_positional_param_kebab_never_appears_in_option_section() -> None:

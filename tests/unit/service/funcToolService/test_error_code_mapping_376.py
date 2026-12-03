@@ -30,11 +30,16 @@ TOOLS = SRC / "service" / "funcToolService" / "tools.py"
 # 键是 `toolResult.<CONST>` 的常量名（判据按常量名收集，不必 import 常量，
 # 这样常量值改了也不会让判据假绿）。
 EXPECTED_CODES = {
-    "NOT_FOUND": 29,  # 任务/事件 6 + 成员 10 + 部门 4 + 房间 6 + 角色模板 3
+    # #453：`room ls --member` 的成员名解析不到 ⇒ 29 → 30（成员名未命中，指路 `agent ls`）
+    "NOT_FOUND": 30,  # 任务/事件 6 + 成员 11 + 部门 4 + 房间 6 + 角色模板 3
     "PERMISSION_DENIED": 9,  # 跨团队 5 + SYSTEM 只读 4
     "MISSING_CONTEXT": 24,
-    "INVALID_TOOL_ARGS": 3,  # 角色模板 type 非法 + driver 非法 + 优先级非法
+    # #453：+2（`--match` 非法值、`--member-id` 非正整数）
+    "INVALID_TOOL_ARGS": 5,  # 角色模板 type 非法 + driver 非法 + 优先级非法 + match / member_ids 非法
     "INVALID_STATE": 1,  # 房间成员不足 2 人
+    # #453：新增码。成员名多命中 ⇒ 换通道（`--member-id`），与 `NOT_FOUND`（去找名字）
+    # 是两种不同的自纠动作，所以独立成码（改善文档 §5 / #376「一码一动作」口径）。
+    "AMBIGUOUS_MEMBER": 1,
 }
 
 #: 九类里**原本就有具体码**的 4 处：更具体的码优于通用码，不许降级

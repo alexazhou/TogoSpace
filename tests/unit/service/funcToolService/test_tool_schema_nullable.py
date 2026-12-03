@@ -148,6 +148,10 @@ OPTIONAL_WITH_DEFAULT: list[tuple[str, str]] = [
     ("get_dept_info", "dept_id"),
     ("get_dept_info", "name"),
     ("get_room_info", "name"),
+    # #453：`room ls` 的过滤参数（两个都是 `Optional[list[...]] = None`，
+    # 「省略 = 不过滤」是本单的口径，null 行为必须有锚点）。
+    ("get_room_info", "member_ids"),
+    ("get_room_info", "member_names"),
     ("get_room_info", "room_id"),
     ("get_time", "timezone"),
     ("list_role_templates", "keywords"),
@@ -576,7 +580,8 @@ def test_field_lists_match_signatures() -> None:
     #       `update_task.clear_fields/new_status/reviewer_id/workflow_action` 删除）
     #       +3（`list_tasks.view`/`owner_id`、`update_task.action` 新增）⇒ 99 → 92。
     # #434：+7（团队资源 upload 2 / list 4 / download 1）⇒ 92 → 99。
-    assert len(OPTIONAL_WITH_DEFAULT) == 99
+    # #453：+2（`get_room_info.member_names` / `.member_ids`）⇒ 99 → 101。
+    assert len(OPTIONAL_WITH_DEFAULT) == 101
 
 
 def test_field_lists_cover_every_optional_param() -> None:
@@ -942,7 +947,11 @@ async def test_optional_enum_param_keeps_null_accepted() -> None:
 # 复核方式（可复现，回滚自检）：只把 `src/service/funcToolService/tools.py` 换回 `4f5d1867` 版、
 # 其余不动，用同一套 `_text_digest` 口径现算得 `28467382…`（与基点常量逐字相同）⇒ 本单没有
 # 顺手改别的工具文案；换回改后版本得 `da228856…`。
-BASELINE_TEXT_DIGEST = "da228856e34579b2b1b2b60bbec03437b6ddc51607f961ed7bd8a82ae5952f3d"
+#: #453：digest 变更（`da228856…` → `22e2a211…`）—— `get_room_info` 新增三个参数，而本摘要
+#: **包含每个参数的 description**，所以新增参数必然改摘要。这是「模型看到的接口说明确实
+#: 该变」的有意变更：那三句说明就是模型据以决定用 `--member` 还是 `--member-id` 的唯一依据。
+#: 工具总数与 `required` 都没变（三个新参数都不是必填，`match` 的默认值也不进 required）。
+BASELINE_TEXT_DIGEST = "22e2a211767711b4b35f1127c74139f6c2710217a761261159af72bec1eb79ed"
 
 
 def _text_digest() -> tuple[str, int, int]:
@@ -996,7 +1005,9 @@ def test_descriptions_and_required_do_not_drift() -> None:
     # +10 项 create_* 必填、+4 项 `*_id` 定位，余为各工具可选参数）。
     # #434：49 → 54 工具 / 155 → 169 参数（团队资源五工具，来历见 BASELINE_TEXT_DIGEST 上方）。
     assert tools == 54, tools
-    assert params == 169, params
+    # #453：169 → 172（`room ls` 三个过滤参数；`match` 有枚举默认值，`required` 不在其中，
+    # 所以本文件盯的 `BASELINE_TEXT_DIGEST` 不变 —— 变的是参数个数）。
+    assert params == 172, params
     assert digest == BASELINE_TEXT_DIGEST, (
         "description 或 required 与基线不一致（摘要变化）。\n"
         "若确为有意变更，请先确认「模型看到的接口说明确实该变」，再更新本文件的 "

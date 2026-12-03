@@ -624,6 +624,40 @@
   "get_room_info": {
     "description": "查询房间，返回房间名、类型、状态、成员与标签；详情另含当前轮次与消息数。",
     "parameters": {
+      "match": {
+        "description": "过滤组合方式：any（默认）= 含任一给定成员；all = 同时含全部给定成员。",
+        "schema": {
+          "enum": [
+            "any",
+            "all"
+          ],
+          "type": "string"
+        }
+      },
+      "member_ids": {
+        "description": "按成员 id 过滤（仅列表生效）：精确通道，绕过名称解析与歧义，多个取并集。",
+        "schema": {
+          "items": {
+            "type": "integer"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "member_names": {
+        "description": "按成员过滤（仅列表生效）：成员名或显示名，多个取并集；重名请改用 member_ids。",
+        "schema": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
       "name": {
         "description": "房间名称；纯数字名称请用本参数显式指定，避免被当作 ID。",
         "schema": {

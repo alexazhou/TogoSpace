@@ -891,11 +891,7 @@ async def _room_view(
     其余字段两档完全一致。
     """
     runtime_room = roomService.get_room(room_config.id)
-    agent_ids = [
-        agent_id
-        for agent_id in (room_config.agent_ids or [])
-        if agent_id != int(SpecialAgent.SYSTEM.value)
-    ]
+    agent_ids = _room_member_ids(room_config)
     view: dict[str, Any] = {
         # room_id 放在首位：它是 `room get <id>` 的唯一输入，也是本单要补的那个字段。
         "room_id": room_config.id,
@@ -918,14 +914,174 @@ async def _room_view(
     return view
 
 
+def _room_member_ids(room_config: Any) -> list[int]:
+    """房间的**有效成员 id 列表**：剔除 `SYSTEM`，保留 `OPERATOR`。
+
+    这是「房间里有谁」的**唯一口径**：`members` 输出与「按成员过滤」都从这里取，
+    否则同一份数据会得出两个答案（#335 已经踩过一次这类漂移）。剔除 `SYSTEM` 是因为
+    它不是人、不在 `members` 里出现；`OPERATOR` 是房间的真实成员，过滤时必须能命中它。
+    """
+    return [
+        agent_id
+        for agent_id in (room_config.agent_ids or [])
+        if agent_id != int(SpecialAgent.SYSTEM.value)
+    ]
+
+
+def _member_display_name(agent: Any) -> str:
+    """成员的显示名（`i18n.display_name`），读不到或为空时回退 `name`。
+
+    用 `getattr` 而不是直接 `.display_name`：`display_name` 是 `GtAgent` 上的 property，
+    轻量替身/历史对象不一定挂它，工具层只读，不该为此要求替身补齐模型。
+
+    `RuntimeError` 单独吞掉：`display_name` 走 `i18nUtil.extract_i18n_str` →
+    `configUtil.get_language()`，**AppConfig 未初始化时会抛 RuntimeError**（与
+    `_resolve_agent_models` 的第 2 条边界同源，实测跑独立脚本时就会踩到）。名称解析
+    不该因为「读不到语言配置」整个失败——退回内部标识名，过滤仍可用。
+    """
+    try:
+        display = agent.display_name
+    except RuntimeError:
+        display = None
+    if isinstance(display, str) and display.strip():
+        return display
+    name = getattr(agent, "name", "")
+    return name if isinstance(name, str) else ""
+
+
+def _member_key(text: Any) -> str:
+    """名称比对键：折叠内部空白 + 大小写无关（中文不受影响）。"""
+    return " ".join(str(text).split()).casefold()
+
+
+#: `match` 的合法取值（顺序即报错里的展示顺序）。
+_ROOM_MEMBER_MATCHES: tuple[str, ...] = ("any", "all")
+
+
+async def _resolve_member_filter(
+    team_id: int,
+    member_names: Optional[list[str]],
+    member_ids: Optional[list[int]],
+) -> tuple[Optional[set[int]], Optional[dict]]:
+    """把 `member_names` / `member_ids` 归一成「请求成员 id 集合」。
+
+    返回 `(ids, None)` 或 `(None, 失败回执)`。口径（改善文档 §4.2）：
+
+    1. 名称先精确匹配 `name`，整批都匹配不到才回退 `display_name` —— 先按本名再按显示名，
+       是为了避免「A 的本名恰好等于 B 的显示名」时把两人都算命中；
+    2. 解析范围含**离职成员**：房间 `agent_ids` 是静态快照，离职的人仍在房间里，只查在职会
+       出现「人明明在列表里、按名字却查不到」；
+    3. `OPERATOR` 是 `team_id=-1` 的特殊成员，不在团队列表里，按 id 单独取出来参与名称匹配
+       （这样 `OPERATOR` 与它的显示名 `操作者` 都能命中 `-1`）；
+    4. 命中多个 ⇒ `ambiguous_member`（列出候选 + 指路 `--member-id`）；匹配不到 ⇒ `not_found`
+       （列出**全部**未解析名称 + 指路 `agent ls`）。两者都命中时先报歧义 —— 它要的是
+       另一种自纠动作（换通道，而不是找名字）。
+    """
+    names = [str(raw) for raw in (member_names or [])]
+    ids = list(member_ids or [])
+
+    invalid_ids = [
+        value for value in ids
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0
+    ]
+    if invalid_ids:
+        return None, toolResult.failure(
+            f"member_ids 只接受正整数（成员 id 与 <id> 位置槽同口径）；非法值：{invalid_ids}",
+            toolResult.INVALID_TOOL_ARGS,
+        )
+
+    requested: set[int] = {int(value) for value in ids}
+    if not names:
+        return requested, None
+
+    team_agents = await gtAgentManager.get_team_all_agents(team_id)
+    # `OPERATOR` 的记录挂在 `team_id=-1`，不在团队列表里；按 id 取出来才能按名字过滤它。
+    operator_ids = [int(SpecialAgent.OPERATOR.value)]
+    specials = await gtAgentManager.get_agents_by_ids(operator_ids)
+    candidates = [*team_agents, *[agent for agent in (specials or []) if agent is not None]]
+
+    by_name: dict[str, list[Any]] = {}
+    by_display: dict[str, list[Any]] = {}
+    for agent in candidates:
+        by_name.setdefault(_member_key(getattr(agent, "name", "")), []).append(agent)
+        by_display.setdefault(_member_key(_member_display_name(agent)), []).append(agent)
+
+    unresolved: list[str] = []
+    ambiguous: list[tuple[str, list[Any]]] = []
+    for raw in names:
+        key = _member_key(raw)
+        hits = by_name.get(key) or by_display.get(key) or []
+        if not hits:
+            unresolved.append(raw)
+        elif len(hits) > 1:
+            ambiguous.append((raw, hits))
+        else:
+            requested.add(int(hits[0].id))
+
+    if ambiguous:
+        details = []
+        for raw, hits in ambiguous:
+            ordered = sorted(
+                hits,
+                key=lambda agent: (
+                    0 if getattr(agent, "employ_status", None) == EmployStatus.ON_BOARD else 1,
+                    getattr(agent, "id", 0),
+                ),
+            )
+            rendered = "、".join(
+                f"{agent.id}:{getattr(agent, 'name', '')}({_member_display_name(agent)})"
+                for agent in ordered
+            )
+            details.append(f"{raw} ⇒ {rendered}")
+        return None, toolResult.failure(
+            "成员名命中多个成员，无法唯一确定（重名或显示名撞车）："
+            + "；".join(details)
+            + "。请改用 member_ids / --member-id 精确指定，或用 `agent ls` 区分同名成员",
+            toolResult.AMBIGUOUS_MEMBER,
+        )
+
+    if unresolved:
+        return None, toolResult.failure(
+            f"未找到成员：{'、'.join(unresolved)}；"
+            "名称须是成员名或显示名，可用 `agent ls` 核对，或用 member_ids / --member-id 精确指定",
+            toolResult.NOT_FOUND,
+        )
+
+    return requested, None
+
+
+def _room_matches_members(
+    room_config: Any,
+    requested: set[int],
+    match: str,
+) -> bool:
+    """房间是否命中「请求成员集合」：`any` = 至少含一个，`all` = 全都含。
+
+    只读 DB 的 `agent_ids`（静态快照），不读运行时房间：房间没加载时运行时是空的，
+    那会被误判成「房间里没人」。
+    """
+    members = set(_room_member_ids(room_config))
+    if match == "all":
+        return requested <= members
+    return bool(members & requested)
+
+
 @tool(
     visibility=ToolVisibility.BOTH,
     console=(
         # 同 dept：`ls` 裁掉单查定位参数（C-12），`get` 裁掉死选项 `--name`（C-16）。
-        ConsoleCommand("room", "ls", exclude=("room_id", "name")),
+        # `room ls` 的成员过滤参数只在列表分支生效，`get` 上必须一并裁掉（否则 help 宣称
+        # 能给一个底层被忽略的选项）。
+        # `--member` / `--member-id` 是文档 §4.1 定下的 CLI 形态，参数名分别是
+        # `member_names` / `member_ids`（与 `create_room` 同名，模型侧口径一致），
+        # 别名把短形态接上；不带别名时长的 kebab 形态仍然可用。
+        ConsoleCommand("room", "ls", args=(
+            Arg(Target("member_names", type=str), alias="member"),
+            Arg(Target("member_ids", type=int), alias="member-id"),
+        ), exclude=("room_id", "name")),
         ConsoleCommand("room", "get", args=(
             Arg(Target("room_id", type=int), positional=True, required=True),
-        ), exclude=("name",), help=(
+        ), exclude=("name", "member_names", "member_ids", "match"), help=(
             "只接受正整数 <id>，不接受按名称定位（按名称查询请先用 `room ls` 取 ID）。",
         )),
     ),
@@ -933,13 +1089,22 @@ async def _room_view(
 async def get_room_info(
     room_id: Optional[int] = None,
     name: Optional[str] = None,
+    member_names: Optional[list[str]] = None,
+    member_ids: Optional[list[int]] = None,
+    match: Literal["any", "all"] = "any",
     _context: ToolCallContext = None,
 ) -> dict:
     """查询房间，返回房间名、类型、状态、成员与标签；详情另含当前轮次与消息数。
 
+    不传 `member_names` / `member_ids` 时列出团队全部房间（返回体与旧版逐字段一致）。
+    传入后按「房间里包含的人」过滤列表（详见各参数）。
+
     Args:
         room_id: 房间 ID；与 name 二选一，同时给出时以本参数为准。全部省略返回团队全部房间的列表。
         name: 房间名称；纯数字名称请用本参数显式指定，避免被当作 ID。
+        member_names: 按成员过滤（仅列表生效）：成员名或显示名，多个取并集；重名请改用 member_ids。
+        member_ids: 按成员 id 过滤（仅列表生效）：精确通道，绕过名称解析与歧义，多个取并集。
+        match: 过滤组合方式：any（默认）= 含任一给定成员；all = 同时含全部给定成员。
     """
     ok, team_id = _require_team_context(_context)
     if not ok:
@@ -950,14 +1115,44 @@ async def get_room_info(
     normalized_name = None if name is None else name.strip()
 
     if room_id is None and normalized_name is None:
+        if match not in _ROOM_MEMBER_MATCHES:
+            return toolResult.failure(
+                f"match 只接受 {' / '.join(_ROOM_MEMBER_MATCHES)}；收到的值：{match!r}",
+                toolResult.INVALID_TOOL_ARGS,
+            )
+        # 空数组等同「没给过滤」（`member_names=[]` 是想过滤掉所有房间的误写，不该被静默
+        # 当成「一个都不要求」）；非空但含空串会走解析并报 `not_found`，不静默丢弃。
+        filtering = bool(member_names) or bool(member_ids)
+        requested: set[int] = set()
+        if filtering:
+            resolved, error = await _resolve_member_filter(team_id, member_names, member_ids)
+            if error is not None:
+                return error
+            requested = resolved or set()
+
         room_configs = await gtRoomManager.get_rooms_by_team(team_id)
-        rooms: list[dict[str, Any]] = [
-            await _room_view(room_config, id_to_name, detail=False)
-            for room_config in room_configs
-        ]
+        rooms: list[dict[str, Any]] = []
+        for room_config in room_configs:
+            if filtering and not _room_matches_members(room_config, requested, match):
+                continue
+            rooms.append(await _room_view(room_config, id_to_name, detail=False))
         # 顶层键保持 `rooms`（数组）不变：`room ls` 的契约是列表，
         # 改成单数 `room` 会破坏 `room get <id>` 的单查契约（文档 §9 已把该说法列为作废）。
-        return {"success": True, "rooms": rooms}
+        if not filtering:
+            return {"success": True, "rooms": rooms}
+        # 口径被调用方改变时显式回显（对齐 `list_tasks` 的 `auto_filled_filters`），
+        # 便于核对「我按名字过滤，实际匹配到了谁」；无过滤路径不加任何新字段。
+        return {
+            "success": True,
+            "rooms": rooms,
+            "count": len(rooms),
+            "applied_filters": {
+                "member_names": list(member_names or []),
+                "member_ids": list(member_ids or []),
+                "match": match,
+                "resolved_member_ids": sorted(requested),
+            },
+        }
 
     if room_id is not None:
         room_config = await gtRoomManager.get_room_by_id(room_id)
