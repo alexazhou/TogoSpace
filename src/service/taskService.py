@@ -31,6 +31,7 @@ from model.dbModel.base import atomic
 from model.dbModel.gtAgentTask import GtAgentTask
 from model.dbModel.gtAgentTaskStage import GtAgentTaskStage
 import toolResult
+from exception import TogoException
 from service import deptService
 
 logger = logging.getLogger(__name__)
@@ -47,26 +48,23 @@ async def _is_claimed(task: GtAgentTask, stages: list) -> bool:
     `agentTurnRunner` 注入模板的 `can_cancel`）必须同源调用本函数；任何一处再写
     `task.status not in (PENDING, TODO)` 都会与这里漂移（那正是 Bug ④ 的成因）。
 
-    #444 后**不再查事件表**：节点状态引入 `READY` 之后，「轮到」与「已开工」不再共用
-    `ACTIVE`，认领与否由「顶层状态 / 游标 / 当前节点状态」直接得出：
+    **判据只看节点链，不看顶层状态**（#459，Operator 02:54：「`_is_claimed` 也应该从链的
+    数据判断」）：
 
-    1. `PENDING` / `TODO` → `False`：顶层状态已能证明未认领（`0022` 回填的 `ACTIVE`
-       节点值不会把它翻成已认领）；
-    2. `IN_PROGRESS` / `REVIEWING` → `True`：这两种顶层状态只可能由「当前节点 `ACTIVE`」
-       派生出来（见 `_derive_task_status`）；
-    3. 其余（`ON_HOLD` / `CANCELLED` 等）：游标 > 0 或当前节点为 `ACTIVE` → `True`。
+    - 游标已越过首棒（`_effective_cursor > 0`）⇒ 首棒已通过 ⇒ 视为已开工；
+    - 否则当前节点 `ACTIVE` ⇒ 已认领；`READY` / `WAITING` ⇒ 未认领。
 
-    **存量退化（Operator 2026-12-03 01:33 知情接受）**：`0022` 把历史行的 `stages[0]`
-    回填成 `ACTIVE`，与「认领后搁置」在数据上不可区分，因此「创建即搁置且从未开工」的
-    老任务会被判为已认领——创建人失去取消/恢复权，权限落到首棒负责人。本单不做数据
-    订正（不写订正脚本、不加读时兼容分支）。
+    为什么必须删掉 status 分支：`REVIEWING` 在 #459 之后有**两种**来源——审核节点
+    `ACTIVE`（审核人已接手）与审核节点 `READY`（刚交棒、未认领）。用状态反推「已开工」
+    必然会把这二者混为一谈。节点链本身没有这个歧义，所以真值只能来自链。
+
+    顶层状态仍是闸门语义（`CANCELLED` / `ON_HOLD`）的唯一载体——那两个推不出来，由调用方
+    先用 `task.status` 各自挡掉（`can_cancel` / `_apply_task_action` 都是这么做的）。
+
+    `stages` 为空（节点链缺失，纯防御路径）时按「已认领」返回：不给未验证的放权。
 
     仍然是 `async`：调用方签名不变，但函数体内已无 IO。
     """
-    if task.status in (TaskStatus.PENDING, TaskStatus.TODO):
-        return False
-    if task.status in (TaskStatus.IN_PROGRESS, TaskStatus.REVIEWING):
-        return True
     if not stages:
         return True
     cursor = _effective_cursor(task, stages)
@@ -80,8 +78,7 @@ async def can_cancel(task: GtAgentTask, caller_id: int) -> bool:
 
     - **认领之前**（含「创建即搁置且从未开工」）：仅创建人；
     - **认领之后**：仅当前持棒人——由 `_holder_of` 判定：主表 `current_owner_id` 优先，缺失时
-      取纠偏后的当前节点 `owner_id`（节点链未物化的历史行由 `_synth_stages_for` 合成，
-      此时它才等于 `assignee_id`）。
+      取纠偏后的当前节点 `owner_id`。
 
     本函数是 **async**：与调用方同签名（`_load_stages` 要读阶段表），#444 之后
     `_is_claimed` 已不再查事件表。
@@ -106,53 +103,44 @@ def _resolve_status_for_stage(node_type: StageNodeType) -> TaskStatus:
     return TaskStatus.REVIEWING if node_type == StageNodeType.REVIEW else TaskStatus.IN_PROGRESS
 
 
-def _synth_stages_for(task: GtAgentTask) -> list[dict]:
-    """按 v2 字段合成节点链（**只读兜底**）。
-
-    仅用于「节点链未物化」的任务：正常路径由迁移 0022 回填、并且新建任务一律显式
-    写入节点，所以走到这里说明是历史遗留/异常行。合成口径与迁移回填一致：
-    节点 0 = `EXECUTION(assignee_id)`，`reviewer_id` 非空时补节点 1 = `REVIEW(reviewer_id)`。
-
-    #444：节点 0 的状态按「能不能证明已开工」给——顶层 `IN_PROGRESS` / `REVIEWING`
-    或游标已越过首棒 ⇒ `ACTIVE`（已认领）；否则 `READY`（轮到、未认领）。
-    这样合成链在四值语义下不会把「未开工」伪装成「已开工」，也不会与
-    `_is_claimed` / `_derive_task_status` 打架。
-    """
-    claimed_like = (
-        task.status in (TaskStatus.IN_PROGRESS, TaskStatus.REVIEWING)
-        or (task.current_stage or 0) > 0
-    )
-    chain = [{"stage_index": 0, "node_type": StageNodeType.EXECUTION, "owner_id": task.assignee_id,
-              "name": "",
-              "stage_status": StageStatus.ACTIVE if claimed_like else StageStatus.READY}]
-    if task.reviewer_id is not None:
-        chain.append({"stage_index": 1, "node_type": StageNodeType.REVIEW, "owner_id": task.reviewer_id,
-                      "name": "", "stage_status": StageStatus.WAITING})
-    return chain
-
-
 def _stage_field(stage, key: str, default=None):
-    """节点字段兼容读取：ORM 对象与合成 dict 统一成同一套访问方式。"""
+    """节点字段兼容读取：ORM 对象与 dict（测试夹具造数）统一成同一套访问方式。"""
     if isinstance(stage, dict):
         return stage.get(key, default)
     return getattr(stage, key, default)
 
 
 async def _load_stages(task: GtAgentTask) -> list:
-    """读取任务节点链（按 `stage_index` 升序）；未物化时返回按 v2 字段合成的链。
+    """读取任务节点链（按 `stage_index` 升序）——**节点链是唯一真值，缺失即失败**。
 
-    返回元素可能是 `GtAgentTaskStage` 或 `dict`（合成兜底），下游一律用
-    `_stage_field()` 访问，避免两套分支散落各处。
+    #459（Operator 03:00 决定）：删掉「按 v2 字段合成节点链」的兜底。理由：那段合成
+    本质是「用顶层状态反推节点链」，正是本单要修的病根；留着它就等于在代码里保留第二套
+    判定口径，且合成出来的链会**又慢又可能错**地参与权限与状态计算。
+
+    缺链只可能是「`0022` 之后新增、但节点行没写成功的异常行」（SQL 直插主表 / 造数夹具）：
+    `0022` 已给全部历史任务插过节点行，现网缺链任务 **0 条**。这种行必须**显式失败**，
+    让人看见并修数据，而不是拿到一条编出来的链继续算。
+
+    失败形态是抛 `TogoException(error_code="task_stage_missing")`：工具层有统一兜底
+    （`funcToolService/core.run_tool_call` 的 `except Exception`）把它转成带 `error_code`
+    的错误回执，Agent/Operator 当场能看到，不会静默。
+
+    返回元素一律是 `GtAgentTaskStage`，下游统一用 `_stage_field()` 访问（保留 dict 兼容，
+    测试夹具可直接给 dict 链）。
     """
     stages = await gtAgentTaskStageManager.get_stages_by_task(task.id)
     if stages:
         return list(stages)
-    logger.warning(
-        "任务节点链未物化，按 v2 字段合成只读链（task_id=%s, status=%s）："
-        "正常路径不会出现，若频繁出现请检查迁移 0022 是否执行",
-        getattr(task, "id", None), getattr(task, "status", None),
+    task_id = getattr(task, "id", None)
+    logger.error(
+        "任务节点链缺失（agent_task_stages 无记录），拒绝按编造的链继续计算：task_id=%s, status=%s",
+        task_id, getattr(task, "status", None),
     )
-    return _synth_stages_for(task)
+    raise TogoException(
+        f"任务 #{task_id} 的节点链缺失（agent_task_stages 无记录），无法判定状态与权限；"
+        "请检查该任务是否绕过 create_task 写入了主表",
+        error_code="task_stage_missing",
+    )
 
 
 def _stages_payload(stages: list, names: dict[int, str] | None = None) -> list[dict]:
@@ -220,15 +208,22 @@ def _status_from_stages(stages: list) -> TaskStatus:
 
     - 全链 `APPROVED` ⇒ `DONE`；
     - 当前节点 `ACTIVE`（已认领）⇒ 按节点类型 `IN_PROGRESS` / `REVIEWING`；
-    - 当前节点 `READY` / `WAITING`（轮到未开工 / 还没轮到）⇒ `TODO`。
+    - 当前节点 `READY` 且是 **REVIEW** ⇒ `REVIEWING`：棒已经交到审核人手上，
+      即使他还没认领，顶层状态也该体现「在审核」（#459：展示层不再靠前端修饰；
+      `EXECUTION` 的 `READY` 仍为 `TODO`，二者必须对照）；
+    - 当前节点 `READY`(EXECUTION) / `WAITING`（轮到未开工 / 还没轮到）⇒ `TODO`。
     """
     if not stages:
         return TaskStatus.TODO
     if all(_stage_field(stage, "stage_status") == StageStatus.APPROVED for stage in stages):
         return TaskStatus.DONE
     cursor = _cursor_from_stages(stages)
-    if _stage_field(stages[cursor], "stage_status") == StageStatus.ACTIVE:
-        return _resolve_status_for_stage(_stage_field(stages[cursor], "node_type"))
+    stage_status = _stage_field(stages[cursor], "stage_status")
+    node_type = _stage_field(stages[cursor], "node_type")
+    if stage_status == StageStatus.ACTIVE:
+        return _resolve_status_for_stage(node_type)
+    if stage_status == StageStatus.READY and node_type == StageNodeType.REVIEW:
+        return TaskStatus.REVIEWING
     return TaskStatus.TODO
 
 
@@ -985,10 +980,13 @@ async def auto_progress_dependents(team_id: int, completed_task_id: int) -> list
 async def _claim(caller_id: int, task_id: int, *, actor_id: int, note: str) -> dict:
     """认领的**唯一实现**（`claim_task` 与 `action="claim"` 两条入口共用）。
 
-    前置：任务非终态、非搁置；依赖已全部 DONE；caller 是当前持棒人。
-    `TODO` 与「依赖已全满足的 `PENDING`」都可认领——后者是 #444 合并两条路径带来的
-    **行为变化**（原来 `claim_task` 对 `PENDING` 直接 skipped），依赖未满足仍由
-    `dependency_not_met` 挡住。
+    **能否认领只看节点链**（#459，Operator 02:54：「当前节点能否认领，应该仅取决于链条
+    状态」）：当前节点 `stage_status == READY`（轮到、未认领）⇒ 可认领；`ACTIVE` ⇒ 明确
+    拒绝「已认领」；`WAITING` ⇒ 还没轮到；`APPROVED` ⇒ 这一棒已过。
+
+    三个**链上看不出来**的外部闸门仍用顶层状态显式拒：`DONE` / `CANCELLED`（链上都表现为
+    「全 `APPROVED`」，靠状态区分终态与「刚好走完」）与 `ON_HOLD`（时间维闸门，不在链上
+    表达）。依赖与持棒人检查保持不变。
     """
     task = await gtAgentTaskManager.get_task(task_id)
     if task is None:
@@ -996,7 +994,7 @@ async def _claim(caller_id: int, task_id: int, *, actor_id: int, note: str) -> d
     if task.status in (TaskStatus.DONE, TaskStatus.CANCELLED):
         return {
             "success": False,
-            "message": f"任务当前状态（{task.status.value}）不能认领：只有 TODO（或依赖已全 DONE 的 PENDING）可认领",
+            "message": f"任务当前状态（{task.status.value}）不能认领：任务已终结",
             "error_code": "invalid_task_action",
         }
     if task.status == TaskStatus.ON_HOLD:
@@ -1005,19 +1003,29 @@ async def _claim(caller_id: int, task_id: int, *, actor_id: int, note: str) -> d
             "message": "任务处于搁置（ON_HOLD），请先 action=\"resume\" 再认领",
             "error_code": "invalid_task_action",
         }
-    if task.status not in (TaskStatus.TODO, TaskStatus.PENDING):
-        return {
-            "success": False,
-            "message": f"任务当前状态（{task.status.value}）不能认领：只有 TODO（或依赖已全 DONE 的 PENDING）可认领",
-            "error_code": "invalid_task_action",
-        }
     stages = await _load_stages(task)
     cursor = _effective_cursor(task, stages)
+    node_status = _stage_field(stages[cursor], "stage_status")
+    if node_status != StageStatus.READY:
+        if node_status == StageStatus.ACTIVE:
+            return {
+                "success": False,
+                "message": "当前节点已被认领（ACTIVE），无需重复认领",
+                "error_code": "invalid_task_action",
+            }
+        return {
+            "success": False,
+            "message": (
+                f"当前节点状态为 {getattr(node_status, 'value', node_status)}，"
+                "不能认领：只有轮到且未认领（READY）的节点可以认领"
+            ),
+            "error_code": "invalid_task_action",
+        }
     holder = _holder_of(task, stages)
     if caller_id != holder:
         return {
             "success": False,
-            "message": f"只有首棒负责人（agent_id={holder}）才能认领",
+            "message": f"只有当前持棒人（agent_id={holder}）才能认领",
             "error_code": "not_current_stage_owner",
         }
     unfinished = await _unfinished_dependencies(task)
@@ -1383,8 +1391,9 @@ async def _apply_task_action(
                 "action_type": TaskEventAction.ADVANCE,
                 "from_stage": cursor,
                 "to_stage": next_index,
-                # 交棒后下一棒是「轮到、未认领」⇒ READY（顶层状态随之派生为 TODO，
-                # 直到审核人自己认领才变 REVIEWING）
+                # 交棒后下一棒是「轮到、未认领」⇒ READY；顶层状态由派生给出：
+                # REVIEW 节点派生 REVIEWING（棒在审核人手上，未认领也是 REVIEWING），
+                # EXECUTION 节点派生 TODO（#459）。
                 "stage_updates": {cursor: StageStatus.APPROVED, next_index: StageStatus.READY},
                 "current_stage": next_index,
                 "current_owner_id": _stage_field(stages[next_index], "owner_id"),
@@ -1467,7 +1476,7 @@ async def _apply_task_action(
         elif caller_id not in (task.creator_id, holder):
             return {
                 "success": False,
-                "message": "任务尚未认领，只有创建人或首棒负责人才能搁置",
+                "message": "任务尚未认领，只有创建人或当前持棒人才能搁置",
                 "error_code": "permission_denied",
             }
         plan = {
@@ -1494,7 +1503,7 @@ async def _apply_task_action(
         elif caller_id not in (task.creator_id, holder):
             return {
                 "success": False,
-                "message": "任务尚未认领，只有创建人或首棒负责人才能恢复",
+                "message": "任务尚未认领，只有创建人或当前持棒人才能恢复",
                 "error_code": "permission_denied",
             }
         # #444：不再做「按最近非搁置事件把游标拨回审核节点」的读时纠偏——节点状态
@@ -1868,11 +1877,17 @@ async def _apply_stage_update(
             "message": f"不能更换已完成节点的负责人（stage_index={raw_index} 已通过）",
             "error_code": "cannot_reassign_past_stage",
         }
-    if claimed and raw_index == cursor:
+    # 「在途」必须看**当前节点自身**是否已认领（`ACTIVE`），不能用 `claimed` 代理：
+    # `_is_claimed` 答的是「任务开工过没有」（游标 > 0 即为真），而 #459 之后交棒后
+    # 顶层状态就是 `REVIEWING`、当前节点仍是 `READY`（未认领）——用 claimed 会把这个
+    # 「轮到但未开工」的可编排窗口一并挡掉（见 `_apply_stage_update` docstring
+    # 「未认领时的游标节点 READY 可动」）。判据：`test_444_ready_window_reassign_*`。
+    current_stage_status = _stage_field(stages[cursor], "stage_status")
+    if current_stage_status == StageStatus.ACTIVE and raw_index == cursor:
         return {
             "success": False,
             "message": (
-                f"不能更换当前在途节点（stage_index={raw_index}）的负责人：任务已认领，该节点正在持棒中。"
+                f"不能更换当前在途节点（stage_index={raw_index}）的负责人：该节点已认领、正在持棒中。"
                 "需要换人请先由持棒人 reject 回未开始节点，或等本节点交棒后再编排"
             ),
             "error_code": "cannot_reassign_active_stage",
