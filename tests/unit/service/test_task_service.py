@@ -2359,20 +2359,40 @@ def test_status_from_stages_ready_review_is_reviewing_only_for_review_nodes(
 
 
 @pytest.mark.asyncio
-async def test_is_claimed_is_pure_chain_no_status_branch():
-    """`_is_claimed` 只看链：游标越过首棒或当前节点 ACTIVE ⇒ 已认领；READY ⇒ 未认领。
+async def test_is_claimed_answers_current_leg_not_whole_task():
+    """`_is_claimed` 答「**当前这一棒**是否被认领」；`_claimed_from_stages` 答「任务是否曾开工」。
 
-    **同一份链、两种顶层状态必须给同一答案**——这正是删掉 status 分支的理由：`REVIEWING`
-    现在有「审核节点 READY（未认领）」与「审核节点 ACTIVE（已接手）」两种来源，用状态
-    反推必然混为一谈。这里用 `REVIEWING` 同时喂两种链，答案必须随链变。
+    #459 定稿口径（小马哥 03:45 方案 A）：不用 `cursor > 0` 作近似。判据必须钉住**两者答案
+    可以不同**——交棒未认领窗口里 `_is_claimed=False`（当前棒没人认领）而
+    `_claimed_from_stages=True`（任务早开工了）。这也正是「别顺手把两个函数统一掉」的守卫：
+    任何一处合并，这条立刻红。
+
+    同时保留「同一份链、不同顶层状态给同一答案」这层（status 分支已删）。
     """
-    unclaimed = _build_task(status=TaskStatus.REVIEWING, assignee_id=11, reviewer_id=20)
-    assert await taskService._is_claimed(unclaimed, _chain(
-        StageStatus.APPROVED, StageStatus.READY)) is True  # 游标越过首棒 ⇒ 开工过
-    # 首棒 READY（从未认领）⇒ 未认领，即便顶层状态不是 TODO
-    assert await taskService._is_claimed(unclaimed, _chain(StageStatus.READY)) is False
-    # 首棒 ACTIVE ⇒ 已认领
-    assert await taskService._is_claimed(unclaimed, _chain(StageStatus.ACTIVE)) is True
+    task = _build_task(status=TaskStatus.REVIEWING, assignee_id=11, reviewer_id=20)
+
+    # 交棒未认领（本单核心窗口）：当前棒未认领，但任务早开工
+    handed = _chain(StageStatus.APPROVED, StageStatus.READY)
+    assert await taskService._is_claimed(task, handed) is False
+    assert taskService._claimed_from_stages(handed) is True
+
+    # 首棒 READY：两者都 False（没开工过，也没人认领）
+    first_ready = _chain(StageStatus.READY)
+    assert await taskService._is_claimed(task, first_ready) is False
+    assert taskService._claimed_from_stages(first_ready) is False
+
+    # 当前节点 ACTIVE：两者都 True
+    active = _chain(StageStatus.APPROVED, StageStatus.ACTIVE)
+    assert await taskService._is_claimed(task, active) is True
+    assert taskService._claimed_from_stages(active) is True
+
+    # 首棒 ACTIVE
+    assert await taskService._is_claimed(task, _chain(StageStatus.ACTIVE)) is True
+    assert taskService._claimed_from_stages(_chain(StageStatus.ACTIVE)) is True
+
+    # 顶层状态不参与判定：同一份链换成 TODO / IN_PROGRESS，答案不变
+    as_todo = _build_task(status=TaskStatus.TODO, assignee_id=11, reviewer_id=20, current_stage=1)
+    assert await taskService._is_claimed(as_todo, handed) is False
 
 
 @pytest.mark.asyncio
@@ -2471,47 +2491,59 @@ async def test_claim_rejected_on_hold_and_terminal_states(
 
 
 @pytest.mark.asyncio
-async def test_review_ready_window_cancel_and_hold_belong_to_current_holder(
+async def test_review_ready_window_cancel_belongs_to_creator_then_flips(
     task_manager_mock, stage_manager_mock
 ):
-    """**权限位移（本单的口径变更，已在交付报告「口径变更清单」明示）**：
+    """**A 口径三态**：审核节点 `READY`（交棒后未认领）时 ① 创建人有取消权 ② 持棒人无权
+    ③ 认领后反转（取消权归持棒人、创建人失去）。
 
-    审核节点 `READY`（交棒后未认领）这个窗口里，`cancel` / `hold` 的权限从「创建人」
-    转为「当前持棒人（审核人）」。
+    这是任务单验收标准第 2 条「创建人能取消/搁置/恢复」的判据本身（#459 裁定为方案 A）。
 
-    为什么必然发生：旧口径下该窗口顶层状态是 `TODO`，`_is_claimed` 走 status 分支答 False
-    ⇒ 取消/搁置权归创建人；#459 之后顶层状态是 `REVIEWING`，而 Operator 02:54 的口径 1 要求
-    `_is_claimed` **纯链判**（游标 > 0 ⇒ 已开工），于是答 True ⇒ 权限落到持棒人。
+    为什么不是「口径 1 的纯链判」：`_is_claimed` 该回答的是「**当前棒**有没有被认领」，而
+    `cancel` 权限要的正是这个问题；`cursor > 0` 回答的是「这单有没有开工过」，把它当近似用，
+    一旦引入 `READY`（轮到但未开工）就失真——交棒未认领期间创建人会失去取消权，权限漂到
+    审核人。两个问题分开判（`_claimed_from_stages` 仍在判后者，供依赖闸门用）。
 
-    两条口径（顶层状态 `REVIEW+READY ⇒ REVIEWING`、`_is_claimed` 纯链）都是明确指示，
-    所以这里钉住的是**它们的真实合力**，不是「迁就实现」；同时保留反向断言（创建人无权、
-    持棒人无权时也不放行），避免「一律放行」也能绿。
+    三态都钉，避免「一律创建人」「一律持棒人」这类实现也能绿。
     """
     task = _build_task(status=TaskStatus.REVIEWING, assignee_id=11, creator_id=99, reviewer_id=20)
     task_manager_mock.get_task = AsyncMock(return_value=task)
-    stage_manager_mock.get_stages_by_task = AsyncMock(return_value=[
+    handed = [
         SimpleNamespace(stage_index=0, node_type=StageNodeType.EXECUTION,
                         owner_id=11, name="", stage_status=StageStatus.APPROVED),
         SimpleNamespace(stage_index=1, node_type=StageNodeType.REVIEW,
                         owner_id=20, name="", stage_status=StageStatus.READY),
-    ])
+    ]
+    stage_manager_mock.get_stages_by_task = AsyncMock(return_value=list(handed))
 
-    # 棒在审核人手上 ⇒ 取消权归他；创建人与原执行人都无权
-    assert await taskService.can_cancel(task, 20) is True
-    assert await taskService.can_cancel(task, 99) is False
+    # ① 未认领：取消权归创建人
+    assert await taskService.can_cancel(task, 99) is True, "创建人失去了取消权（权限漂移回归）"
+    # ② 未认领：持棒人无权取消；原执行人也无权
+    assert await taskService.can_cancel(task, 20) is False
     assert await taskService.can_cancel(task, 11) is False
 
-    denied = await taskService.update_task(
-        team_id=1, caller_id=99, task_id=1, action="hold", note="创建人来搁置",
-    )
-    assert denied["success"] is False
-    assert denied["error_code"] == "not_current_stage_owner", denied
-
+    # ② hold 不收紧：未认领时既有口径是「创建人**或**持棒人」都能搁置（本单不动它）
     held = await taskService.update_task(
-        team_id=1, caller_id=20, task_id=1, action="hold", note="等一会儿",
+        team_id=1, caller_id=99, task_id=1, action="hold", note="创建人搁置，等上游",
     )
     assert held["success"] is True, held
     assert held["task"]["status"] == "ON_HOLD"
+
+    # ③ 认领后反转：审核人认领 ⇒ 取消权归持棒人，创建人失去
+    task.status = TaskStatus.REVIEWING
+    claimed_chain = [
+        handed[0],
+        SimpleNamespace(stage_index=1, node_type=StageNodeType.REVIEW,
+                        owner_id=20, name="", stage_status=StageStatus.ACTIVE),
+    ]
+    stage_manager_mock.get_stages_by_task = AsyncMock(return_value=claimed_chain)
+    assert await taskService.can_cancel(task, 20) is True
+    assert await taskService.can_cancel(task, 99) is False
+    denied = await taskService.update_task(
+        team_id=1, caller_id=99, task_id=1, action="cancel", note="创建人来取消",
+    )
+    assert denied["success"] is False
+    assert denied["error_code"] == "creator_cannot_cancel_after_claim", denied
 
 
 @pytest.mark.asyncio
