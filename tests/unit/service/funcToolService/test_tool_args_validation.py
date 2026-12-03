@@ -565,7 +565,8 @@ async def test_tsp_invalid_json_is_structured() -> None:
 # --------------------------------------------------------------------------- #
 
 #: 「改造前形态」的文案特征：英文解释器原话，且不带 error_code。
-#: 根节点 null 若被 `_is_ignorable_null` 误豁免，就会退化成它 —— 这是本组判据的红线。
+#: 根节点 null 若被当成「非必填字段的 null」放过（历史缺陷，当时的豁免已由 #461 删除），
+#: 就会退化成它 —— 这是本组判据的红线。
 _LEGACY_MESSAGE_MARK = "Invalid arguments for function"
 
 
@@ -575,7 +576,7 @@ async def test_root_null_rejected_default_tools() -> None:
 
     H1 缺陷复现：修复前 `get_tools(include_container_tools=True)` 的 37 个工具逐个喂
     `'null'` **漏网 37/37** —— 因为根节点的 `type: object` 错误 `absolute_path == []`、
-    `instance is None`，被 `_is_ignorable_null` 当成「非必填字段的 null」豁免掉了。
+    `instance is None`，被当时那条 null 豁免当成「非必填字段的 null」放过了。
 
     ⚠️ 必须断言**文案不含** `Invalid arguments for function`：只断言 `success is False`
     不够 —— 漏网时 `func(**None)` 抛 `TypeError` 也会返回 `success: False`，只是丢了
@@ -620,7 +621,7 @@ async def test_root_null_rejected_container_tools() -> None:
 
 @pytest.mark.asyncio
 async def test_root_null_rejected_tsp_remote_tools() -> None:
-    """TSP 远端组：与本地共用 `_is_ignorable_null`，同一漏洞必须同步堵住。
+    """TSP 远端组：与本地同口径（#461 之后连豁免也一并没有了），同一漏洞必须同步堵住。
 
     远端路径不走 `run_tool_call`，所以这条打在 `_execute_tsp_tool` 上，并断言
     **没有进 `call_tool`**（校验发生在转发之前）。

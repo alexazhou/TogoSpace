@@ -1,40 +1,49 @@
-"""#195 的 TSP 路径判据：null 豁免按 **schema 来源** 分流，不按「字段是否必填」。
+"""TSP 路径的 null 判据：**两条入口同口径，一律按 schema 严格**（#195 / #461）。
 
-## 为什么这条单独立出来（本单 §4.7.5 的硬要求）
+## 现状（#461 之后）
 
-`toolArgsValidation` 有**两个** schema 来源：
+`toolArgsValidation` 有**两个** schema 来源，但**不再有第二套 null 口径**：
 
-- 本地路径：`get_tool_parameters_schema(name, func)` —— 走 `get_function_metadata`，
-  schema 由**本仓库** `python_type_to_json_schema` 产出（#195 起改用 TypeAdapter，
-  能表达 nullability）；
+- 本地路径：`get_tool_parameters_schema(name, func)` —— schema 由本仓库
+  `python_type_to_json_schema` 产出（#195 起改用 TypeAdapter，能表达 nullability）；
 - 外部路径：`validate_tool_args(name, args, schema=...)` —— schema 由调用方给
-  （目前唯一调用方 `tspDriver._execute_tsp_tool`，取自 `_tsp_tools[name].function.parameters`，
-  即**对端**给的 schema，生成器不归本仓库管）。
+  （唯一调用方 `tspDriver._execute_tsp_tool`，取自 `_tsp_tools[name].function.parameters`）。
 
-## 分流规则（38 B1 打回后定，取代「远端也严格」的旧写法）
-
-| 路径 | null 豁免 |
+| 路径 | `null` 处置 |
 | --- | --- |
-| 本地（`func=`）| **不豁免**：19 拒 / 41 放行（`test_tool_schema_nullable.py`）|
-| 外部（`schema=`）| **保留** `_is_ignorable_null`：单个非必填字段整体 null 放行；根节点 / 元素级 / 必填字段仍拒 |
+| 本地（`func=`） | 严格：schema 没声明 `null` ⇒ 拒 |
+| 外部（`schema=`） | 严格：**同一口径**，不再有 `_is_ignorable_null` 豁免 |
 
-### 为什么外部路径必须保留豁免（B1 的实测依据，不许再改回去）
+## 历史（别当成现行口径）
 
-gtsp v0.4.19（`assets/execute/gtsp/gtsp-darwin-arm64`，md5 `b32f5cdc…`）`schema -o`
-的 11 个工具 / 39 个 property 里，**`default` 0 个、schema 含 null 的 0 个**，
-其中 **26 个「非必填但 schema 无 null」**字段。这 26 个从基线「26/26 放行」变成
-交付「26/26 全拒」就是 B1。而直连 gtsp 本体实测 14/26 **ACCEPT** null
-（`read_file.encoding`、`grep_search.path` 等）⇒ 严格校验打死了对端合法写法。
+### B1：为什么曾经需要外部豁免（38 打回，`#195`）
 
-**v0.6.0 重评（#391）**：同一个判据重跑一遍新二进制 —— 11 工具 / **43** property、
-**30 个**「非必填但 schema 无 null」字段（新增的 4 个来自 `process_output`），
-仍然 **0 个 default、0 个 null 分支**；直连实测这 4 个新参数也接受 null。
-所以「保留豁免」的理由没变，名单 26 → 30（依据见 `_GTSPS_NULL_CASES` 上方注释）。
+gtsp v0.4.19 的 schema **一个 null 分支都没有**，11 工具 / 39 property 里 **26 个
+「非必填但 schema 无 null」**；直连 gtsp 本体实测 14/26 **ACCEPT** null
+（`read_file.encoding`、`grep_search.path` 等）。当时若按 schema 严格，就会误杀对端
+合法写法 ⇒ 于是按「**schema 来源**」分流：外部路径放行「单个非必填字段整体为 null」
+（分流依据是来源，**不是**「字段是否必填」——后者会把 19 个注解不含 None 的本地字段
+一起放过，撞到 `NOT NULL constraint failed`）。
 
-### 反面：豁免恢复不能把 H1/H2 一起放回来
+### #461：豁免为什么可以删了
 
-所以本文件里除了「26 个放行」，还并列了「根节点 null 仍拒 / 元素级 null 仍拒 /
-必填字段 null 仍拒」——豁免面必须**恰为路径长度 1 的非必填字段**。
+`#456` 把 TeamAgent 对齐到能表达 null 的 gtsp（TSP dev `4979554`）后，真实 schema 的
+43 个 property 里「**非必填但不可空**」= **0 个**（所有非必填字段都已声明可空、所有
+不可空字段都必填）。评估实测：
+1. 56 条 null 注入输入逐条比对「豁免开 vs 豁免关」⇒ **差异 0**；
+2. 给豁免装计数器 ⇒ 调用 26 次、**返回 True = 0 次**（从未生效）；
+3. 删掉豁免跑全量门 ⇒ 只有本文件的 2 条「按来源分流」旧判据红，其余全绿。
+
+⇒ 结论：删除。它现在**指认不出任何仍在挡的输入**，却会在将来出现「非可空 · 非必填」
+字段时**静默放过**本该被拒的 null（漏报比误报危险）。详细读数与残余风险见
+`docs/tech/12_common/tool_args_validation.md` §5。
+
+## 本文件仍要守住的边界（删豁免不等于放宽）
+
+- 真实 gtsp schema：30 个可空字段传 `null` ⇒ **必须放行**（回归 B1 的守卫）；
+- **非可空但非必填**字段传 `null` ⇒ **必须拒**（这正是删除豁免后的新口径；真实 schema
+  上不可达，用合成 schema 钉）；
+- 根节点 `null` / 数组元素 `null` / 必填字段 `null` ⇒ **必须拒**（H1 / H2 / 必填边界）。
 """
 
 from __future__ import annotations
@@ -214,49 +223,66 @@ def test_tsp_driver_local_tools_carry_new_schema() -> None:
 
 
 # --------------------------------------------------------------------------- #
-# ② 分流判据（本文件的核心）：**同一份 schema、同一个字段**，两条入口给相反结论
+# ② 同口径判据（本文件的核心）：**同一份 schema、同一个字段**，两条入口给**相同**结论
 # --------------------------------------------------------------------------- #
 
 
-def test_null_policy_is_decided_by_schema_source_not_by_requiredness() -> None:
-    """同一个「非必填但 schema 无 null」的字段：本地拒、外部放行。
+def test_both_entry_points_are_strict_about_null() -> None:
+    """**两条入口同口径**：schema 没声明 `null` 的字段传 `null`，本地与外部都必须拒。
 
-    ⚠️ 这是分辨「按来源分流」与「按必填分流」的关键一条：
+    ⚠️ 这条钉的是「不再按 schema 来源分流」这一新口径（#461 删除 `_is_ignorable_null`
+    后的正面判据）。历史三色（保留在 docstring 里，避免下一个人误以为要改回去）：
 
-    - 旧实现（基线）：两条入口都**放行**；
-    - #195 首版（被 B1 打回）：两条入口都**拒**；
-    - 现在：本地**拒**（schema 能表达 null，不该放）、外部**放行**（schema 表达不了）。
+    - B1 之前（基线 `e2d63303`）：两条入口都**放行**（豁免按「是否必填」切）；
+    - `#195` 首版（B1 打回）：两条入口都**拒**，但当时外部 schema 确实表达不出 null，
+      所以按来源分流是正解；
+    - `#461` 之后：外部 schema 已能表达 nullability ⇒ 两条入口**都严格**。
 
-    只断言一侧会漏掉「两条入口行为相同」的错误实现。
+    只断言一侧会漏掉「两条入口行为不同」的实现；也正因如此，旧口径下的
+    「本地拒 / 外部放行」现在必须反过来——这是**口径变更**，不是迁就失败。
     """
 
-    # 本地路径：`create_task.description` 是 `str` + 有默认值 ⇒ schema 无 null ⇒ 必须拒
+    # `create_task.description` 是 `str` + 有默认值 ⇒ 生成的 schema 里 `type: "string"`，
+    # 不含 null；同一份 schema 喂给两条入口，结论必须一致。
     local = funcCore.get_func_tool("create_task")
     assert local is not None
+    args = {"title": "t", "stages": [38], "description": None}
+
     local_rejected = toolArgsValidation.validate_tool_args(
-        "create_task",
-        {"title": "t", "stages": [38], "description": None},
-        func=local.callable,
+        "create_task", args, func=local.callable,
     )
     assert local_rejected is not None, "本地路径未拦住 create_task.description=null"
     assert local_rejected.get("error_code") == toolArgsValidation.INVALID_TOOL_ARGS
 
-    # 外部路径：拿到同一份「表达不出 null」的 schema ⇒ 必须放行（否则就是 B1）
     local_schema = toolArgsValidation.get_tool_parameters_schema("create_task", local.callable)
     assert local_schema is not None
-    external_accepted = toolArgsValidation.validate_tool_args(
-        "create_task",
-        {"title": "t", "stages": [38], "description": None},
-        schema=local_schema,
+    assert local_schema["properties"]["description"].get("type") == "string", local_schema[
+        "properties"
+    ]["description"]
+    external_rejected = toolArgsValidation.validate_tool_args(
+        "create_task", args, schema=local_schema,
     )
-    assert external_accepted is None, (
-        "外部 schema 路径把「非必填字段整体 null」拒了 —— 这是 B1 的形态："
-        f"{external_accepted}"
+    assert external_rejected is not None, (
+        "外部路径仍按「来源」分流（非必填字段 null 被放行）—— #461 已删除该豁免"
     )
+    assert external_rejected.get("error_code") == toolArgsValidation.INVALID_TOOL_ARGS
+
+    # 互锁（反向）：schema **声明了** null 的字段，两条入口都必须放行 ——
+    # 否则「删豁免」会被实现成「外部一律拒 null」，把对端合法写法重新打成 B1。
+    accept_args = {"title": "t", "stages": [38], "depends_on": None}
+    assert local_schema["properties"]["depends_on"]["type"] == ["array", "null"], local_schema[
+        "properties"
+    ]["depends_on"]
+    assert toolArgsValidation.validate_tool_args(
+        "create_task", accept_args, func=local.callable,
+    ) is None
+    assert toolArgsValidation.validate_tool_args(
+        "create_task", accept_args, schema=local_schema,
+    ) is None
 
 
 # --------------------------------------------------------------------------- #
-# ③ 真实 gtsp schema：26 个字段传 null 必须放行（B1 的正面判据）
+# ③ 真实 gtsp schema：30 个可空字段传 null 必须放行（B1 的正面判据）
 # --------------------------------------------------------------------------- #
 
 
@@ -301,7 +327,9 @@ def test_gtsp_schema_nullable_fields_match_b1_list(gtsp_tools) -> None:
 
     它**按设计红了**：`#456` 把 TeamAgent 对齐到新 gtsp（TSP dev `4979554`）后，schema 里
     30 个可选参数变成 `type: [T, "null"]`。这正是当初写这条判据要等的那一天 ——
-    「保留 null 豁免」的理由已弱化，`_is_ignorable_null` 是否还必要已另立单评估（`#461`）。
+    「保留 null 豁免」的理由已弱化；`#461` 评估后确认豁免在真实 schema 上**一次都不生效**
+    （56 条输入差异 0、计数器返回 True 0/26 次），**已删除**（依据见本文件头与
+    `docs/tech/12_common/tool_args_validation.md` §5）。
 
     ## 本判据现在守什么（单向 → 双向）
 
@@ -336,7 +364,7 @@ def test_gtsp_schema_nullable_fields_match_b1_list(gtsp_tools) -> None:
 
 
 # --------------------------------------------------------------------------- #
-# ④ 反面：豁免恢复不许把 H1/H2 一起放回来
+# ④ 反面：删豁免 ≠ 放宽 —— H1 / H2 / 必填边界仍必须拒
 # --------------------------------------------------------------------------- #
 
 
@@ -368,6 +396,75 @@ def test_external_schema_still_rejects_element_level_null(gtsp_schemas) -> None:
     )
     assert result is not None, "外部路径放过了元素级 null（H2 回潮）"
     assert result.get("error_code") == toolArgsValidation.INVALID_TOOL_ARGS
+
+
+def test_external_schema_rejects_null_for_non_nullable_optional_field() -> None:
+    """**删除豁免后唯一会变的那一格**：非可空但非必填的字段传 `null` ⇒ 拒。
+
+    为什么这条必须用**合成 schema**：真实 gtsp schema 的 43 个 property 里
+    「非必填但不可空」= **0 个**（实测，见文件头），这一格在真实 fixture 上**没有样本**。
+    而它恰恰是「删掉豁免」唯一会改变结论的输入类 —— 不钉住的话，将来真出现这类字段时
+    （或有人把豁免加回来）没人会发现。
+
+    三个互锁，缺一条都可能做出错实现：
+    - 传 `null` ⇒ 拒（豁免不能再放行）；
+    - **省略**该字段 ⇒ 放行（拒的是 `null`，不是「可选」这个属性）；
+    - 同一份 schema 把该字段声明成 `type: [T, "null"]` ⇒ 放行（拒的依据是 schema，
+      不是「外部一律拒非必填 null」这种粗实现）。
+    """
+
+    schema = {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string"},
+            "max_depth": {"type": "integer", "description": "可省略，但不可为 null"},
+        },
+        "required": ["path"],
+    }
+    assert "max_depth" not in schema["required"]
+
+    rejected = toolArgsValidation.validate_tool_args(
+        "synthetic_read", {"path": "x", "max_depth": None}, schema=schema,
+    )
+    assert rejected is not None, (
+        "非可空但非必填的字段传 null 被放行了 —— `_is_ignorable_null` 又回来了（#461 已删）"
+    )
+    assert rejected.get("error_code") == toolArgsValidation.INVALID_TOOL_ARGS
+
+    assert toolArgsValidation.validate_tool_args(
+        "synthetic_read", {"path": "x"}, schema=schema,
+    ) is None, "省略可选字段被拒了（拒的应是 null，不是可选性）"
+
+    nullable = json.loads(json.dumps(schema))
+    nullable["properties"]["max_depth"]["type"] = ["integer", "null"]
+    assert toolArgsValidation.validate_tool_args(
+        "synthetic_read", {"path": "x", "max_depth": None}, schema=nullable,
+    ) is None, "schema 声明了可空却被拒 —— 删豁免被实现成了「外部一律拒 null」"
+
+
+def test_gtsp_nullable_enum_accepts_null(gtsp_schemas) -> None:
+    """`enum` 型可选字段（第 5 类输入）：`execute_bash.timeout_action` 的 null 必须放行。
+
+    gtsp 对 `enum` 型可选字段用 `enum: [..., null]` + `type: [string, null]` 双写
+    （不是 `anyOf`），null 靠 `enum` 与 `type` 两支同时成立才合法。这条钉两件事：
+    - null ⇒ 放行（否则删豁免后会把对端合法写法打成 B1）；
+    - **非法枚举值仍拒**（互锁：不是「这个字段一律放行」）。
+    """
+
+    schema = gtsp_schemas["execute_bash"]
+    prop = schema["properties"]["timeout_action"]
+    assert prop["type"] == ["string", "null"], prop
+    assert None in prop["enum"], prop
+
+    assert toolArgsValidation.validate_tool_args(
+        "execute_bash", {"command": "echo hi", "timeout_action": None}, schema=schema,
+    ) is None, "timeout_action=null 被拒了（删豁免误伤对端合法写法）"
+
+    bad = toolArgsValidation.validate_tool_args(
+        "execute_bash", {"command": "echo hi", "timeout_action": "nope"}, schema=schema,
+    )
+    assert bad is not None, "非法枚举值被放行了"
+    assert bad.get("error_code") == toolArgsValidation.INVALID_TOOL_ARGS
 
 
 # --------------------------------------------------------------------------- #
@@ -412,7 +509,26 @@ async def test_tsp_execute_rejects_illegal_null_before_crossing_process_boundary
     assert result.get("error_code") == toolArgsValidation.INVALID_TOOL_ARGS, result
     driver._client.call_tool.assert_not_called()
 
-    # 对照：同一工具的非必填字段 null ⇒ 放行并真的调用（不是「一律拦」）
+    # 对照（#461 换靶）：非必填字段 null **不再**因为「非必填」被放行 —— 这份 schema 里
+    # `depth` 是 `type: integer`（没说可空）⇒ 必须拒，且同样不得越过进程边界。
+    rejected_optional = await driver._execute_tsp_tool(
+        json.dumps({"path": "x", "depth": None}), _ctx("remote_read"),
+    )
+    assert rejected_optional.get("error_code") == toolArgsValidation.INVALID_TOOL_ARGS, (
+        rejected_optional,
+    )
+    driver._client.call_tool.assert_not_called()
+
+    # 反面互锁：schema **自己声明了**可空 ⇒ 放行并真的调用（删豁免不许退化成「一律拦」）
+    nullable_schema = {
+        "type": "object",
+        "properties": {
+            "path": {"type": "string"},
+            "depth": {"type": ["integer", "null"]},
+        },
+        "required": ["path"],
+    }
+    tool.function.parameters = nullable_schema  # type: ignore[assignment]
     await driver._execute_tsp_tool(json.dumps({"path": "x", "depth": None}), _ctx("remote_read"))
     driver._client.call_tool.assert_called_once()
 
