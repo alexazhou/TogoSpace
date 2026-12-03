@@ -16,7 +16,15 @@ from model.dbModel.gtScheduleJob import GtScheduleJob
 from model.dbModel.gtRoom import GtRoom
 from model.dbModel.gtTeam import GtTeam
 from model.dbModel.gtAgent import GtAgent
-from constants import MessageBusTopic, AgentStatus, ScheduleJobType, ScheduleJobStatus, ScheduleState
+from constants import (
+    MessageBusTopic,
+    AgentStatus,
+    RoomState,
+    ScheduleJobType,
+    ScheduleJobStatus,
+    ScheduleState,
+    SpecialAgent,
+)
 from util.configUtil.configTypes import TeamPreset
 from ...base import ServiceTestCase
 
@@ -65,6 +73,31 @@ def _make_scheduling_payload(room: roomService.ChatRoom, agent_id: int) -> dict:
         "need_scheduling": True,
         "current_turn_agent_id": agent_id,
     }
+
+
+def _make_scheduling_room(room_id: int, agent_id: int, *, max_rounds: int = 5) -> roomService.ChatRoom:
+    """构造一个「已处于 SCHEDULING、发言棒停在 agent_id 身上」的房间对象。
+
+    B318 窄窗口用例需要的是房间状态本身，不需要走过消息落库链路：
+    直接把调度器置为 SCHEDULING 并指定发言位，避免用例依赖 `add_message` 的副作用。
+    """
+    room = roomService.ChatRoom(
+        team=GtTeam(id=1, name=TEAM),
+        room=GtRoom(
+            id=room_id,
+            team_id=1,
+            name=f"r{room_id}",
+            type=roomService.RoomType.GROUP,
+            initial_topic="",
+            max_rounds=max_rounds,
+            agent_read_index=None,
+            updated_at=GtRoom._now(),
+            agent_ids=[agent_id],
+        ),
+    )
+    room._scheduler.set_current_speaker_index(0)
+    room._scheduler._state = RoomState.SCHEDULING
+    return room
 
 
 class TestSchedulerRun(ServiceTestCase):
@@ -556,27 +589,95 @@ class TestScheduleGate(ServiceTestCase):
             mock_task_manager.create_job.assert_awaited_once()
             alice.start_consumer_task.assert_not_called()
 
-    async def test_start_scheduling_resumes_pending_jobs_for_non_failed_agents(self):
-        """房间全部恢复为 IDLE 时，start_scheduling 仍会唤醒存在可消费 PENDING 任务的非 FAILED Agent。"""
-        alice = _make_mock_agent("alice", agent_id=1)
+    async def test_start_scheduling_starts_agents_with_unfinished_jobs_including_failed(self):
+        """阶段 2：有未完成任务（PENDING / FAILED）的 Agent 都要拉起，含 FAILED；纯空闲 Agent 不拉起。
+
+        B318：启动/重载期的 FAILED 主要是进程重启打断的在飞任务，必须自动续跑；
+        与运行期 `_on_room_status_changed` 不拉起 FAILED 的契约互不冲突（两条各自有用例）。
+        """
+        alice = _make_mock_agent("alice", agent_id=1)  # IDLE + PENDING job
         alice.status = AgentStatus.IDLE
-        bob = _make_mock_agent("bob", agent_id=2)
+        bob = _make_mock_agent("bob", agent_id=2)  # FAILED + 中断的 FAILED job
         bob.status = AgentStatus.FAILED
-        charlie = _make_mock_agent("charlie", agent_id=3)
+        charlie = _make_mock_agent("charlie", agent_id=3)  # 无未完成任务
         charlie.status = AgentStatus.IDLE
 
         await scheduler.startup()
         _force_schedule_running()
 
-        async def _has_consumable(aid: int) -> bool:
-            return aid in (1, 2)
-
         with patch("service.schedulerService.chat_room.activate_rooms", new_callable=AsyncMock) as mock_activate, \
+             patch("service.schedulerService.chat_room.get_all_rooms", return_value=[]), \
              patch("service.schedulerService.agentService.get_all_agents", return_value=[alice, bob, charlie]), \
-             patch("service.schedulerService.gtScheduleJobManager.has_consumable_job", side_effect=_has_consumable):
+             patch(
+                 "service.schedulerService.gtScheduleJobManager.get_agent_ids_with_unfinished_jobs",
+                 new_callable=AsyncMock,
+                 return_value={1, 2},
+             ) as mock_unfinished:
             await scheduler.start_scheduling(team_name=None)
 
         mock_activate.assert_awaited_once_with(None)
+        # 一次批量查询覆盖全部 Agent（不是 n 次单 Agent 往返）
+        mock_unfinished.assert_awaited_once_with([1, 2, 3])
         alice.start_consumer_task.assert_called_once_with()
-        bob.start_consumer_task.assert_not_called()
+        bob.start_consumer_task.assert_called_once_with()
         charlie.start_consumer_task.assert_not_called()
+
+    async def test_start_scheduling_backfills_missing_room_job_and_starts_turn_agent(self):
+        """窄窗口：房间已 SCHEDULING 但 schedule_jobs 无对应记录时，启动期要补建任务并拉起该 Agent。"""
+        alice = _make_mock_agent("alice", agent_id=1)
+        room = _make_scheduling_room(room_id=11, agent_id=1)
+
+        await scheduler.startup()
+        _force_schedule_running()
+
+        with patch("service.schedulerService.chat_room.activate_rooms", new_callable=AsyncMock), \
+             patch("service.schedulerService.chat_room.get_all_rooms", return_value=[room]), \
+             patch("service.schedulerService.agentService.get_all_agents", return_value=[alice]), \
+             patch("service.schedulerService.gtScheduleJobManager") as mock_task_manager:
+            mock_task_manager.has_pending_room_job = AsyncMock(return_value=False)
+            mock_task_manager.create_job = AsyncMock()
+            mock_task_manager.get_agent_ids_with_unfinished_jobs = AsyncMock(return_value={1})
+
+            await scheduler.start_scheduling(team_name=None)
+
+        mock_task_manager.has_pending_room_job.assert_awaited_once_with(1, 11, include_failed=True)
+        mock_task_manager.create_job.assert_awaited_once_with(
+            1, ScheduleJobType.ROOM_MESSAGE, {"room_id": 11},
+        )
+        alice.start_consumer_task.assert_called_once_with()
+
+    async def test_ensure_scheduling_room_jobs_does_not_duplicate_existing_job(self):
+        """幂等：房间已有同房 PENDING/FAILED 任务时不得重复补建（否则每次启动都多一条空转）。"""
+        room = _make_scheduling_room(room_id=12, agent_id=1)
+
+        await scheduler.startup()
+
+        with patch("service.schedulerService.chat_room.get_all_rooms", return_value=[room]), \
+             patch("service.schedulerService.gtScheduleJobManager") as mock_task_manager:
+            mock_task_manager.has_pending_room_job = AsyncMock(return_value=True)
+            mock_task_manager.create_job = AsyncMock()
+
+            await scheduler._ensure_scheduling_room_jobs(team_name=None)
+
+        mock_task_manager.create_job.assert_not_called()
+
+    async def test_ensure_scheduling_room_jobs_skips_idle_room_and_special_agent_turn(self):
+        """只处理 SCHEDULING 房间；发言棒停在特殊 Agent（OPERATOR/SYSTEM）时也不补单。"""
+        idle_room = _make_scheduling_room(room_id=13, agent_id=1)
+        idle_room._scheduler._state = RoomState.IDLE
+        operator_room = _make_scheduling_room(room_id=14, agent_id=int(SpecialAgent.OPERATOR.value))
+
+        await scheduler.startup()
+
+        with patch(
+            "service.schedulerService.chat_room.get_all_rooms",
+            return_value=[idle_room, operator_room],
+        ), patch("service.schedulerService.gtScheduleJobManager") as mock_task_manager:
+            mock_task_manager.has_pending_room_job = AsyncMock(return_value=False)
+            mock_task_manager.create_job = AsyncMock()
+
+            await scheduler._ensure_scheduling_room_jobs(team_name=None)
+
+        mock_task_manager.has_pending_room_job.assert_not_called()
+        mock_task_manager.create_job.assert_not_called()
+

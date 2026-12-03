@@ -179,7 +179,12 @@ class TestTurnScheduling(ServiceTestCase):
             )
 
     async def test_activate_restored_scheduling_room_resumes_at_persisted_speaker(self):
-        """停机前处于 SCHEDULING（speaker_index 非空）的房间，重启激活后应从持久化发言位恢复调度。"""
+        """停机前处于 SCHEDULING（speaker_index 非空）的房间，重启激活后应从持久化发言位恢复状态。
+
+        B318：激活只还原房间状态并广播状态同步，**不置 need_scheduling=True**——
+        启动/重载期的任务对齐与 Agent 拉起由 `schedulerService.start_scheduling`
+        的两阶段统一完成，房间侧不再借运行期事件路径派发调度。
+        """
         from dal.db import gtRoomManager
 
         await self.create_room(TEAM, "sched_restore_r", ["alice", "bob"], max_rounds=5)
@@ -209,7 +214,7 @@ class TestTurnScheduling(ServiceTestCase):
                 gt_room=restored.gt_room,
                 state=RoomState.SCHEDULING,
                 current_turn_agent_id=bob_id,
-                need_scheduling=True,
+                need_scheduling=False,
                 agent_read_index={},
             )
 
