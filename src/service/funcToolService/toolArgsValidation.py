@@ -241,25 +241,6 @@ def _truncate(text: str) -> str:
     return truncate(text)
 
 
-def _is_ignorable_null(error: ValidationError, schema: Dict[str, Any]) -> bool:
-    """单个参数整体传 `null` 时报的错在这里放过，只对 `schema=` 传进来的外部 schema 生效。
-
-    放过范围一放宽，用户就会看到数据库原样抛出的 `NOT NULL constraint failed`；放宽到数组元素上，`{"tags": [null]}` 这种非法参数会直接发给 TSP 远端。只有对方给的 schema 说不清「这个字段能不能是 null」时才有必要放过，本仓库的 schema 由 TypeAdapter 生成、已经写清，所以 `func=` 路径一律严格。
-
-    唯一不能动的是 `len(error.absolute_path) != 1` 这一支直接返回 `False`；改完跑 `tests/unit/service/funcToolService/test_tool_schema_nullable_tsp.py`，判据表与两次打回的实测见 `docs/tech/12_common/tool_args_validation.md`。"""
-
-    if error.instance is not None or error.validator not in ("type", "enum"):
-        return False
-    path = list(error.absolute_path)
-    if len(path) != 1:
-        # 0 = 根节点（H1）；≥2 = 容器元素级（H2）。两者都不是「单个非必填字段」。
-        return False
-    required = schema.get("required") or []
-    if path[0] in required:
-        return False
-    return True
-
-
 def _describe_additional_properties(error: ValidationError) -> Optional[str]:
     """把 `additionalProperties: false` 的校验错误翻译成「多了哪些未知参数 + 支持哪些参数」。
 
@@ -370,15 +351,19 @@ def validate_tool_args(
 ) -> Optional[Dict[str, Any]]:
     """校验一次 tool call 的参数：通过返回 `None`，不通过返回 `{"success": False, "error_code": "invalid_tool_args", ...}`。
 
-    放不放行取决于 schema 从哪来：`func=` 的由本仓库生成、写清了能不能为 null，一律严格；`schema=` 的由对端提供、说不清，才用 `_is_ignorable_null` 放过单个参数整体为 null。看的是「有没有传 `schema`」，不是「字段是否必填」——把它收紧，`read_file{encoding: null}` / `grep_search{path: null}` 这种 gtsp 本体实测 ACCEPT 的写法会被整批拒掉（38 报的阻断项 B1）。
+    **两条入口同一口径：一律按 schema 严格判**——`null` 合法与否只由 schema 说了算，
+    不管这份 schema 来自 `func=`（本仓库生成）还是 `schema=`（对端传入）。
 
-    改完跑 `tests/unit/service/funcToolService/test_tool_schema_nullable_tsp.py`；两条路径的分流表与参数语义见 `docs/tech/12_common/tool_args_validation.md`。"""
+    这里曾经有一条 `_is_ignorable_null` 豁免（`schema=` 路径下放过「非必填字段整体为 null」），
+    理由是「对端的 schema 生成器表达不出 nullability，严格会误杀 `read_file{encoding: null}`
+    这类对端合法的写法」（38 报的阻断项 B1）。**#461 评估后删除**：gtsp 升到能表达 null 之后，
+    真实 schema 的 43 个 property 里「非必填但不可空」已经是 **0 个**，那条豁免在 56 条 null
+    注入输入上一次都不生效（计数器实测返回 True 0/26 次）；留着它只会静默放过将来出现的
+    「非可空 · 非必填」字段的 null，属漏报。评估依据与三色读数见
+    `docs/tech/12_common/tool_args_validation.md` §5。
 
-    # ⚠️ 分流依据必须是「schema 从哪来」，不能看「字段是否必填」。
-    # `schema is None` 进来时才是本地路径（下面用 `func` 现取 schema）；
-    # 外部传入的 schema 不豁免的话，gtsp 那 26 个「非必填但 schema 无 null」字段
-    # 传 null 会全部被拒 —— 而 gtsp 本体实测接受它们，属新误杀（38 的阻断项 B1）。
-    is_external_schema = schema is not None
+    判据：`tests/unit/service/funcToolService/test_tool_schema_nullable_tsp.py`。
+    """
 
     if schema is None:
         if func is None:
@@ -394,9 +379,6 @@ def validate_tool_args(
         return None
 
     errors = list(validator.iter_errors(args))
-    if is_external_schema:
-        # 外部 schema：保留豁免（其生成器不归本仓库管，表达不出 null）。
-        errors = [error for error in errors if not _is_ignorable_null(error, schema)]
     if not errors:
         return None
 

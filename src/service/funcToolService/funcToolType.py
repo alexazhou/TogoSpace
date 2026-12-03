@@ -148,7 +148,7 @@ def _type_adapter_json_schema(python_type: Any) -> Dict[str, Any]:
     `_is_ignorable_null` 豁免兜住 —— 那条豁免同时把 19 个**注解不含 None**
     的字段（`create_task.description` 等）的 null 也放行了，最终一路撞到
     `NOT NULL constraint failed`。用 TypeAdapter 后 nullability 直接进 schema，
-    豁免的前提消失（豁免已在本单删除）。
+    豁免的前提消失（本地路径豁免在 #195 删除；外部路径的残留豁免在 #461 删除）。
 
     两个例外保持原有语义（有既有用例钉住，不许静默变成别的东西）：
     - 裸 `list`：TypeAdapter 会给 `{"type":"array","items":{}}`，即「元素类型未知」，
