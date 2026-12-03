@@ -141,6 +141,9 @@ class ChatRoom:
     def cancel_current_turn(self) -> None:
         self._scheduler.cancel_current_turn()
 
+    async def persist_state(self) -> None:
+        await self._scheduler.persist_state()
+
     async def activate_scheduling(self) -> bool:
         if self._scheduler.state != RoomState.INIT:
             return False
@@ -153,14 +156,12 @@ class ChatRoom:
         )
 
         if not self.messages:
+            self._scheduler.enter_idle_from_init()
             content = await self.build_initial_system_message()
-            agent = await gtAgentManager.get_agent_by_id(self.SYSTEM_MEMBER_ID)
-            msg = GtRoomMessage(room_id=self.room_id, sender_id=self.SYSTEM_MEMBER_ID,
-                                content=content, send_time=datetime.now())
-            msg.sender_display_name = agent.display_name
-            await self._store.append_and_assign_seq(msg, publish=True)
+            await self.add_message(self.SYSTEM_MEMBER_ID, content)
+        else:
+            self._scheduler.activate()
 
-        self._scheduler.activate()
         logger.info("[%s] 房间激活: INIT -> %s (agents=%d, max_rounds=%d)",
                      self.key, self._scheduler.state.name, len(self._agent_ids), self._max_rounds)
         return True
@@ -234,7 +235,8 @@ class ChatRoom:
         # 因为 on_message 在「非 SCHEDULING / IDLE 唤醒」分支会清空本轮记录；否则此处会被它擦掉。
         # finish_action 的判定读这条记录，而不是 `current_turn_has_content`（后者是「调度器当前
         # turn 有没有内容」，房间不在该 agent 的 turn 上时会假 False，造成误报）。
-        self._scheduler.mark_spoken(sender_id)
+        if sender_id != self.SYSTEM_MEMBER_ID:
+            self._scheduler.mark_spoken(sender_id)
 
         if state == RoomState.INIT:
             return

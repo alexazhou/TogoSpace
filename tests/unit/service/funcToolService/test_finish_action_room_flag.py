@@ -64,6 +64,8 @@ def _chat_room(agent_ids: List[int], room_type: RoomType = RoomType.PRIVATE) -> 
     room._runtime_state_ready = True
     room._store.append_and_assign_seq = AsyncMock()
     room._store.get_read_index = MagicMock(return_value={})
+    # 测试本轮发言/交棒语义的前置条件：房间处于从 0 号位开始的活跃轮次
+    room.rebuild_state_from_history(0)
     return room
 
 

@@ -195,7 +195,7 @@ class JobConsumer:
                     raise  # 非人工停止（hot reload / 服务关闭），保持原有穿透行为
                 self._cancel_requested = False
                 logger.info(f"Agent 任务被人工停止: {self.gt_agent.name}(agent_id={self.gt_agent.id}), job_id={claimed_job.id}")
-                await self._turn_runner.handle_cancel_turn()
+                await self._turn_runner.handle_cancel_turn(claimed_job)
                 await gtScheduleJobManager.update_job_status(claimed_job.id, ScheduleJobStatus.CANCELLED, error_message="cancelled by user")
                 await agentActivityService.add_activity(
                     gt_agent=self.gt_agent, activity_type=AgentActivityType.AGENT_STATE,

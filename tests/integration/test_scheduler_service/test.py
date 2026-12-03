@@ -516,3 +516,67 @@ class TestScheduleGate(ServiceTestCase):
         _force_schedule_running()
         scheduler.shutdown()
         assert scheduler.get_schedule_state() == ScheduleState.STOPPED
+
+    async def test_on_room_status_changed_skips_consumer_start_for_failed_agent(self):
+        """FAILED 状态的 Agent 收到房间调度事件时，只按需排队任务，不自动拉起消费协程重跑失败任务。"""
+        alice = _make_mock_agent("alice")
+        alice.status = AgentStatus.FAILED
+        room = roomService.ChatRoom(
+            team=GtTeam(id=1, name=TEAM),
+            room=GtRoom(
+                id=1,
+                team_id=1,
+                name="r1",
+                type=roomService.RoomType.GROUP,
+                initial_topic="",
+                max_rounds=0,
+                agent_read_index=None,
+                updated_at=GtRoom._now(),
+                agent_ids=[1],
+            ),
+        )
+        await scheduler.startup()
+        _force_schedule_running()
+
+        with patch("service.schedulerService.agentService.get_agent", return_value=alice), \
+             patch("service.schedulerService.gtScheduleJobManager") as mock_task_manager:
+            mock_task_manager.has_pending_room_job = AsyncMock(side_effect=[True, False])
+            mock_task_manager.create_job = AsyncMock()
+            msg = EventBusMessage(
+                topic=MessageBusTopic.ROOM_STATUS_CHANGED,
+                payload=_make_scheduling_payload(room, alice.gt_agent.id),
+            )
+            # 1) 已有同房 PENDING/FAILED 任务时：不重复创建，也不拉起 consumer
+            await scheduler._on_room_status_changed(msg)
+            mock_task_manager.create_job.assert_not_called()
+            alice.start_consumer_task.assert_not_called()
+
+            # 2) 其他房间新来的任务：正常落库排队，但仍不拉起 FAILED agent 的 consumer
+            await scheduler._on_room_status_changed(msg)
+            mock_task_manager.create_job.assert_awaited_once()
+            alice.start_consumer_task.assert_not_called()
+
+    async def test_start_scheduling_resumes_pending_jobs_for_non_failed_agents(self):
+        """房间全部恢复为 IDLE 时，start_scheduling 仍会唤醒存在可消费 PENDING 任务的非 FAILED Agent。"""
+        alice = _make_mock_agent("alice", agent_id=1)
+        alice.status = AgentStatus.IDLE
+        bob = _make_mock_agent("bob", agent_id=2)
+        bob.status = AgentStatus.FAILED
+        charlie = _make_mock_agent("charlie", agent_id=3)
+        charlie.status = AgentStatus.IDLE
+
+        await scheduler.startup()
+        _force_schedule_running()
+
+        async def _has_consumable(aid: int) -> bool:
+            return aid in (1, 2)
+
+        with patch("service.schedulerService.chat_room.activate_rooms", new_callable=AsyncMock) as mock_activate, \
+             patch("service.schedulerService.agentService.get_all_agents", return_value=[alice, bob, charlie]), \
+             patch("service.schedulerService.gtScheduleJobManager.has_consumable_job", side_effect=_has_consumable):
+            await scheduler.start_scheduling(team_name=None)
+
+        mock_activate.assert_awaited_once_with(None)
+        alice.start_consumer_task.assert_called_once_with()
+        bob.start_consumer_task.assert_not_called()
+        charlie.start_consumer_task.assert_not_called()

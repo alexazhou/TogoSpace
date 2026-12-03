@@ -126,3 +126,134 @@ class TestTurnScheduling(ServiceTestCase):
                 and c[1].get("need_scheduling")
             ]
             assert scheduling_calls == []
+
+    async def test_new_room_activate_persists_speaker_index(self):
+        """新建空房间首次激活时，初始系统消息走标准唤醒链路并将 speaker_index 持久化。"""
+        from constants import RoomType, SpecialAgent
+        from dal.db import gtRoomManager
+
+        await self.create_room(TEAM, "new_persist_r", ["OPERATOR", "alice"], room_type=RoomType.PRIVATE, max_rounds=-1)
+        room = roomService.get_room_by_key(f"new_persist_r@{TEAM}")
+        alice_id = await self._get_agent_id("alice")
+
+        await room.activate_scheduling()
+        assert room.state == RoomState.SCHEDULING
+        assert room.get_current_turn_agent_id() == alice_id
+
+        _, persisted_speaker = await gtRoomManager.get_room_state(room.room_id)
+        assert persisted_speaker == 1
+
+    async def test_activate_restored_idle_room_stays_idle_without_dispatch(self):
+        """停机前已进入 IDLE（speaker_index=None）的存量房间，重启激活后应直接恢复为 IDLE，不派发空转调度。"""
+        from dal.db import gtRoomManager
+
+        await self.create_room(TEAM, "idle_restore_r", ["alice", "bob"], max_rounds=5)
+        room = roomService.get_room_by_key(f"idle_restore_r@{TEAM}")
+        alice_id = await self._get_agent_id("alice")
+        bob_id = await self._get_agent_id("bob")
+
+        await room.activate_scheduling()
+        await room.handle_finish_request(alice_id)
+        await room.handle_finish_request(bob_id)
+        assert room.state == RoomState.IDLE
+        _, persisted_speaker = await gtRoomManager.get_room_state(room.room_id)
+        assert persisted_speaker is None
+
+        # 模拟重启：卸载房间后从 DB 重新加载并激活
+        await roomService.close_team_rooms(self.team_id)
+        await roomService.load_team_rooms(self.team_id)
+        restored = roomService.get_room_by_key(f"idle_restore_r@{TEAM}")
+        assert restored.state == RoomState.INIT
+
+        with patch("service.messageBus.publish") as mock_publish:
+            assert await restored.activate_scheduling() is True
+            assert restored.state == RoomState.IDLE
+            assert restored._current_speaker_index is None
+            mock_publish.assert_called_once_with(
+                MessageBusTopic.ROOM_STATUS_CHANGED,
+                gt_room=restored.gt_room,
+                state=RoomState.IDLE,
+                current_turn_agent_id=None,
+                need_scheduling=False,
+                agent_read_index={},
+            )
+
+    async def test_activate_restored_scheduling_room_resumes_at_persisted_speaker(self):
+        """停机前处于 SCHEDULING（speaker_index 非空）的房间，重启激活后应从持久化发言位恢复调度。"""
+        from dal.db import gtRoomManager
+
+        await self.create_room(TEAM, "sched_restore_r", ["alice", "bob"], max_rounds=5)
+        room = roomService.get_room_by_key(f"sched_restore_r@{TEAM}")
+        alice_id = await self._get_agent_id("alice")
+        bob_id = await self._get_agent_id("bob")
+
+        await room.activate_scheduling()
+        await room.add_message(alice_id, "hello bob")
+        await room.handle_finish_request(alice_id)
+        assert room.state == RoomState.SCHEDULING
+        assert room.get_current_turn_agent_id() == bob_id
+        _, persisted_speaker = await gtRoomManager.get_room_state(room.room_id)
+        assert persisted_speaker == 1
+
+        # 模拟重启：卸载房间后从 DB 重新加载并激活
+        await roomService.close_team_rooms(self.team_id)
+        await roomService.load_team_rooms(self.team_id)
+        restored = roomService.get_room_by_key(f"sched_restore_r@{TEAM}")
+
+        with patch("service.messageBus.publish") as mock_publish:
+            assert await restored.activate_scheduling() is True
+            assert restored.state == RoomState.SCHEDULING
+            assert restored.get_current_turn_agent_id() == bob_id
+            mock_publish.assert_called_once_with(
+                MessageBusTopic.ROOM_STATUS_CHANGED,
+                gt_room=restored.gt_room,
+                state=RoomState.SCHEDULING,
+                current_turn_agent_id=bob_id,
+                need_scheduling=True,
+                agent_read_index={},
+            )
+
+    async def test_idle_wakeup_via_finish_request_persists_speaker_index(self):
+        """私聊尾唤醒（IDLE 下调用 handle_finish_request）应将新的 speaker_index 持久化到 DB。"""
+        from constants import RoomType
+        from dal.db import gtRoomManager
+
+        await self.create_room(TEAM, "tail_wake_r", ["OPERATOR", "alice"], room_type=RoomType.PRIVATE, max_rounds=-1)
+        room = roomService.get_room_by_key(f"tail_wake_r@{TEAM}")
+        alice_id = await self._get_agent_id("alice")
+
+        await room.activate_scheduling()
+        await room.handle_finish_request(alice_id)
+        assert room.state == RoomState.IDLE
+        assert (await gtRoomManager.get_room_state(room.room_id))[1] is None
+
+        await room.handle_finish_request(room.OPERATOR_MEMBER_ID)
+        assert room.state == RoomState.SCHEDULING
+        assert (await gtRoomManager.get_room_state(room.room_id))[1] == 1
+
+    async def test_handle_cancel_turn_persists_speaker_index_null(self):
+        """用户手动停止 turn（handle_cancel_turn）应把房间切回 IDLE 并将 speaker_index=None 持久化。"""
+        from unittest.mock import AsyncMock, MagicMock
+        from constants import ScheduleJobType
+        from dal.db import gtRoomManager
+        from model.dbModel.gtScheduleJob import GtScheduleJob
+        from service.agentService.agentTurnRunner import AgentTurnRunner
+
+        await self.create_room(TEAM, "cancel_persist_r", ["alice", "bob"], max_rounds=5)
+        room = roomService.get_room_by_key(f"cancel_persist_r@{TEAM}")
+        alice_gt = await gtAgentManager.get_agent(self.team_id, "alice")
+        await room.activate_scheduling()
+        assert (await gtRoomManager.get_room_state(room.room_id))[1] == 0
+
+        runner = AgentTurnRunner(gt_agent=alice_gt, system_prompt="p")
+        runner.driver = MagicMock()
+        runner.driver.cancel_turn = AsyncMock()
+        runner._history.finalize_cancel_turn = AsyncMock()
+        # 模拟 run_task_turn finally 已清空 _current_room 后，通过 job 定位房间并落库 IDLE
+        job = GtScheduleJob(id=1, agent_id=alice_gt.id, job_type=ScheduleJobType.ROOM_MESSAGE, task_data={"room_id": room.room_id})
+
+        with patch("service.agentService.agentTurnRunner.agentActivityService.fail_started_activities", new=AsyncMock()):
+            await runner.handle_cancel_turn(job)
+
+        assert room.state == RoomState.IDLE
+        assert (await gtRoomManager.get_room_state(room.room_id))[1] is None

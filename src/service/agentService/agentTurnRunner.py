@@ -284,11 +284,17 @@ class AgentTurnRunner:
 
     # ─── Turn 运行方法 ──────────────────────────────────────
 
-    async def handle_cancel_turn(self) -> None:
-        """人工取消当前 turn 的收尾逻辑：driver 清理 → history 清理。"""
+    async def handle_cancel_turn(self, job: GtScheduleJob | None = None) -> None:
+        """人工取消当前 turn 的收尾逻辑：driver 清理 → room 停止并持久化 → history 清理。"""
         await self.driver.cancel_turn()
-        if self._current_room is not None:
-            self._current_room.cancel_current_turn()
+        target_room = self._current_room
+        if target_room is None and job is not None and job.job_type == ScheduleJobType.ROOM_MESSAGE:
+            room_id = (job.task_data or {}).get("room_id")
+            if room_id is not None:
+                target_room = roomService.get_room(room_id)
+        if target_room is not None:
+            target_room.cancel_current_turn()
+            await target_room.persist_state()
         await self._history.finalize_cancel_turn()
         await agentActivityService.fail_started_activities(self.gt_agent.id, error_message="cancelled by user")
 

@@ -23,6 +23,7 @@ class RoomScheduler:
     """
 
     OPERATOR_MEMBER_ID = int(SpecialAgent.OPERATOR.value)
+    SYSTEM_MEMBER_ID = int(SpecialAgent.SYSTEM.value)
 
     def __init__(
         self,
@@ -99,6 +100,7 @@ class RoomScheduler:
             self._turn_speakers.clear()
             self._state = RoomState.SCHEDULING
             next_id = self._advance_to_first_dispatchable()
+            await self.persist_state()
             if next_id is not None:
                 self.publish_status(next_id, need_scheduling=True)
             return True
@@ -131,8 +133,18 @@ class RoomScheduler:
             self.publish_status(next_id, need_scheduling=True)
         return True
 
+    def enter_idle_from_init(self) -> None:
+        """从 INIT 静默切到 IDLE（供空房间写入首条系统消息前解冻，不提前发多余广播）。"""
+        if self._state == RoomState.INIT:
+            self._state = RoomState.IDLE
+
     def activate(self) -> None:
-        """激活：退出 INIT → 找下一位可调度 Agent → 决定状态 → 发布。"""
+        """激活：退出 INIT 冻结态，按持久化的 speaker_index 还原为 IDLE 或 SCHEDULING。"""
+        if self._current_speaker_index is None:
+            self._state = RoomState.IDLE
+            self.publish_status(current_turn_agent_id=None, need_scheduling=False)
+            return
+
         self._state = RoomState.SCHEDULING
         next_id = self._advance_to_first_dispatchable()
         if next_id is not None:
@@ -154,7 +166,9 @@ class RoomScheduler:
         if self._state != RoomState.SCHEDULING:
             logger.info("检测到房间 %s 的活动 (agent=%s)，重置轮次计数器并唤醒房间",
                         self._key, gtAgentManager.get_agent_name(sender_id))
-            self._last_speaker_id = sender_id if sender_id != self.OPERATOR_MEMBER_ID else None
+            self._last_speaker_id = (
+                sender_id if sender_id not in (self.OPERATOR_MEMBER_ID, self.SYSTEM_MEMBER_ID) else None
+            )
             self._round_count = 0
             self._current_round_skipped_set = set()
             self.current_turn_has_content = False

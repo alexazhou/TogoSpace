@@ -3,8 +3,8 @@ import logging
 from service import messageBus
 from service.messageBus import EventBusMessage
 from service import agentService, roomService as chat_room, serviceUtil
-from dal.db import gtScheduleJobManager
-from constants import MessageBusTopic, ScheduleJobType, SpecialAgent, ScheduleState
+from dal.db import gtScheduleJobManager, gtTeamManager
+from constants import AgentStatus, MessageBusTopic, ScheduleJobType, SpecialAgent, ScheduleState
 from model.coreModel.serviceStatus import ServiceStatusInfo
 from model.dbModel.gtAgent import GtAgent
 from util import configUtil
@@ -131,7 +131,8 @@ async def _on_room_status_changed(msg: EventBusMessage) -> None:
     # 去重：检查数据库中是否已有该房间的 PENDING/FAILED 任务
     if await gtScheduleJobManager.has_pending_room_job(agent_id, room_id, include_failed=True):
         logger.debug(f"跳过重复任务创建: agent_id={agent_id}, room_id={room_id}")
-        agent.start_consumer_task()
+        if agent.status != AgentStatus.FAILED:
+            agent.start_consumer_task()
         return
 
     # 创建任务记录
@@ -141,7 +142,30 @@ async def _on_room_status_changed(msg: EventBusMessage) -> None:
         {"room_id": room_id},
     )
 
-    agent.start_consumer_task()
+    if agent.status != AgentStatus.FAILED:
+        agent.start_consumer_task()
+
+
+async def _resume_pending_agent_jobs(team_name: str | None = None) -> None:
+    """启动/恢复调度时，唤醒存在可消费 PENDING 任务的非 FAILED Agent。
+
+    房间无活跃轮次（speaker_index=None）时会直接恢复为 IDLE、不发房间调度事件；
+    停机前已落库的 PENDING 任务（如 TODO_TASK）在此处显式拉起消费协程。
+    """
+    agents = agentService.get_all_agents()
+    if not agents:
+        return
+    if team_name is not None:
+        team = await gtTeamManager.get_team(team_name)
+        if team is None:
+            return
+        agents = [a for a in agents if a.gt_agent.team_id == team.id]
+
+    for agent in agents:
+        if agent.status == AgentStatus.FAILED:
+            continue
+        if await gtScheduleJobManager.has_consumable_job(agent.gt_agent.id):
+            agent.start_consumer_task()
 
 
 async def start_scheduling(team_name: str | None = None) -> None:
@@ -150,6 +174,7 @@ async def start_scheduling(team_name: str | None = None) -> None:
         logger.info("调度闸门未开启，跳过房间激活: state=%s, team=%s", _schedule_state.value, team_name or "ALL")
         return
     await chat_room.activate_rooms(team_name)
+    await _resume_pending_agent_jobs(team_name)
     logger.info("开始调度完成: team=%s", team_name or "ALL")
 
 
