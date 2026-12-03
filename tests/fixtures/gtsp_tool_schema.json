@@ -1,7 +1,7 @@
 {
  "__provenance__": {
-  "binary_md5": "9b4928a125d19e004cb2baef0ce70767",
-  "dumped_at": "2026-11-28",
+  "binary_md5": "1e713e90d199fb139efb9f5c31c44fc9",
+  "dumped_at": "2026-12-04",
   "gtsp_version": "v0.6.0",
   "note": "真实远端 schema 快照；不由本仓库生成器产出",
   "source": "assets/execute/gtsp/gtsp-darwin-arm64 schema -o"
@@ -15,8 +15,12 @@
     "additionalProperties": false,
     "properties": {
      "depth": {
-      "description": "The maximum recursion depth. 0 means current directory only. Defaults to 0.",
-      "type": "integer"
+      "description": "The maximum recursion depth. 0 means current directory only. Defaults to 0. Use a decimal integer such as 2; an exactly equal decimal or exponent form (2.0, 2e0) is converted losslessly, while non-integral values (2.5) are rejected.",
+      "type": [
+       "integer",
+       "null"
+      ],
+      "x-gtsp-strict-integer": true
      },
      "dir_path": {
       "description": "The path to the directory to list.",
@@ -27,15 +31,25 @@
       "items": {
        "type": "string"
       },
-      "type": "array"
+      "type": [
+       "array",
+       "null"
+      ]
      },
      "limit": {
-      "description": "Maximum number of items to return. Defaults to 50. Increase if results are truncated.",
-      "type": "integer"
+      "description": "Maximum number of items to return. Defaults to 50. Increase if results are truncated. Use a decimal integer such as 2; an exactly equal decimal or exponent form (2.0, 2e0) is converted losslessly, while non-integral values (2.5) are rejected.",
+      "type": [
+       "integer",
+       "null"
+      ],
+      "x-gtsp-strict-integer": true
      },
      "recursive": {
       "description": "Whether to list subdirectories recursively. Defaults to false.",
-      "type": "boolean"
+      "type": [
+       "boolean",
+       "null"
+      ]
      }
     },
     "required": [
@@ -53,19 +67,30 @@
     "properties": {
      "encoding": {
       "description": "Optional: The file encoding to use. Defaults to utf-8.",
-      "type": "string"
+      "type": [
+       "string",
+       "null"
+      ]
      },
      "end_line": {
-      "description": "Optional: The 1-based line number to end reading at (inclusive). Defaults to the end of the file or 500 lines.",
-      "type": "integer"
+      "description": "Optional: The 1-based line number to end reading at (inclusive). Defaults to the end of the file or 500 lines. Use a decimal integer such as 2; an exactly equal decimal or exponent form (2.0, 2e0) is converted losslessly, while non-integral values (2.5) are rejected.",
+      "type": [
+       "integer",
+       "null"
+      ],
+      "x-gtsp-strict-integer": true
      },
      "file_path": {
       "description": "The path to the file to read.",
       "type": "string"
      },
      "start_line": {
-      "description": "Optional: The 1-based line number to start reading from. Defaults to 1.",
-      "type": "integer"
+      "description": "Optional: The 1-based line number to start reading from. Defaults to 1. Use a decimal integer such as 2; an exactly equal decimal or exponent form (2.0, 2e0) is converted losslessly, while non-integral values (2.5) are rejected.",
+      "type": [
+       "integer",
+       "null"
+      ],
+      "x-gtsp-strict-integer": true
      }
     },
     "required": [
@@ -105,7 +130,10 @@
      },
      "encoding": {
       "description": "Optional: The file encoding to use. Defaults to utf-8.",
-      "type": "string"
+      "type": [
+       "string",
+       "null"
+      ]
      },
      "file_path": {
       "description": "The path to the file to write.",
@@ -128,7 +156,10 @@
     "properties": {
      "allow_multiple": {
       "description": "Optional: If true, replace all occurrences of 'old_string'. Defaults to false.",
-      "type": "boolean"
+      "type": [
+       "boolean",
+       "null"
+      ]
      },
      "file_path": {
       "description": "The path to the file to modify.",
@@ -136,7 +167,10 @@
      },
      "instruction": {
       "description": "Optional: A brief description of the change.",
-      "type": "string"
+      "type": [
+       "string",
+       "null"
+      ]
      },
      "new_string": {
       "description": "The exact literal text to replace 'old_string' with.",
@@ -164,39 +198,66 @@
     "properties": {
      "case_sensitive": {
       "description": "Optional: Whether the search should be case-sensitive. Defaults to false.",
-      "type": "boolean"
+      "type": [
+       "boolean",
+       "null"
+      ]
      },
      "context": {
-      "description": "Optional: Number of context lines to return around each match.",
-      "type": "integer"
+      "description": "Optional: Number of context lines to return around each match. Use a decimal integer such as 2; an exactly equal decimal or exponent form (2.0, 2e0) is converted losslessly, while non-integral values (2.5) are rejected.",
+      "type": [
+       "integer",
+       "null"
+      ],
+      "x-gtsp-strict-integer": true
      },
      "exclude_pattern": {
       "description": "Optional: Glob pattern to exclude files or paths.",
-      "type": "string"
+      "type": [
+       "string",
+       "null"
+      ]
      },
      "fixed_strings": {
       "description": "Optional: If true, treat the pattern as a literal string. Defaults to false (regex).",
-      "type": "boolean"
+      "type": [
+       "boolean",
+       "null"
+      ]
      },
      "include_pattern": {
       "description": "Optional: Glob pattern to filter files (e.g., '*.go').",
-      "type": "string"
+      "type": [
+       "string",
+       "null"
+      ]
      },
      "max_matches_per_file": {
-      "description": "Optional: Maximum matches to return per individual file. Defaults to 10.",
-      "type": "integer"
+      "description": "Optional: Maximum matches to return per individual file. Defaults to 10. Use a decimal integer such as 2; an exactly equal decimal or exponent form (2.0, 2e0) is converted losslessly, while non-integral values (2.5) are rejected.",
+      "type": [
+       "integer",
+       "null"
+      ],
+      "x-gtsp-strict-integer": true
      },
      "path": {
       "description": "Optional: Subdirectory to search within. Defaults to the current directory. Returned match paths are relative to this directory.",
-      "type": "string"
+      "type": [
+       "string",
+       "null"
+      ]
      },
      "pattern": {
       "description": "The regex or literal pattern to search for.",
       "type": "string"
      },
      "total_max_matches": {
-      "description": "Optional: Maximum total matches to return across all files. Defaults to 100.",
-      "type": "integer"
+      "description": "Optional: Maximum total matches to return across all files. Defaults to 100. Use a decimal integer such as 2; an exactly equal decimal or exponent form (2.0, 2e0) is converted losslessly, while non-integral values (2.5) are rejected.",
+      "type": [
+       "integer",
+       "null"
+      ],
+      "x-gtsp-strict-integer": true
      }
     },
     "required": [
@@ -214,11 +275,17 @@
     "properties": {
      "case_sensitive": {
       "description": "Optional: Whether the glob search should be case-sensitive. Defaults to false.",
-      "type": "boolean"
+      "type": [
+       "boolean",
+       "null"
+      ]
      },
      "path": {
       "description": "The directory to search in. If not specified, the current working directory will be used. Returned matches are relative to this directory. IMPORTANT: Omit this field to use the default directory. DO NOT enter \"undefined\" or \"null\" - simply omit it for the default behavior. Must be a valid directory path if provided.",
-      "type": "string"
+      "type": [
+       "string",
+       "null"
+      ]
      },
      "pattern": {
       "description": "The glob pattern to match against (e.g., 'src/**/*.go').",
@@ -244,23 +311,37 @@
      },
      "description": {
       "description": "Optional: A brief description of the command's purpose.",
-      "type": "string"
+      "type": [
+       "string",
+       "null"
+      ]
      },
      "run_in_background": {
       "description": "Optional: Start the process immediately in the background and return a process_id right away, without waiting. Unlike setting task_timeout=0 (which falls back to the default 180s and only promotes to background if the command is still running then), this never blocks. Defaults to false.",
-      "type": "boolean"
+      "type": [
+       "boolean",
+       "null"
+      ]
      },
      "task_timeout": {
-      "description": "Optional: Timeout in seconds (default 180s). When the command exceeds this timeout, the action taken depends on 'timeout_action'. Set to 0 to use the default timeout.",
-      "type": "integer"
+      "description": "Optional: Timeout in seconds (default 180s). When the command exceeds this timeout, the action taken depends on 'timeout_action'. Set to 0 to use the default timeout. Use a decimal integer such as 2; an exactly equal decimal or exponent form (2.0, 2e0) is converted losslessly, while non-integral values (2.5) are rejected.",
+      "type": [
+       "integer",
+       "null"
+      ],
+      "x-gtsp-strict-integer": true
      },
      "timeout_action": {
       "description": "Optional: Action to take when task_timeout expires. 'background' (default) promotes the process to background and returns a process_id. 'kill' terminates the process and returns partial output.",
       "enum": [
        "background",
-       "kill"
+       "kill",
+       null
       ],
-      "type": "string"
+      "type": [
+       "string",
+       "null"
+      ]
      }
     },
     "required": [
@@ -278,35 +359,57 @@
     "properties": {
      "block": {
       "description": "Whether to wait for process completion (and for surviving descendants to exit). Defaults to true.",
-      "type": "boolean"
+      "type": [
+       "boolean",
+       "null"
+      ]
      },
      "include_output": {
       "description": "Defaults to true. When false, no output is returned at all (zero-copy) and the cursors advance to the latest finalized position (committed bytes); use tail_lines or an earlier *_offset afterwards to read results.",
-      "type": "boolean"
+      "type": [
+       "boolean",
+       "null"
+      ]
      },
      "process_id": {
       "description": "The process ID returned by execute_bash (background start, timeout promotion, or sync handover). Opaque string, shape like proc_1.",
       "type": "string"
      },
      "stderr_offset": {
-      "description": "Explicit incremental read start for stderr (omit for the default tail mode).",
+      "description": "Explicit incremental read start for stderr (omit for the default tail mode). Use a decimal integer such as 2; an exactly equal decimal or exponent form (2.0, 2e0) is converted losslessly, while non-integral values (2.5) are rejected.",
       "minimum": 0,
-      "type": "integer"
+      "type": [
+       "integer",
+       "null"
+      ],
+      "x-gtsp-strict-integer": true
      },
      "stdout_offset": {
-      "description": "Explicit incremental read start for stdout (omit for the default tail mode). Page boundaries may fall inside a line; resume from the returned stdout_offset to concatenate pages byte-exactly.",
+      "description": "Explicit incremental read start for stdout (omit for the default tail mode). Page boundaries may fall inside a line; resume from the returned stdout_offset to concatenate pages byte-exactly. Use a decimal integer such as 2; an exactly equal decimal or exponent form (2.0, 2e0) is converted losslessly, while non-integral values (2.5) are rejected.",
       "minimum": 0,
-      "type": "integer"
+      "type": [
+       "integer",
+       "null"
+      ],
+      "x-gtsp-strict-integer": true
      },
      "tail_lines": {
-      "description": "Return at most the last N lines of both streams (values > 1000 are clamped). Mutually exclusive with stdout_offset/stderr_offset.",
+      "description": "Return at most the last N lines of both streams (values > 1000 are clamped). Mutually exclusive with stdout_offset/stderr_offset. Use a decimal integer such as 2; an exactly equal decimal or exponent form (2.0, 2e0) is converted losslessly, while non-integral values (2.5) are rejected.",
       "maximum": 1000,
       "minimum": 1,
-      "type": "integer"
+      "type": [
+       "integer",
+       "null"
+      ],
+      "x-gtsp-strict-integer": true
      },
      "timeout": {
-      "description": "Max wait time in ms when block:true. Defaults to 30000, values > 60000 are clamped to 60000, values <= 0 return immediately. Note: actual effective wait time is also limited by the client's transport request timeout (typically 30-65s); if you need to wait longer, use block:false and poll repeatedly.",
-      "type": "integer"
+      "description": "Max wait time in ms when block:true. Defaults to 30000, values > 60000 are clamped to 60000, values <= 0 return immediately. Note: actual effective wait time is also limited by the client's transport request timeout (typically 30-65s); if you need to wait longer, use block:false and poll repeatedly. Use a decimal integer such as 2; an exactly equal decimal or exponent form (2.0, 2e0) is converted losslessly, while non-integral values (2.5) are rejected.",
+      "type": [
+       "integer",
+       "null"
+      ],
+      "x-gtsp-strict-integer": true
      }
     },
     "required": [
