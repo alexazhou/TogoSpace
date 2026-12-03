@@ -42,21 +42,25 @@ logger = logging.getLogger(__name__)
 # ---------------------------------------------------------------------------
 
 async def _is_claimed(task: GtAgentTask, stages: list) -> bool:
-    """任务是否已被认领开工。**全仓唯一判定入口**。
+    """**当前这一棒**是否已被认领（`stages[cursor] == ACTIVE`）。**全仓唯一判定入口**。
+
+    ⚠️ **判的是「当前棒是否被认领」；与 `_claimed_from_stages()`（判「任务是否曾开工」，供依赖
+    闸门用）是两个不同问题，不要合并。** 在「审核节点 `READY`、未认领」这个窗口里两者答案
+    本来就不同（当前棒未认领，但任务早开工了），合并任何一个都会造成权限或闸门错误。
 
     5 处消费点（`can_cancel`、`_apply_stage_update`、`hold` / `resume` / `cancel` 权限裁定、
     `agentTurnRunner` 注入模板的 `can_cancel`）必须同源调用本函数；任何一处再写
     `task.status not in (PENDING, TODO)` 都会与这里漂移（那正是 Bug ④ 的成因）。
 
-    **判据只看节点链，不看顶层状态**（#459，Operator 02:54：「`_is_claimed` 也应该从链的
-    数据判断」）：
+    **只看节点链、不看顶层状态，也不看游标是否越过首棒**（#459 定稿口径，小马哥 03:45）：
 
-    - 游标已越过首棒（`_effective_cursor > 0`）⇒ 首棒已通过 ⇒ 视为已开工；
-    - 否则当前节点 `ACTIVE` ⇒ 已认领；`READY` / `WAITING` ⇒ 未认领。
+    - 当前节点 `ACTIVE` ⇒ 这一棒已认领；`READY` / `WAITING` ⇒ 未认领；
+    - **不用 `cursor > 0` 作近似**：那是拿「任务开工过」当「当前棒被认领」用，一旦引入
+      `READY` 这个「轮到但未开工」态，近似就失真——交棒未认领期间创建人会失去取消权
+      （权限漂到审核人），而任务单要求的是「创建人保权」。
 
     为什么必须删掉 status 分支：`REVIEWING` 在 #459 之后有**两种**来源——审核节点
-    `ACTIVE`（审核人已接手）与审核节点 `READY`（刚交棒、未认领）。用状态反推「已开工」
-    必然会把这二者混为一谈。节点链本身没有这个歧义，所以真值只能来自链。
+    `ACTIVE`（审核人已接手）与审核节点 `READY`（刚交棒、未认领）。用状态反推必然混为一谈。
 
     顶层状态仍是闸门语义（`CANCELLED` / `ON_HOLD`）的唯一载体——那两个推不出来，由调用方
     先用 `task.status` 各自挡掉（`can_cancel` / `_apply_task_action` 都是这么做的）。
@@ -68,8 +72,6 @@ async def _is_claimed(task: GtAgentTask, stages: list) -> bool:
     if not stages:
         return True
     cursor = _effective_cursor(task, stages)
-    if cursor > 0:
-        return True
     return _stage_field(stages[cursor], "stage_status") == StageStatus.ACTIVE
 
 
@@ -228,7 +230,16 @@ def _status_from_stages(stages: list) -> TaskStatus:
 
 
 def _claimed_from_stages(stages: list) -> bool:
-    """只看节点链：当前节点是否已被认领（`ACTIVE`，或游标已越过首棒）。"""
+    """**任务是否曾开工**（当前节点 `ACTIVE`，或游标已越过首棒）——只给依赖闸门用。
+
+    ⚠️ 判的是「任务开工过没有」，**不是**「当前这一棒是否被认领」；后者见
+    `_is_claimed()`。在「审核节点 `READY`、未认领」这个窗口里**两者答案可以不同**
+    （本函数 `True`、`_is_claimed()` `False`），不要合并。
+
+    为什么这里必须保留 `cursor > 0 ⇒ True`：依赖闸门（`_derive_task_status`）的语义是
+    「已经有棒传过手的任务，不许被新加的未完成依赖打回 `PENDING`」。交棒本身就证明开工过，
+    与「当前棒有没有人认领」无关——若这里也改成只看当前节点，在途任务会被依赖变更打回待办。
+    """
     if not stages:
         return False
     cursor = _cursor_from_stages(stages)
@@ -1777,14 +1788,19 @@ async def _apply_stage_update(
                 "error_code": "invalid_stages",
             }
         target_node_type = _stage_field(stages[remove_stage_index], "node_type")
-        # REVIEW 红线：**认领之后任何人均不可删除**（认领前创建人仍可纠正建错的流程）。
+        # REVIEW 红线：**任务开工之后任何人均不可删除**（开工前创建人仍可纠正建错的流程）。
         # 本条身份无关、先于权限闸门判定：否则非法调用者只会拿到「你没有删除权」，
         # 红线那条错误码永远不出现，红线是否还生效就失去观测点。
-        if target_node_type == StageNodeType.REVIEW and claimed:
+        #
+        # 判据用 `_claimed_from_stages`（任务是否曾开工），**不是** `_is_claimed`（当前棒是否被认领）：
+        # 交棒到审核节点、审核人还没认领的窗口里，同一条链上前一棒已 APPROVED ⇒ 审批承诺已经
+        # 发出，删掉 REVIEW 就是绕过审批；而 `_is_claimed` 在这个窗口必然为 False（#459 方案 A），
+        # 用它会让红线在窗口内失守（实测：判据退化成 permission_denied）。
+        if target_node_type == StageNodeType.REVIEW and _claimed_from_stages(stages):
             return {
                 "success": False,
                 "message": (
-                    f"不允许删除审核节点（stage_index={remove_stage_index}）：任务已认领，"
+                    f"不允许删除审核节点（stage_index={remove_stage_index}）：任务已开工，"
                     "删除 REVIEW 节点等于绕过审批，这是红线。需要更少审核请换人（reassign_stage），不能删。"
                 ),
                 "error_code": "cannot_remove_review_stage",
