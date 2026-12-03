@@ -92,8 +92,18 @@ function buildHeaders(path: string, extra: HeaderInit, jsonContentType: boolean)
   return headers;
 }
 
-/** 非 2xx 统一处理：解析错误体 → 401 触发 token 弹窗 → 代理不可用 → 全局错误提示。 */
-async function raiseForResponse(response: Response, displayUrl: string): Promise<never> {
+/**
+ * 非 2xx 统一处理：解析错误体 → 401 触发 token 弹窗 → 代理不可用 → 全局错误提示。
+ *
+ * `suppressGlobalError`（#448）：调用方自己会给出**场景化**提示时置 true，本层不再弹
+ * 全局错误提示，避免同一次失败弹两条（一条"请求失败"、一条"资源预览失败"）。
+ * 只影响提示，不影响错误解析、401 触发 token 弹窗与抛出的错误对象。
+ */
+async function raiseForResponse(
+  response: Response,
+  displayUrl: string,
+  suppressGlobalError = false,
+): Promise<never> {
   const responseContentType = response.headers.get('content-type') || '';
   let errorDetail = '';
   let errorCode = '';
@@ -135,21 +145,25 @@ async function raiseForResponse(response: Response, displayUrl: string): Promise
     || response.headers.get('x-proxy-error') === 'backend-unavailable';
 
   if (isProxyConnectionFailure) {
-    showGlobalRequestError({
-      title: t('error.cannotConnectTitle'),
-      path: displayUrl,
-      statusCode: response.status,
-      detail: t('error.cannotConnectDetail'),
-    });
+    if (!suppressGlobalError) {
+      showGlobalRequestError({
+        title: t('error.cannotConnectTitle'),
+        path: displayUrl,
+        statusCode: response.status,
+        detail: t('error.cannotConnectDetail'),
+      });
+    }
     throw new Error('Backend unavailable');
   }
 
-  showGlobalRequestError({
-    title: t('error.requestFailedTitle'),
-    path: displayUrl,
-    statusCode: response.status,
-    detail: errorDetail,
-  });
+  if (!suppressGlobalError) {
+    showGlobalRequestError({
+      title: t('error.requestFailedTitle'),
+      path: displayUrl,
+      statusCode: response.status,
+      detail: errorDetail,
+    });
+  }
   throw new Error(
     errorDetail
       ? `Request failed: ${response.status} ${errorDetail}`
@@ -186,6 +200,7 @@ async function performFetch(
   path: string,
   init: RequestInit,
   jsonContentType: boolean,
+  suppressGlobalError = false,
 ): Promise<{ response: Response; displayUrl: string }> {
   const requestUrl = makeUrl(path);
   const displayUrl = makeDisplayUrl(path);
@@ -199,7 +214,7 @@ async function performFetch(
     });
 
     if (!response.ok) {
-      await raiseForResponse(response, displayUrl);
+      await raiseForResponse(response, displayUrl, suppressGlobalError);
     }
 
     return { response, displayUrl };
@@ -208,11 +223,13 @@ async function performFetch(
       throw error;
     }
 
-    showGlobalRequestError({
-      title: t('error.cannotConnectTitle'),
-      path: displayUrl,
-      detail: t('error.cannotConnectDetail'),
-    });
+    if (!suppressGlobalError) {
+      showGlobalRequestError({
+        title: t('error.cannotConnectTitle'),
+        path: displayUrl,
+        detail: t('error.cannotConnectDetail'),
+      });
+    }
     throw error;
   }
 }
@@ -287,14 +304,31 @@ export function parseContentDispositionFileName(header: string | null): string {
   return plain ? plain[1].trim() : '';
 }
 
+export interface BinaryRequestOptions {
+  /**
+   * 调用方自己会给**场景化**失败提示时置 true：本层不再弹全局错误提示。
+   * 只影响提示，不影响请求、错误解析与抛出的错误对象（#448）。
+   */
+  suppressGlobalError?: boolean;
+}
+
 /**
  * 带鉴权头的二进制拉取（资源预览 / 下载专用）。
  *
  * 桌面端页面源是 `tauri://localhost`，原生 `<img src>` / `<a href>` 打后端是跨源且不带
  * Authorization（必然 401），所以内容流必须走这里拿 Blob，再 `ObjectURL` 消费。
  */
-export async function requestBlob(path: string, init?: RequestInit): Promise<BinaryResponse> {
-  const { response } = await performFetch(path, { method: 'GET', ...init }, false);
+export async function requestBlob(
+  path: string,
+  init?: RequestInit,
+  options?: BinaryRequestOptions,
+): Promise<BinaryResponse> {
+  const { response } = await performFetch(
+    path,
+    { method: 'GET', ...init },
+    false,
+    options?.suppressGlobalError,
+  );
   const blob = await response.blob();
   const rawContentType = response.headers.get('content-type') || blob.type || 'application/octet-stream';
 

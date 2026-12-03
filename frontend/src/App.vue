@@ -629,11 +629,24 @@ html.macos-overlay-titlebar .shell {
   gap: 6px;
 }
 
+/**
+ * 层级（#448）：错误提示必须**高于任何弹窗**，否则弹窗打开期间发生的失败等于没提示。
+ *
+ * 旧值 140 低于 `ResourcePreviewModal` 的 150（ModalDialog 的 overlay 是
+ * `position: fixed` + inline z-index，且和本层同为 `Teleport to="body"` 的直接子元素，
+ * 因此两者是同一层叠上下文里的数值比较），于是「资源预览里加载失败」这类
+ * **弹窗内**失败即便弹了 toast 也被遮罩盖住，用户端表现为"没有任何提示"。
+ *
+ * 取 300：高于现有全部 ModalDialog 调用点（最大 150），低于 `WindowControls` 的 1000
+ * （右上角窗口按钮必须仍可点）。本层不是 `inset: 0` 的全屏遮罩，不受
+ * `titlebarDragRegionStacking.test.ts` 的「遮罩必须低于拖动带」约束；
+ * 它只占右上角一小块且 `pointer-events: none`（内部卡片 auto），不影响拖动带其余区域。
+ */
 .global-error-toast-layer {
   position: fixed;
   top: 8px;
   right: 8px;
-  z-index: 140;
+  z-index: 300;
   display: flex;
   flex-direction: column;
   align-items: flex-end;

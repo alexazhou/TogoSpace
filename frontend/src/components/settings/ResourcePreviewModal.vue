@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n';
 import type { ResourceItem } from '../../api/resources';
 import { fetchResourceContent } from '../../api/resources';
 import ModalDialog from '../ui/ModalDialog.vue';
+import { showGlobalRequestError } from '../../appUiState';
 import { formatBytes, isSourceOnlyKind, resolveEffectiveKind, resolvePreviewKind, type ResourcePreviewKind } from './resourcePreview';
 
 const props = defineProps<{
@@ -39,6 +40,46 @@ function releaseObjectUrl(): void {
   }
 }
 
+/**
+ * 失败提示的去重键（#448）：同一次失败只弹一条。
+ *
+ * 触发源有三条：内容请求失败、`<img>` 渲染失败、下载失败。`<img>` 的 `error` 事件
+ * 可能重复触发、下载按钮可能被连点，因此用「阶段 + 原因」做键，本弹窗实例内重复的
+ * 同一原因不再弹第二条；关闭或换资源时随 `resetState` 清空（那是新的一次尝试）。
+ */
+const notifiedFailureKey = ref('');
+
+/**
+ * 统一的失败提示（#448）。
+ *
+ * Operator 的问题原文是「为什么加载失败的时候，页面没有弹出来提示」——此前只有内容区
+ * 一行静态红字，`<img @error>` 这条路径甚至完全没有提示。这里复用全局错误提示层
+ * （`showGlobalRequestError`，`App.vue` 里 `.global-error-toast-layer`），不新造 UI。
+ *
+ * 提示要能说明**是什么失败了**：标题给出场景（资源预览 / 资源下载），
+ * `path` 给出具体资源路径，`detail` 给具体原因（拿不到原因时退回既有可操作文案）。
+ */
+function notifyFailure(phase: 'preview' | 'download', reason: string): void {
+  const key = `${phase}:${reason}`;
+  if (notifiedFailureKey.value === key) {
+    return;
+  }
+  notifiedFailureKey.value = key;
+  showGlobalRequestError({
+    title: phase === 'download'
+      ? t('settings.resources.downloadErrorTitle')
+      : t('settings.resources.previewErrorTitle'),
+    path: props.resource?.resource_path ?? '',
+    detail: reason,
+  });
+}
+
+/** 请求失败的具体原因：优先错误原文，拿不到时用既有文案（它不是代号，带下一步指引）。 */
+function failureReason(error: unknown, fallbackKey: 'previewFailed' | 'downloadFailed'): string {
+  const message = error instanceof Error ? error.message.trim() : '';
+  return message || t(`settings.resources.${fallbackKey}`);
+}
+
 const fileName = computed(() => {
   const fallback = (props.resource?.resource_path ?? '').split('/').pop() ?? '';
   return serverFileName.value || fallback;
@@ -62,6 +103,7 @@ function resetState(): void {
   loadedSize.value = 0;
   contentType.value = '';
   serverFileName.value = '';
+  notifiedFailureKey.value = '';
 }
 
 async function loadContent(): Promise<void> {
@@ -81,7 +123,9 @@ async function loadContent(): Promise<void> {
 
   isLoading.value = true;
   try {
-    const content = await fetchResourceContent(teamId, resource.id);
+    // suppressGlobalError：失败提示由本组件给（带资源路径与"预览"语境），
+    // 不让 api 层再弹一条泛化的"请求失败"——同一次失败只弹一条（#448）。
+    const content = await fetchResourceContent(teamId, resource.id, { suppressGlobalError: true });
     contentType.value = content.contentType || resource.mime_type;
     serverFileName.value = content.fileName;
     loadedSize.value = content.blob.size;
@@ -102,9 +146,9 @@ async function loadContent(): Promise<void> {
     // image / pdf：同一个 Blob 的 ObjectURL，关闭时由 releaseObjectUrl 释放。
     objectUrl.value = URL.createObjectURL(content.blob);
   } catch (error) {
-    errorMessage.value = error instanceof Error && error.message
-      ? error.message
-      : t('settings.resources.previewFailed');
+    const reason = failureReason(error, 'previewFailed');
+    errorMessage.value = reason;
+    notifyFailure('preview', reason);
   } finally {
     isLoading.value = false;
   }
@@ -119,7 +163,7 @@ async function downloadResource(): Promise<void> {
   }
 
   try {
-    const content = await fetchResourceContent(teamId, resource.id);
+    const content = await fetchResourceContent(teamId, resource.id, { suppressGlobalError: true });
     const url = URL.createObjectURL(content.blob);
     const anchor = document.createElement('a');
     anchor.href = url;
@@ -131,10 +175,21 @@ async function downloadResource(): Promise<void> {
     // 桌面壳是 WebKit：下载交接是异步的，同步 revoke 有把下载取消掉的风险（Chromium 上无感）。
     setTimeout(() => URL.revokeObjectURL(url), 0);
   } catch (error) {
-    errorMessage.value = error instanceof Error && error.message
-      ? error.message
-      : t('settings.resources.downloadFailed');
+    const reason = failureReason(error, 'downloadFailed');
+    errorMessage.value = reason;
+    notifyFailure('download', reason);
   }
+}
+
+/**
+ * `<img>` 渲染失败（#448 的主症路径）：`fetch` 已经成功拿到 blob，所以 api 层不会弹任何
+ * 提示，此前这里只写内容区红字 ⇒ 用户端表现为「加载失败但没有任何弹出来的提示」。
+ * 现在补一次弹窗提示；`error` 事件可能重复触发，去重交给 `notifyFailure`。
+ */
+function handleImageError(): void {
+  const reason = t('settings.resources.previewFailed');
+  errorMessage.value = reason;
+  notifyFailure('preview', reason);
 }
 
 function handleClose(): void {
@@ -211,7 +266,7 @@ onBeforeUnmount(() => {
             :src="objectUrl"
             :alt="fileName"
             class="resource-preview__image"
-            @error="errorMessage = t('settings.resources.previewFailed')"
+            @error="handleImageError"
           />
         </div>
 

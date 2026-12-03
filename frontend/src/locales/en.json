@@ -821,6 +821,8 @@
       "uploadSummary": "Upload finished: {success} succeeded, {failed} failed",
       "uploadFailed": "Upload failed",
       "previewTitle": "Resource preview",
+      "previewErrorTitle": "Resource preview failed",
+      "downloadErrorTitle": "Resource download failed",
       "previewFailed": "Failed to load content; try downloading it instead.",
       "downloadFailed": "Download failed",
       "download": "Download",

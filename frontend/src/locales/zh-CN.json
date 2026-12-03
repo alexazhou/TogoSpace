@@ -821,6 +821,8 @@
       "uploadSummary": "上传完成：成功 {success} 个，失败 {failed} 个",
       "uploadFailed": "上传失败",
       "previewTitle": "资源预览",
+      "previewErrorTitle": "资源预览失败",
+      "downloadErrorTitle": "资源下载失败",
       "previewFailed": "内容加载失败，可尝试下载后查看。",
       "downloadFailed": "下载失败",
       "download": "下载",

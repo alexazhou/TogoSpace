@@ -65,7 +65,9 @@ describe('ResourcePreviewModal', () => {
     const img = bodyQuery<HTMLImageElement>('.resource-preview__image');
     expect(img).not.toBeNull();
     expect(img?.getAttribute('src')).toBe('blob:mock-preview');
-    expect(fetchContentMock).toHaveBeenCalledWith(1, 7);
+    // #448：多传 `suppressGlobalError` —— 失败提示改由本组件按「资源预览」语境给，
+    // 不让 api 层再弹一条泛化的"请求失败"（同一次失败只提示一次）。
+    expect(fetchContentMock).toHaveBeenCalledWith(1, 7, { suppressGlobalError: true });
     // 预览只从 Blob 造 URL，不存在指向 /content 的 <img src>
     expect(document.body.innerHTML).not.toContain('/resources/7/content');
   });

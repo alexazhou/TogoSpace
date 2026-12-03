@@ -1,4 +1,4 @@
-import { requestBlob, requestFormData, requestJson, withSearch, type BinaryResponse } from './client';
+import { requestBlob, requestFormData, requestJson, withSearch, type BinaryRequestOptions, type BinaryResponse } from './client';
 
 /** `team_resources` 表的一行（见 `GtResource`，`storage_rel_path` 不对外序列化）。 */
 export interface ResourceItem {
@@ -142,9 +142,18 @@ export async function getResource(teamId: number, resourceId: number): Promise<R
   return requestJson<ResourceItem>(`/teams/${teamId}/resources/${resourceId}.json`);
 }
 
-/** 内容流：带 `Authorization` 拉 Blob（桌面端跨源 + 强鉴权下唯一可行路径）。 */
-export async function fetchResourceContent(teamId: number, resourceId: number): Promise<BinaryResponse> {
-  return requestBlob(`/teams/${teamId}/resources/${resourceId}/content`);
+/**
+ * 内容流：带 `Authorization` 拉 Blob（桌面端跨源 + 强鉴权下唯一可行路径）。
+ *
+ * `options.suppressGlobalError`（#448）：预览/下载弹窗自己会给出场景化提示
+ * （"资源预览失败 / 下载失败" + 资源路径），传 true 避免同一次失败弹两条。
+ */
+export async function fetchResourceContent(
+  teamId: number,
+  resourceId: number,
+  options?: BinaryRequestOptions,
+): Promise<BinaryResponse> {
+  return requestBlob(`/teams/${teamId}/resources/${resourceId}/content`, undefined, options);
 }
 
 export async function deleteResource(teamId: number, resourceId: number): Promise<void> {
