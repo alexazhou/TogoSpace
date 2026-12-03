@@ -601,19 +601,17 @@ onBeforeUnmount(() => {
 }
 
 .resources-id {
-  height: 24px;
-  padding: 0 8px;
-  border: 1px solid var(--divider);
-  border-radius: 8px;
+  padding: 0;
+  border: 0;
   background: transparent;
   color: var(--text-primary);
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
-  font-size: 0.78rem;
+  font-size: 0.84rem;
   cursor: pointer;
 }
 
 .resources-id:hover {
-  border-color: var(--accent, #6aa9ff);
+  color: var(--accent, #6aa9ff);
 }
 
 .resources-more {

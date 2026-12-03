@@ -295,8 +295,8 @@ onBeforeUnmount(() => {
       <span class="resource-preview__filename" :title="fileName">{{ fileName }}</span>
     </template>
 
-    <template #footer>
-      <button type="button" class="ghost-button" @click="handleClose">{{ t('common.close') }}</button>
+    <template #footer-trailing>
+      <button type="button" class="secondary-button" @click="handleClose">{{ t('common.close') }}</button>
       <button type="button" class="primary-button" @click="downloadResource">
         {{ t('settings.resources.download') }}
       </button>
@@ -356,11 +356,12 @@ onBeforeUnmount(() => {
 }
 
 .resource-preview__canvas {
+  box-sizing: border-box;
   display: grid;
   place-items: center;
   min-height: 280px;
   max-height: 62vh;
-  overflow: auto;
+  overflow: hidden;
   border: 1px solid var(--divider);
   border-radius: 12px;
   background: var(--surface-subtle, transparent);
@@ -368,14 +369,16 @@ onBeforeUnmount(() => {
 }
 
 .resource-preview__image {
+  display: block;
   max-width: 100%;
-  max-height: 60vh;
+  max-height: calc(62vh - 18px);
   object-fit: contain;
 }
 
 .resource-preview__pdf {
+  display: block;
   width: 100%;
-  height: 60vh;
+  height: min(60vh, calc(62vh - 18px));
   border: 0;
 }
 
