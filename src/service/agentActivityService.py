@@ -255,8 +255,12 @@ async def update_activity_progress(
 
 
 async def fail_started_activities(agent_id: int, error_message: str = "cancelled by user") -> list[GtAgentActivity]:
-    """将某个 Agent 当前仍处于 STARTED 的活动统一标记为 FAILED。"""
-    started_activities = await gtAgentActivityManager.list_agent_activities_by_status(agent_id, AgentActivityStatus.STARTED)
+    """将某个 Agent 最近 50 条活动记录中仍处于 STARTED 的活动统一标记为 FAILED。"""
+    started_activities = await gtAgentActivityManager.list_agent_activities_by_status(
+        agent_id,
+        AgentActivityStatus.STARTED,
+        limit=50,
+    )
     updated_activities: list[GtAgentActivity] = []
     for activity in started_activities:
         updated_activities.append(await update_activity_progress(activity.id, status=AgentActivityStatus.FAILED, error_message=error_message))

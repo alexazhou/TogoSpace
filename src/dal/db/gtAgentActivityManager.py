@@ -77,19 +77,22 @@ async def list_agent_activities_page(
     return rows, has_more
 
 
-async def list_agent_activities_by_status(agent_id: int, status: AgentActivityStatus, limit: int = 100) -> list[GtAgentActivity]:
-    """查询某个 Agent 指定状态的活动记录，按 id desc 排序。"""
-    return await (
+async def list_agent_activities_by_status(agent_id: int, status: AgentActivityStatus, limit: int = 50) -> list[GtAgentActivity]:
+    """在某个 Agent 最近 limit 条活动记录中查询指定状态的记录，按 id desc 排序。"""
+    recent = (
         GtAgentActivity
-        .select()
-        .where(
-            (GtAgentActivity.agent_id == agent_id)
-            & (GtAgentActivity.status == status)
-        )
+        .select(*GtAgentActivity._meta.sorted_fields)
+        .where(GtAgentActivity.agent_id == agent_id)
         .order_by(GtAgentActivity.id.desc())
         .limit(limit)
-        .aio_execute()
     )
+    query = (
+        recent
+        .select_from(*[getattr(recent.c, f.column_name) for f in GtAgentActivity._meta.sorted_fields])
+        .where(recent.c.status == GtAgentActivity.status.db_value(status))
+    )
+    sql, params = query.sql()
+    return list(await GtAgentActivity.raw(sql, *params).aio_execute())
 
 
 async def list_team_activities(team_id: int, limit: int = 200) -> list[GtAgentActivity]:
