@@ -63,8 +63,15 @@ export function useSettingsTeamDetailState(options: UseSettingsTeamDetailStateOp
     }
 
     try {
-      selectedTeamDetail.value = await getTeamDetail(targetTeamId);
-      teamInfoDraft.value = buildTeamInfoDraft(selectedTeamDetail.value);
+      // 不能写成 `selectedTeamDetail.value = await getTeamDetail(...)` 再立刻回读：
+      // `selectedTeamDetail` 可能是 `defineModel` 引用（父组件用 `v-model:selected-team-detail` 绑定，
+      // 见 TeamsSettingsSection.vue）。Vue 3.5 的 useModel 在「父组件传了 v-model」时，setter 只 emit
+      // `update:*`、**不更新本地值**，本地值要等父组件 props 回流才同步，所以写后立刻回读拿到的是旧值
+      // （首次打开时为 `null`）⇒ `buildTeamInfoDraft(null)` 抛 TypeError，详情区不渲染，表现为「打不开」
+      // （#454）。这里先把结果存局部变量，草稿用局部变量构建，不依赖回读语义。
+      const detail = await getTeamDetail(targetTeamId);
+      selectedTeamDetail.value = detail;
+      teamInfoDraft.value = buildTeamInfoDraft(detail);
       teamInfoStatus.value = '';
     } catch (error) {
       console.error(error);

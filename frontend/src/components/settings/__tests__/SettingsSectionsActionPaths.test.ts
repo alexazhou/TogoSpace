@@ -4,6 +4,7 @@
 // 判据只断言「用户可观察到的结果」：点了哪个按钮 → 是否弹出/切到预期界面 → 是否真的调了作业 API。
 // 这 5 条路径此前无任何自动化覆盖（原页面也没有），本文件为新增，未删除或改动任何既有用例。
 import { describe, expect, it, vi, afterEach, beforeEach } from 'vitest';
+import { defineComponent, h, ref } from 'vue';
 import { mount } from '@vue/test-utils';
 import i18n from '../../../i18n';
 import { teams as teamStoreTeams } from '../../../teamStore';
@@ -200,5 +201,45 @@ describe('#399 行为不变③ 的差异点：离开 teams 段后页面 selected
     const emitted = wrapper.emitted('update:selectedTeamDetail');
     // 注意：tsconfig target/lib 为 ES2020，不能用 Array.prototype.at（ES2022），否则 build 的 vue-tsc 报 TS2550
     expect(emitted?.[emitted.length - 1]?.[0]).toBeNull();
+  });
+});
+
+// #454：详情视图打不开（`TypeError: Cannot read properties of null (reading 'name')`）。
+// 真实父组件用 `v-model:selected-team-detail` 绑定 `TeamsSettingsSection`，此时 `selectedTeamDetail`
+// 是 defineModel 引用：Vue 3.5 的 useModel 在「父组件传了 v-model」时 setter 只 emit、不更新本地值，
+// 本地值要等父组件 props 回流才同步。上面已有用例都是「只传 props、不传 v-model 监听」，走的是
+// useModel 的 `localValue = value` 分支，因此**写后立刻回读拿到的是新值**，把这条路径的缺陷全遮住了。
+// 本用例按真实用法（v-model + 父组件持 ref）挂载，才能覆盖「详情写后立刻回读」的语义差异。
+describe('#454 详情视图在真实 v-model 绑定下可打开', () => {
+  const VModelHost = defineComponent({
+    props: { detailTeamId: { type: Number, default: null } },
+    setup(props) {
+      const selected = ref<TeamDetail | null>(null);
+      return () => h(TeamsSettingsSection, {
+        breadcrumbItems: [],
+        detailTeamId: props.detailTeamId,
+        selectedTeamDetail: selected.value,
+        'onUpdate:selectedTeamDetail': (value: TeamDetail | null) => {
+          selected.value = value;
+        },
+      });
+    },
+  });
+
+  it('父组件 v-model 绑定时，detailTeamId 有值即渲染详情（不再抛 TypeError 静默失败）', async () => {
+    teamStoreTeams.value = [summary(2, 'Beta')];
+    apiMocks.getTeamDetail.mockResolvedValue(teamDetail(2, 'Beta'));
+
+    const wrapper = mount(VModelHost, {
+      props: { detailTeamId: 2 },
+      global: { plugins: [i18n] },
+      attachTo: document.body,
+    });
+    await flush(12);
+
+    // 用户可观察结果：详情区渲染出来（危险动作与详情栈只在详情视图出现，列表页没有）
+    expect(apiMocks.getTeamDetail).toHaveBeenCalledWith(2);
+    expect(wrapper.find('.team-detail-stack').exists()).toBe(true);
+    expect(wrapper.find('.team-delete-button').exists()).toBe(true);
   });
 });
