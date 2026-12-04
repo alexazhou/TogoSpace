@@ -1,30 +1,186 @@
 <script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import type { RoomState } from '../../types';
-import { i18nText } from '../../utils';
+import { getAgentAvatarUrl } from '../../avatar';
+import { useResizeObserver } from '../../composables/useResizeObserver';
+import type { AgentInfo, RoomState } from '../../types';
+import { displayName, formatRoomListTime, i18nText } from '../../utils';
 
-defineProps<{
+const props = defineProps<{
   loading: boolean;
   rooms: RoomState[];
+  agents?: AgentInfo[];
   currentRoomId: number | null;
   createDisabled?: boolean;
+  embedded?: boolean;
+  emptyText?: string;
 }>();
 
 const emit = defineEmits<{
   selectRoom: [roomId: number];
   createRoom: [];
+  selectAgent: [agentId: number];
 }>();
 
 const { t } = useI18n();
+const scrollEl = ref<HTMLElement | null>(null);
+const isScrolling = ref(false);
+const isThumbHovered = ref(false);
+const isDraggingThumb = ref(false);
+const thumbHeightPct = ref(100);
+const thumbTopPct = ref(0);
+let scrollHideTimer: ReturnType<typeof setTimeout> | null = null;
+
+function updateThumbMetrics(): void {
+  const el = scrollEl.value;
+  if (!el) {
+    thumbHeightPct.value = 100;
+    thumbTopPct.value = 0;
+    return;
+  }
+  const { clientHeight, scrollHeight, scrollTop } = el;
+  if (clientHeight <= 0 || scrollHeight <= clientHeight + 1) {
+    thumbHeightPct.value = 100;
+    thumbTopPct.value = 0;
+    return;
+  }
+  const nextHeightPct = Math.max(12, Math.min(95, (clientHeight / scrollHeight) * 100));
+  const maxScroll = scrollHeight - clientHeight;
+  const progress = maxScroll > 0 ? Math.min(1, Math.max(0, scrollTop / maxScroll)) : 0;
+  thumbHeightPct.value = nextHeightPct;
+  thumbTopPct.value = progress * (100 - nextHeightPct);
+}
+
+function scheduleScrollbarHide(): void {
+  isScrolling.value = true;
+  if (scrollHideTimer !== null) {
+    clearTimeout(scrollHideTimer);
+  }
+  scrollHideTimer = setTimeout(() => {
+    isScrolling.value = false;
+    scrollHideTimer = null;
+  }, 3000);
+}
+
+function handleListScroll(): void {
+  updateThumbMetrics();
+  scheduleScrollbarHide();
+}
+
+function startThumbDrag(event: PointerEvent): void {
+  const el = scrollEl.value;
+  if (!el || thumbHeightPct.value >= 100) {
+    return;
+  }
+  event.preventDefault();
+  isDraggingThumb.value = true;
+  scheduleScrollbarHide();
+
+  const startY = event.clientY;
+  const startScrollTop = el.scrollTop;
+  const trackHeight = Math.max(1, el.clientHeight - 4);
+  const maxThumbTravel = Math.max(1, trackHeight * ((100 - thumbHeightPct.value) / 100));
+  const maxScrollTop = Math.max(1, el.scrollHeight - el.clientHeight);
+
+  const onMove = (moveEvent: PointerEvent) => {
+    const deltaY = moveEvent.clientY - startY;
+    el.scrollTop = startScrollTop + (deltaY / maxThumbTravel) * maxScrollTop;
+    updateThumbMetrics();
+    scheduleScrollbarHide();
+  };
+
+  const onUp = () => {
+    isDraggingThumb.value = false;
+    scheduleScrollbarHide();
+    window.removeEventListener('pointermove', onMove);
+    window.removeEventListener('pointerup', onUp);
+  };
+
+  window.addEventListener('pointermove', onMove);
+  window.addEventListener('pointerup', onUp, { once: true });
+}
+
+useResizeObserver(scrollEl, () => {
+  updateThumbMetrics();
+});
+
+watch(
+  () => [props.rooms.length, props.loading],
+  () => {
+    nextTick(() => updateThumbMetrics());
+  },
+);
+
+onBeforeUnmount(() => {
+  if (scrollHideTimer !== null) {
+    clearTimeout(scrollHideTimer);
+    scrollHideTimer = null;
+  }
+});
+
+const agentById = computed(() => {
+  const map = new Map<number, AgentInfo>();
+  for (const agent of props.agents ?? []) {
+    if (typeof agent.id === 'number') {
+      map.set(agent.id, agent);
+    }
+  }
+  return map;
+});
 
 function isDeptRoom(room: RoomState): boolean {
   return Array.isArray(room.tags) && room.tags.includes('DEPT');
 }
+
+function roomMemberAgents(room: RoomState): AgentInfo[] {
+  const list: AgentInfo[] = [];
+  for (const id of room.agents) {
+    if (id <= 0) {
+      continue;
+    }
+    const agent = agentById.value.get(id);
+    if (agent) {
+      list.push(agent);
+    }
+  }
+  return list;
+}
+
+function privateRoomAgent(room: RoomState): AgentInfo | null {
+  if (room.room_type !== 'private') {
+    return null;
+  }
+  const members = roomMemberAgents(room);
+  return members.length === 1 ? members[0] : null;
+}
+
+function groupRoomAvatars(room: RoomState): AgentInfo[] {
+  return roomMemberAgents(room).slice(0, 4);
+}
+
+function showMemberCount(room: RoomState): boolean {
+  return room.room_type === 'group' || roomMemberAgents(room).length > 1;
+}
+
+function roomPreviewText(room: RoomState): string {
+  const preview = room.preview ?? '';
+  if (!privateRoomAgent(room)) {
+    return preview;
+  }
+  const colonIndex = preview.indexOf(': ');
+  return colonIndex > 0 ? preview.slice(colonIndex + 2) : preview;
+}
+
+function handlePrivateAvatarClick(agent: AgentInfo): void {
+  if (typeof agent.id === 'number') {
+    emit('selectAgent', agent.id);
+  }
+}
 </script>
 
 <template>
-  <section class="sidebar-card panel">
-    <div class="block-head">
+  <section :class="embedded ? 'embedded-section' : 'sidebar-card panel'">
+    <div v-if="!embedded" class="block-head">
       <h2>{{ t('room.chatRooms') }}</h2>
       <div class="room-list-head-actions">
         <span>{{ loading ? 0 : rooms.length }}</span>
@@ -40,41 +196,129 @@ function isDeptRoom(room: RoomState): boolean {
       </div>
     </div>
 
-    <div class="sidebar-scroll">
-      <div v-if="loading" class="placeholder">{{ t('room.syncing') }}</div>
+    <div class="room-list-shell">
+      <div
+        ref="scrollEl"
+        class="room-list-scroll"
+        @scroll.passive="handleListScroll"
+        @wheel.passive="handleListScroll"
+      >
+        <div v-if="loading" class="placeholder">{{ t('room.syncing') }}</div>
 
-      <template v-else-if="rooms.length > 0">
-        <button
-          v-for="room in rooms"
-          :key="room.room_id"
-          class="room-card sidebar-item-card"
-          :class="{ selected: room.room_id === currentRoomId }"
-          type="button"
-          @click="emit('selectRoom', room.room_id)"
-        >
-          <div class="room-head">
-            <div class="room-title">
-              <span
-                class="room-icon"
-                :class="room.room_type === 'private' ? 'room-icon-private' : 'room-icon-group'"
-              >
-                {{ room.room_type === 'private' ? t('room.private') : t('room.group') }}
-              </span>
-              <strong>{{ i18nText(room.i18n, 'display_name', room.room_name) }}</strong>
-              <span v-if="room.unread > 0" class="unread-inline active">{{ room.unread }}</span>
-            </div>
-            <div class="room-head-right">
-              <span v-if="isDeptRoom(room)" class="room-tag room-tag-dept">
-                <span class="room-tag-dept__label">{{ t('room.deptGroup') }}</span>
-              </span>
-              <div class="room-meta">{{ t('room.membersCount', { count: room.agents.length }) }}</div>
-            </div>
-          </div>
-          <p class="room-preview">{{ room.preview }}</p>
-        </button>
-      </template>
+        <template v-else-if="rooms.length > 0">
+          <button
+            v-for="room in rooms"
+            :key="room.room_id"
+            class="room-card"
+            :class="{ selected: room.room_id === currentRoomId }"
+            type="button"
+            @click="emit('selectRoom', room.room_id)"
+          >
+            <div class="room-row">
+              <div class="room-avatar-slot">
+                <span
+                  v-if="privateRoomAgent(room)"
+                  class="room-avatar-wrap room-avatar-clickable"
+                  role="button"
+                  tabindex="0"
+                  :title="displayName(privateRoomAgent(room)!)"
+                  @click.stop="handlePrivateAvatarClick(privateRoomAgent(room)!)"
+                  @keydown.enter.stop.prevent="handlePrivateAvatarClick(privateRoomAgent(room)!)"
+                >
+                  <img
+                    class="room-avatar-single"
+                    :src="getAgentAvatarUrl(privateRoomAgent(room)!.name)"
+                    :alt="displayName(privateRoomAgent(room)!)"
+                  />
+                  <span
+                    v-if="privateRoomAgent(room)!.status === 'active' || privateRoomAgent(room)!.status === 'failed'"
+                    class="room-avatar-status"
+                    :class="`status-${privateRoomAgent(room)!.status}`"
+                  ></span>
+                </span>
 
-      <div v-else class="placeholder">{{ t('room.noRooms') }}</div>
+                <span
+                  v-else-if="groupRoomAvatars(room).length > 0"
+                  class="room-avatar-wrap room-avatar-collage"
+                  :data-count="groupRoomAvatars(room).length"
+                >
+                  <span
+                    v-for="member in groupRoomAvatars(room)"
+                    :key="member.id ?? member.name"
+                    class="collage-cell"
+                  >
+                    <img
+                      class="collage-tile"
+                      :src="getAgentAvatarUrl(member.name)"
+                      :alt="displayName(member)"
+                    />
+                  </span>
+                </span>
+
+                <span
+                  v-else
+                  class="room-avatar-wrap room-avatar-fallback"
+                  :class="room.room_type === 'private' ? 'fallback-private' : 'fallback-group'"
+                >
+                  <svg v-if="room.room_type === 'group'" viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="currentColor"
+                      d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3Zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3Zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5C15 14.17 10.33 13 8 13Zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5Z"
+                    />
+                  </svg>
+                  <svg v-else viewBox="0 0 24 24" aria-hidden="true">
+                    <path
+                      fill="currentColor"
+                      d="M12 12c2.21 0 4-1.79 4-4s-1.79-4-4-4-4 1.79-4 4 1.79 4 4 4Zm0 2c-2.67 0-8 1.34-8 4v2h16v-2c0-2.66-5.33-4-8-4Z"
+                    />
+                  </svg>
+                </span>
+
+                <span v-if="room.unread > 0" class="room-unread-badge">
+                  {{ room.unread > 99 ? '99+' : room.unread }}
+                </span>
+              </div>
+
+              <div class="room-content">
+                <div class="room-head">
+                  <div class="room-title">
+                    <strong>{{ i18nText(room.i18n, 'display_name', room.room_name) }}</strong>
+                    <span v-if="isDeptRoom(room)" class="room-tag room-tag-dept">
+                      <span class="room-tag-dept__label">{{ t('room.deptGroup') }}</span>
+                    </span>
+                  </div>
+                  <span v-if="formatRoomListTime(room.last_message_time)" class="room-time">
+                    {{ formatRoomListTime(room.last_message_time) }}
+                  </span>
+                </div>
+                <div class="room-subline">
+                  <p class="room-preview">{{ roomPreviewText(room) }}</p>
+                  <span v-if="showMemberCount(room)" class="room-meta">
+                    {{ t('room.membersCount', { count: room.agents.length }) }}
+                  </span>
+                </div>
+              </div>
+            </div>
+          </button>
+        </template>
+
+        <div v-else class="placeholder">{{ emptyText || t('room.noRooms') }}</div>
+      </div>
+
+      <div
+        v-show="thumbHeightPct < 100"
+        class="room-scrollbar"
+        :class="{ visible: isScrolling || isThumbHovered || isDraggingThumb }"
+        @mouseenter="isThumbHovered = true"
+        @mouseleave="isThumbHovered = false; scheduleScrollbarHide()"
+      >
+        <div
+          class="room-scrollbar-thumb"
+          :class="{ dragging: isDraggingThumb }"
+          :style="{ height: `${thumbHeightPct}%`, top: `${thumbTopPct}%` }"
+          @pointerdown="startThumbDrag"
+        ></div>
+      </div>
     </div>
   </section>
 </template>
@@ -84,11 +328,80 @@ function isDeptRoom(room: RoomState): boolean {
   box-shadow: inset 0 0 0 1px var(--panel-border-soft);
 }
 
+.embedded-section {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.room-list-shell {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  display: flex;
+  overflow: hidden;
+}
+
+.room-list-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
+  overflow-y: auto;
+  padding: 0 10px 0 4px;
+  scrollbar-width: none;
+}
+
+.room-list-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+.room-scrollbar {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  right: 1px;
+  width: 6px;
+  opacity: 0;
+  transition: opacity 0.25s ease;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.room-scrollbar.visible {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.room-scrollbar-thumb {
+  position: absolute;
+  left: 0;
+  right: 0;
+  border-radius: 999px;
+  background: var(--scrollbar-thumb);
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.room-scrollbar-thumb:hover,
+.room-scrollbar-thumb.dragging {
+  background: var(--scrollbar-thumb-hover);
+}
+
 .room-card {
+  position: relative;
   width: 100%;
   min-width: 0;
   display: block;
-  padding: 8px 10px;
+  padding: 9px 8px;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
   text-align: left;
   transition:
     background 120ms ease,
@@ -96,8 +409,194 @@ function isDeptRoom(room: RoomState): boolean {
   cursor: pointer;
 }
 
-.room-card + .room-card {
-  margin-top: 4px;
+.room-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.room-avatar-slot {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  flex: 0 0 36px;
+}
+
+.room-avatar-wrap {
+  position: relative;
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  background: var(--surface-panel-muted);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--border-strong) 28%, transparent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.room-unread-badge {
+  position: absolute;
+  top: -4px;
+  right: -4px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--unread-bg, #ef4444);
+  color: var(--unread-text, #ffffff);
+  font-size: 0.64rem;
+  font-weight: 600;
+  line-height: 16px;
+  text-align: center;
+  box-shadow: 0 0 0 1.5px var(--surface-panel);
+  pointer-events: none;
+}
+
+.room-avatar-clickable {
+  cursor: pointer;
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+
+.room-avatar-clickable:hover,
+.room-avatar-clickable:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px var(--interactive-focus-border);
+}
+
+.room-avatar-single {
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
+  object-fit: cover;
+  display: block;
+}
+
+.room-avatar-status {
+  position: absolute;
+  right: -2px;
+  bottom: -2px;
+  width: 9px;
+  height: 9px;
+  border-radius: 999px;
+  border: 1.5px solid var(--surface-panel);
+}
+
+.room-avatar-status.status-active {
+  background: var(--state-success);
+  animation: room-avatar-pulse 1.6s ease-in-out infinite;
+}
+
+.room-avatar-status.status-failed {
+  background: var(--state-danger, #ef4444);
+}
+
+@keyframes room-avatar-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.6;
+    transform: scale(0.88);
+  }
+}
+
+.room-avatar-collage {
+  padding: 0;
+  display: grid;
+  gap: 0;
+  overflow: hidden;
+}
+
+.room-avatar-collage[data-count='1'] {
+  grid-template-columns: 1fr;
+  grid-template-rows: 1fr;
+}
+
+.room-avatar-collage[data-count='2'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: 1fr;
+}
+
+.room-avatar-collage[data-count='3'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+}
+
+.room-avatar-collage[data-count='3'] .collage-cell:first-child {
+  grid-row: 1 / -1;
+}
+
+.room-avatar-collage[data-count='4'] {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  grid-template-rows: repeat(2, minmax(0, 1fr));
+}
+
+.collage-cell {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  display: block;
+}
+
+.collage-tile {
+  width: 100%;
+  height: 100%;
+  border-radius: 0;
+  object-fit: cover;
+  display: block;
+  background: var(--surface-elevated);
+}
+
+/* 头像 PNG 四角自带轻微透明圆角；仅在 1:1 正方形小格内微调裁切，
+   1:2 竖长条格子已由 object-fit: cover 裁切，不再额外放大避免裁到人物。 */
+.room-avatar-collage[data-count='4'] .collage-tile,
+.room-avatar-collage[data-count='3'] .collage-cell:not(:first-child) .collage-tile {
+  transform: scale(1.14);
+}
+
+.room-avatar-fallback {
+  color: var(--text-secondary);
+}
+
+.room-avatar-fallback.fallback-group {
+  background: var(--room-group-bg);
+  color: var(--room-group-text);
+}
+
+.room-avatar-fallback.fallback-private {
+  background: var(--room-private-bg);
+  color: var(--room-private-text);
+}
+
+.room-avatar-fallback svg {
+  width: 18px;
+  height: 18px;
+}
+
+.room-content {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.room-card + .room-card::before {
+  content: '';
+  position: absolute;
+  top: 0;
+  left: 54px;
+  right: 8px;
+  height: 1px;
+  background: var(--border-subtle);
+  pointer-events: none;
+}
+
+.room-card:hover::before,
+.room-card.selected::before,
+.room-card:hover + .room-card::before,
+.room-card.selected + .room-card::before {
+  opacity: 0;
 }
 
 /* 进入瞬时、离开淡出（#400 方案 A）：
@@ -108,11 +607,13 @@ function isDeptRoom(room: RoomState): boolean {
    `.selected` 不在此列：选中态不是 hover，保持原来的 120ms 节奏。 */
 .room-card:hover,
 .room-card:focus-visible {
+  background: var(--interactive-hover-neutral);
+  box-shadow: inset 0 0 0 1px var(--room-card-border-hover);
   transition: none;
 }
 
-.room-card:hover,
-.room-card.selected {
+.room-card.selected,
+.room-card.selected:hover {
   background: var(--interactive-selected);
   box-shadow: inset 0 0 0 1px var(--room-card-border-active);
 }
@@ -120,8 +621,26 @@ function isDeptRoom(room: RoomState): boolean {
 .room-head {
   display: flex;
   justify-content: space-between;
-  gap: 6px;
-  align-items: flex-start;
+  gap: 8px;
+  align-items: baseline;
+  min-width: 0;
+}
+
+.room-time {
+  flex: 0 0 auto;
+  font-size: 0.7rem;
+  line-height: 1.15;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.room-subline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 3px;
   min-width: 0;
 }
 
@@ -223,11 +742,12 @@ function isDeptRoom(room: RoomState): boolean {
 }
 
 .room-preview {
-  margin: 2px 0 0;
-  color: color-mix(in srgb, var(--text-primary) 72%, var(--text-secondary) 28%);
-  line-height: 1.15;
+  flex: 1 1 auto;
+  min-width: 0;
+  margin: 0;
+  color: var(--text-secondary);
+  line-height: 1.25;
   font-size: 0.74rem;
-  transform: translateY(2px);
   overflow: hidden;
   display: -webkit-box;
   -webkit-line-clamp: 1;
