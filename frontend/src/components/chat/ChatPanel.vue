@@ -19,6 +19,10 @@ import MessageStream from './MessageStream.vue';
 const props = defineProps<{
   currentRoom: RoomState | null;
   memberProfiles: RoomMemberProfile[];
+  controlAgentMeta?: {
+    departmentPath?: string | null;
+    roleName?: string | null;
+  } | null;
   messages: MessageInfo[];
   hasMoreHistory: boolean;
   loadingOlderMessages: boolean;
@@ -163,6 +167,17 @@ function handleResizeStart(event: PointerEvent): void {
     <div ref="chatHeadRef" class="chat-head">
       <div class="chat-head-title">
         <h2>{{ currentRoom ? i18nText(currentRoom.i18n, 'display_name', currentRoom.room_name) : t('chat.noRoom') }}</h2>
+        <div
+          v-if="controlAgentMeta && (controlAgentMeta.roleName || controlAgentMeta.departmentPath)"
+          class="chat-head-agent-meta"
+        >
+          <span v-if="controlAgentMeta.roleName" class="chat-head-meta-tag chat-head-meta-role">
+            {{ controlAgentMeta.roleName }}
+          </span>
+          <span v-if="controlAgentMeta.departmentPath" class="chat-head-meta-tag">
+            {{ controlAgentMeta.departmentPath }}
+          </span>
+        </div>
       </div>
       <div class="chat-side-info">
         <template v-if="currentRoom">
@@ -240,7 +255,7 @@ function handleResizeStart(event: PointerEvent): void {
 .chat {
   display: grid;
   gap: 0;
-  padding: 8px 7px;
+  padding: 6px 7px 8px;
   height: 100%;
   min-height: 0;
   overflow: hidden;
@@ -253,13 +268,15 @@ function handleResizeStart(event: PointerEvent): void {
   justify-content: space-between;
   gap: 10px;
   align-items: center;
-  padding: 0 2px 8px;
+  padding: 0 2px 6px;
   border-bottom: 1px solid var(--border-subtle);
 }
 
 .chat-head h2 {
   margin: 0;
   font-family: 'IBM Plex Sans', 'Noto Sans SC', sans-serif;
+  font-size: 0.96rem;
+  line-height: 1.2;
   font-weight: 600;
   letter-spacing: 0;
   color: var(--text-primary);
@@ -267,7 +284,34 @@ function handleResizeStart(event: PointerEvent): void {
 
 .chat-head-title {
   display: flex;
+  flex-direction: row;
   align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.chat-head-agent-meta {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: 2px;
+  min-width: 0;
+  font-size: 0.7rem;
+  line-height: 1.15;
+  color: var(--text-secondary);
+}
+
+.chat-head-meta-tag {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 240px;
+}
+
+.chat-head-meta-role {
+  color: color-mix(in srgb, var(--text-primary) 76%, var(--text-secondary) 24%);
+  font-weight: 500;
 }
 
 .chat-side-info {

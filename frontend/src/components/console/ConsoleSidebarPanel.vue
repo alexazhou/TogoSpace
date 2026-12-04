@@ -354,7 +354,7 @@ function toggleAgentChats(): void {
   flex: 1 1 auto;
   min-height: 0;
   min-width: 0;
-  margin: 0 -8px 0 -4px;
+  margin: 0 -8px 0 -6px;
   display: flex;
   flex-direction: column;
   overflow: hidden;
