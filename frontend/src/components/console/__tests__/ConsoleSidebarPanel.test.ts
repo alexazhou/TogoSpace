@@ -108,10 +108,10 @@ describe('ConsoleSidebarPanel', () => {
     const roomCards = wrapper.findAll('.room-card');
     expect(roomCards).toHaveLength(3);
 
-    // 群聊显示多人拼图头像 + 人数 + 头像右上角未读角标 + 右上角时间
+    // 群聊显示多人拼图头像 + 人数 + 右上角时间后未读气泡
     expect(roomCards[0].find('.room-avatar-collage').exists()).toBe(true);
     expect(roomCards[0].findAll('.collage-tile')).toHaveLength(3);
-    expect(roomCards[0].find('.room-unread-badge').text()).toBe('5');
+    expect(roomCards[0].find('.room-head-right .room-unread-badge').text()).toBe('5');
     expect(roomCards[0].find('.room-time').text()).toBe('2025/11/30');
     expect(roomCards[0].find('.room-meta').exists()).toBe(true);
 
