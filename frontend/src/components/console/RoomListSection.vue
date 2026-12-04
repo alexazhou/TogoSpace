@@ -230,11 +230,6 @@ function handlePrivateAvatarClick(agent: AgentInfo): void {
                     :src="getAgentAvatarUrl(privateRoomAgent(room)!.name)"
                     :alt="displayName(privateRoomAgent(room)!)"
                   />
-                  <span
-                    v-if="privateRoomAgent(room)!.status === 'active' || privateRoomAgent(room)!.status === 'failed'"
-                    class="room-avatar-status"
-                    :class="`status-${privateRoomAgent(room)!.status}`"
-                  ></span>
                 </span>
 
                 <span
@@ -283,6 +278,11 @@ function handlePrivateAvatarClick(agent: AgentInfo): void {
                 <div class="room-head">
                   <div class="room-title">
                     <strong>{{ i18nText(room.i18n, 'display_name', room.room_name) }}</strong>
+                    <span
+                      v-if="privateRoomAgent(room) && (privateRoomAgent(room)!.status === 'active' || privateRoomAgent(room)!.status === 'failed')"
+                      class="room-avatar-status"
+                      :class="`status-${privateRoomAgent(room)!.status}`"
+                    ></span>
                     <span v-if="isDeptRoom(room)" class="room-tag room-tag-dept">
                       <span class="room-tag-dept__label">{{ t('room.deptGroup') }}</span>
                     </span>
@@ -473,22 +473,22 @@ function handlePrivateAvatarClick(agent: AgentInfo): void {
 }
 
 .room-avatar-status {
-  position: absolute;
-  right: -2px;
-  bottom: -2px;
-  width: 9px;
-  height: 9px;
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
   border-radius: 999px;
-  border: 1.5px solid var(--surface-panel);
+  pointer-events: none;
 }
 
 .room-avatar-status.status-active {
   background: var(--state-success);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--state-success) 24%, transparent);
   animation: room-avatar-pulse 1.6s ease-in-out infinite;
 }
 
 .room-avatar-status.status-failed {
   background: var(--state-danger, #ef4444);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--state-danger, #ef4444) 24%, transparent);
 }
 
 @keyframes room-avatar-pulse {
@@ -498,8 +498,8 @@ function handlePrivateAvatarClick(agent: AgentInfo): void {
     transform: scale(1);
   }
   50% {
-    opacity: 0.6;
-    transform: scale(0.88);
+    opacity: 0.65;
+    transform: scale(0.86);
   }
 }
 
