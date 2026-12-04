@@ -614,6 +614,18 @@ watch(
 .agent-status-panel[data-status='active'] .status-dot {
   background: var(--state-success);
   box-shadow: none;
+  animation: status-dot-blink 2s steps(1, end) infinite;
+}
+
+@keyframes status-dot-blink {
+  0%,
+  49% {
+    opacity: 1;
+  }
+  50%,
+  100% {
+    opacity: 0;
+  }
 }
 
 .agent-status-panel[data-status='failed'] .status-dot,
