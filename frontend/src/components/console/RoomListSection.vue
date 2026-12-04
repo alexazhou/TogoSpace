@@ -268,10 +268,6 @@ function handlePrivateAvatarClick(agent: AgentInfo): void {
                     />
                   </svg>
                 </span>
-
-                <span v-if="room.unread > 0" class="room-unread-badge">
-                  {{ room.unread > 99 ? '99+' : room.unread }}
-                </span>
               </div>
 
               <div class="room-content">
@@ -287,9 +283,14 @@ function handlePrivateAvatarClick(agent: AgentInfo): void {
                       <span class="room-tag-dept__label">{{ t('room.deptGroup') }}</span>
                     </span>
                   </div>
-                  <span v-if="formatRoomListTime(room.last_message_time)" class="room-time">
-                    {{ formatRoomListTime(room.last_message_time) }}
-                  </span>
+                  <div v-if="formatRoomListTime(room.last_message_time) || room.unread > 0" class="room-head-right">
+                    <span v-if="formatRoomListTime(room.last_message_time)" class="room-time">
+                      {{ formatRoomListTime(room.last_message_time) }}
+                    </span>
+                    <span v-if="room.unread > 0" class="room-unread-badge">
+                      {{ room.unread > 99 ? '99+' : room.unread }}
+                    </span>
+                  </div>
                 </div>
                 <div class="room-subline">
                   <p class="room-preview">{{ roomPreviewText(room) }}</p>
@@ -436,20 +437,17 @@ function handlePrivateAvatarClick(agent: AgentInfo): void {
 }
 
 .room-unread-badge {
-  position: absolute;
-  top: -4px;
-  right: -4px;
   min-width: 16px;
   height: 16px;
-  padding: 0 4px;
+  padding: 0 5px;
   border-radius: 999px;
-  background: var(--unread-bg, #ef4444);
-  color: var(--unread-text, #ffffff);
-  font-size: 0.64rem;
+  background: var(--unread-text, #ef4444);
+  color: #ffffff;
+  font-size: 0.65rem;
   font-weight: 600;
   line-height: 16px;
   text-align: center;
-  box-shadow: 0 0 0 1.5px var(--surface-panel);
+  font-variant-numeric: tabular-nums;
   pointer-events: none;
 }
 
@@ -624,6 +622,13 @@ function handlePrivateAvatarClick(agent: AgentInfo): void {
   gap: 8px;
   align-items: baseline;
   min-width: 0;
+}
+
+.room-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
 }
 
 .room-time {
