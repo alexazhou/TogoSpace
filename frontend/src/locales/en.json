@@ -87,6 +87,7 @@
     "teamGroupDisabled": "Disabled",
     "teamsCount": "{count} teams",
     "activeAgentsCount": "{count} active",
+    "backendRunning": "Backend running",
     "activeAgentsLabel": "Active agents",
     "noActiveAgents": "No active agents",
     "updateAvailable": "v{version} available",

@@ -72,40 +72,52 @@ const scheduleTooltip = computed(() => {
       </button>
     </div>
   </div>
-  <div v-if="showConnectionStatus" class="status-pill" :data-state="connectionState">
-    <span
-      v-if="connectionState === 'waiting_reconnect'"
-      class="reconnect-indicator"
-      :style="{ '--reconnect-progress': reconnectProgress.toString() }"
-      aria-hidden="true"
-    >
-      <svg viewBox="0 0 16 16" class="reconnect-ring">
-        <circle class="reconnect-ring-track" cx="8" cy="8" r="5.5" />
-        <circle class="reconnect-ring-progress" cx="8" cy="8" r="5.5" />
-      </svg>
-    </span>
-    <span
-      v-else
-      class="status-dot"
-      :class="{ 'status-dot-pulse': connectionState === 'reconnecting' }"
-    ></span>
-    {{ statusLabel }}
-  </div>
   <div v-if="showConnectionStatus" class="metric-pill-wrapper">
     <div
-      class="metric-pill"
-      :class="{ 'metric-pill--active': activeAgentCount > 0 }"
+      class="status-pill metric-pill"
+      :class="{ 'metric-pill--active': connectionState === 'connected' && activeAgentCount > 0 }"
+      :data-state="connectionState"
       tabindex="0"
       aria-describedby="active-agents-tooltip"
-    >{{ t('topbar.activeAgentsCount', { count: activeAgentCount }) }}</div>
+    >
+      <span
+        v-if="connectionState === 'waiting_reconnect'"
+        class="reconnect-indicator"
+        :style="{ '--reconnect-progress': reconnectProgress.toString() }"
+        aria-hidden="true"
+      >
+        <svg viewBox="0 0 16 16" class="reconnect-ring">
+          <circle class="reconnect-ring-track" cx="8" cy="8" r="5.5" />
+          <circle class="reconnect-ring-progress" cx="8" cy="8" r="5.5" />
+        </svg>
+      </span>
+      <span
+        v-else-if="connectionState !== 'connected'"
+        class="status-dot"
+        :class="{ 'status-dot-pulse': connectionState === 'reconnecting' }"
+      ></span>
+      <span>
+        {{
+          connectionState === 'connected'
+            ? t('topbar.activeAgentsCount', { count: activeAgentCount })
+            : statusLabel
+        }}
+      </span>
+    </div>
     <div id="active-agents-tooltip" class="metric-tooltip" role="tooltip">
-      <p class="metric-tooltip__label">{{ t('topbar.activeAgentsLabel') }}</p>
-      <ul v-if="activeAgentNames.length" class="metric-tooltip__list">
-        <li v-for="(name, index) in activeAgentNames" :key="`${name}-${index}`" class="metric-tooltip__item">
-          <span class="metric-tooltip__dot" aria-hidden="true"></span>
-          <span class="metric-tooltip__name">{{ name }}</span>
-        </li>
-      </ul>
+      <div class="metric-tooltip__status" :data-state="connectionState">
+        <span class="metric-tooltip__status-dot" aria-hidden="true"></span>
+        <span>{{ connectionState === 'connected' ? t('topbar.backendRunning') : statusLabel }}</span>
+      </div>
+      <template v-if="activeAgentNames.length">
+        <p class="metric-tooltip__label">{{ t('topbar.activeAgentsLabel') }}</p>
+        <ul class="metric-tooltip__list">
+          <li v-for="(name, index) in activeAgentNames" :key="`${name}-${index}`" class="metric-tooltip__item">
+            <span class="metric-tooltip__dot" aria-hidden="true"></span>
+            <span class="metric-tooltip__name">{{ name }}</span>
+          </li>
+        </ul>
+      </template>
       <p v-else class="metric-tooltip__empty">{{ t('topbar.noActiveAgents') }}</p>
     </div>
   </div>
@@ -186,6 +198,39 @@ const scheduleTooltip = computed(() => {
   opacity: 1;
   visibility: visible;
   transform: translateY(0);
+}
+
+.metric-tooltip__status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.metric-tooltip__status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--status-dot-idle);
+}
+
+.metric-tooltip__status[data-state='connected'] .metric-tooltip__status-dot {
+  background: var(--state-success);
+}
+
+.metric-tooltip__status[data-state='waiting_reconnect'] .metric-tooltip__status-dot,
+.metric-tooltip__status[data-state='reconnecting'] .metric-tooltip__status-dot,
+.metric-tooltip__status[data-state='connecting'] .metric-tooltip__status-dot {
+  background: var(--state-warning);
+}
+
+.metric-tooltip__status[data-state='disconnected'] .metric-tooltip__status-dot {
+  background: var(--state-danger);
 }
 
 .metric-tooltip__label,
@@ -344,7 +389,11 @@ const scheduleTooltip = computed(() => {
 }
 
 .status-pill[data-state='connected'] {
-  color: var(--state-success);
+  color: var(--text-secondary);
+}
+
+.status-pill[data-state='connected'].metric-pill--active {
+  color: color-mix(in srgb, var(--state-success) 82%, var(--text-primary) 18%);
 }
 
 .status-pill[data-state='connected'] .status-dot {
@@ -362,6 +411,10 @@ const scheduleTooltip = computed(() => {
 .status-pill[data-state='waiting_reconnect'],
 .status-pill[data-state='reconnecting'] {
   color: var(--state-warning);
+}
+
+.status-pill[data-state='disconnected'] {
+  color: var(--state-danger);
 }
 
 .status-pill[data-state='disconnected'] .status-dot {
@@ -419,10 +472,6 @@ const scheduleTooltip = computed(() => {
     transform: scale(1.35);
     opacity: 1;
   }
-}
-
-:global(html.bp-console-mobile) .topbar.topbar-console .metric-pill {
-  display: none;
 }
 
 :global(html.bp-console-mobile) .topbar.topbar-console .team-disabled-pill,
