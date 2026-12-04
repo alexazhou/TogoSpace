@@ -87,6 +87,7 @@
     "teamGroupDisabled": "已停用",
     "teamsCount": "{count} 团队",
     "activeAgentsCount": "{count} 活跃",
+    "backendRunning": "后端运行中",
     "activeAgentsLabel": "活跃 Agent",
     "noActiveAgents": "暂无活跃 Agent",
     "updateAvailable": "v{version} 可更新",

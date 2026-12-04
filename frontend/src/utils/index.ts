@@ -21,7 +21,10 @@ export function displayName(entity: { name: string; i18n: EntityI18n }): string 
   return i18nText(entity.i18n, 'display_name', entity.name);
 }
 
-export function findDepartmentPath(tree: DeptTreeNode | null, agentId: number): string[] | null {
+function collectDepartmentPath(
+  tree: DeptTreeNode | null,
+  predicate: (node: DeptTreeNode) => boolean,
+): string[] | null {
   if (!tree) {
     return null;
   }
@@ -29,15 +32,34 @@ export function findDepartmentPath(tree: DeptTreeNode | null, agentId: number): 
   const name = i18nText(tree.i18n ?? {}, 'dept_name', tree.name);
 
   for (const child of tree.children) {
-    const childPath = findDepartmentPath(child, agentId);
+    const childPath = collectDepartmentPath(child, predicate);
     if (childPath) {
       return [name, ...childPath];
     }
   }
 
-  const isManager = tree.manager_id === agentId;
-  const isMember = tree.agent_ids?.includes(agentId);
-  return isManager || isMember ? [name] : null;
+  return predicate(tree) ? [name] : null;
+}
+
+export function findDepartmentPath(tree: DeptTreeNode | null, agentId: number): string[] | null {
+  return collectDepartmentPath(
+    tree,
+    (node) => node.manager_id === agentId || Boolean(node.agent_ids?.includes(agentId)),
+  );
+}
+
+export function findDepartmentPathByDept(
+  tree: DeptTreeNode | null,
+  deptId: number | null,
+  deptName?: string | null,
+): string[] | null {
+  if (deptId === null && !deptName) {
+    return null;
+  }
+  return collectDepartmentPath(
+    tree,
+    (node) => (deptId !== null ? node.id === deptId : node.name === deptName),
+  );
 }
 
 export function isDepartmentLeader(tree: DeptTreeNode | null, agentId: number): boolean {

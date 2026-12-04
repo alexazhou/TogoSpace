@@ -243,5 +243,32 @@ describe('ConsoleChatPanel', () => {
     });
 
     expect(groupWrapper.find('.chat-head-agent-meta').exists()).toBe(false);
+
+    const deptGroupWrapper = mount(ConsoleChatPanel, {
+      props: {
+        currentRoom: createRoom({
+          room_type: 'group',
+          room_name: 'ToGo开发部',
+          tags: ['DEPT'],
+          biz_id: 'DEPT:2',
+          agents: [-1, 101],
+        }),
+        agents: [operator, agent],
+        deptTree,
+        roleTemplates,
+        messages: [],
+        hasMoreHistory: false,
+        loadingOlderMessages: false,
+        errorMessage: '',
+        reloadingMessages: false,
+        teamEnabled: true,
+      },
+      global: { plugins: [i18n] },
+    });
+
+    const deptTags = deptGroupWrapper.findAll('.chat-head-meta-tag');
+    expect(deptTags).toHaveLength(2);
+    expect(deptTags[0].text()).toBe('部门群');
+    expect(deptTags[1].text()).toBe('总部 / ToGo开发部');
   });
 });

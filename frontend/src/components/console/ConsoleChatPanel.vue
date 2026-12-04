@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, wa
 import { useI18n } from 'vue-i18n';
 import { escalateMessageToImmediate, postRoomMessage } from '../../api';
 import { useConsoleMessageScroll } from '../../composables/useConsoleMessageScroll';
-import { displayName, findDepartmentPath } from '../../utils';
+import { displayName, findDepartmentPath, findDepartmentPathByDept } from '../../utils';
 import ChatPanel from '../chat/ChatPanel.vue';
 import RoomSettingsDialog from './RoomSettingsDialog.vue';
 import type {
@@ -157,11 +157,20 @@ const memberProfiles = computed<RoomMemberProfile[]>(() => {
 
 const controlAgentMeta = computed(() => {
   const room = props.currentRoom;
-  if (
-    !room
-    || room.room_type !== 'private'
-    || !room.agents.includes(OPERATOR_MEMBER_ID)
-  ) {
+  if (!room) {
+    return null;
+  }
+
+  if (isDeptRoom(room)) {
+    const deptId = parseDeptIdFromBizId(room.biz_id);
+    const departmentPath = findDepartmentPathByDept(props.deptTree, deptId, room.room_name)?.join(' / ') ?? null;
+    return {
+      roleName: t('room.deptGroup'),
+      departmentPath,
+    };
+  }
+
+  if (room.room_type !== 'private' || !room.agents.includes(OPERATOR_MEMBER_ID)) {
     return null;
   }
 
