@@ -451,7 +451,7 @@ onBeforeUnmount(() => {
 <style scoped>
 .workspace-grid {
   display: grid;
-  grid-template-columns: 320px minmax(0, 1fr);
+  grid-template-columns: 280px minmax(0, 1fr);
   gap: 8px;
   min-height: 0;
   height: 100%;

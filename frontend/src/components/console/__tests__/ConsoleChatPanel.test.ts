@@ -153,4 +153,95 @@ describe('ConsoleChatPanel', () => {
     expect(wrapper.find('.working-indicator').exists()).toBe(true);
     expect(wrapper.find('.working-indicator').text()).toContain('Alice');
   });
+
+  it('shows agent department and role tags in header for control rooms only', () => {
+    const operator = {
+      id: -1,
+      name: 'Operator',
+      i18n: {},
+      status: 'idle' as const,
+      model: '',
+      special: 'operator' as const,
+    };
+    const agent = {
+      id: 101,
+      name: 'Alice',
+      i18n: {},
+      status: 'idle' as const,
+      model: 'gpt-4o',
+      role_template_id: 7,
+    };
+    const deptTree = {
+      id: 1,
+      name: '总部',
+      responsibility: '',
+      manager_id: null,
+      agent_ids: [],
+      children: [
+        {
+          id: 2,
+          name: 'ToGo开发部',
+          responsibility: '',
+          manager_id: 101,
+          agent_ids: [101],
+          children: [],
+        },
+      ],
+    };
+    const roleTemplates = [
+      {
+        id: 7,
+        name: '总架构师',
+        i18n: {},
+        description: '',
+        category: 'arch',
+      },
+    ];
+
+    const controlWrapper = mount(ConsoleChatPanel, {
+      props: {
+        currentRoom: createRoom({
+          room_type: 'private',
+          room_name: 'Alice',
+          agents: [-1, 101],
+        }),
+        agents: [operator, agent],
+        deptTree,
+        roleTemplates,
+        messages: [],
+        hasMoreHistory: false,
+        loadingOlderMessages: false,
+        errorMessage: '',
+        reloadingMessages: false,
+        teamEnabled: true,
+      },
+      global: { plugins: [i18n] },
+    });
+
+    const tags = controlWrapper.findAll('.chat-head-meta-tag');
+    expect(tags).toHaveLength(2);
+    expect(tags[0].text()).toBe('总架构师');
+    expect(tags[1].text()).toBe('总部 / ToGo开发部');
+
+    const groupWrapper = mount(ConsoleChatPanel, {
+      props: {
+        currentRoom: createRoom({
+          room_type: 'group',
+          agents: [-1, 101],
+        }),
+        agents: [operator, agent],
+        deptTree,
+        roleTemplates,
+        messages: [],
+        hasMoreHistory: false,
+        loadingOlderMessages: false,
+        errorMessage: '',
+        reloadingMessages: false,
+        teamEnabled: true,
+      },
+      global: { plugins: [i18n] },
+    });
+
+    expect(groupWrapper.find('.chat-head-agent-meta').exists()).toBe(false);
+  });
 });

@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, wa
 import { useI18n } from 'vue-i18n';
 import { escalateMessageToImmediate, postRoomMessage } from '../../api';
 import { useConsoleMessageScroll } from '../../composables/useConsoleMessageScroll';
-import { displayName } from '../../utils';
+import { displayName, findDepartmentPath } from '../../utils';
 import ChatPanel from '../chat/ChatPanel.vue';
 import RoomSettingsDialog from './RoomSettingsDialog.vue';
 import type {
@@ -155,6 +155,33 @@ const memberProfiles = computed<RoomMemberProfile[]>(() => {
   });
 });
 
+const controlAgentMeta = computed(() => {
+  const room = props.currentRoom;
+  if (
+    !room
+    || room.room_type !== 'private'
+    || !room.agents.includes(OPERATOR_MEMBER_ID)
+  ) {
+    return null;
+  }
+
+  const aiMembers = memberProfiles.value.filter((member) => member.id > 0);
+  if (aiMembers.length !== 1) {
+    return null;
+  }
+
+  const target = aiMembers[0];
+  const departmentPath = findDepartmentPath(props.deptTree, target.id)?.join(' / ') ?? null;
+  const roleName = target.role_template_name ?? null;
+  if (!departmentPath && !roleName) {
+    return null;
+  }
+  return {
+    departmentPath,
+    roleName,
+  };
+});
+
 async function handleSubmit(): Promise<void> {
   const content = draft.value.trim();
   if (!content || !props.currentRoom || !canOperatorCompose.value) {
@@ -240,6 +267,7 @@ onBeforeUnmount(() => {
     <ChatPanel
       :current-room="currentRoom"
       :member-profiles="memberProfiles"
+      :control-agent-meta="controlAgentMeta"
       :messages="messages"
       :has-more-history="hasMoreHistory"
       :loading-older-messages="loadingOlderMessages"

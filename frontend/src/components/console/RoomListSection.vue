@@ -352,7 +352,7 @@ function handlePrivateAvatarClick(agent: AgentInfo): void {
   min-height: 0;
   min-width: 0;
   overflow-y: auto;
-  padding: 0 10px 0 4px;
+  padding: 0 10px 0 2px;
   scrollbar-width: none;
 }
 
@@ -608,7 +608,7 @@ function handlePrivateAvatarClick(agent: AgentInfo): void {
 .room-card:hover,
 .room-card:focus-visible {
   background: var(--interactive-hover-neutral);
-  box-shadow: inset 0 0 0 1px var(--room-card-border-hover);
+  box-shadow: none;
   transition: none;
 }
 
