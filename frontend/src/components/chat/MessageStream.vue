@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { getAgentAvatarUrl } from '../../avatar';
+import { getAgentAvatarStyle, getAgentAvatarUrl } from '../../avatar';
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { MessageInfo, RoomMemberProfile } from '../../types';
@@ -407,6 +407,7 @@ onBeforeUnmount(() => {
               class="sender-avatar"
               :class="{ 'sender-avatar--clickable': resolveSenderAgentId(message.sender_id) !== null }"
               :src="getAgentAvatarUrl(resolveSenderStableName(message.sender_id))"
+              :style="getAgentAvatarStyle(resolveSenderStableName(message.sender_id))"
               :alt="`${resolveSenderDisplayName(message.sender_id)} avatar`"
               @click="handleSenderAvatarClick(message.sender_id)"
             />
@@ -438,6 +439,7 @@ onBeforeUnmount(() => {
               class="sender-avatar"
               :class="{ 'sender-avatar--clickable': resolveSenderAgentId(message.sender_id) !== null }"
               :src="getAgentAvatarUrl(resolveSenderStableName(message.sender_id))"
+              :style="getAgentAvatarStyle(resolveSenderStableName(message.sender_id))"
               :alt="`${resolveSenderDisplayName(message.sender_id)} avatar`"
               @click="handleSenderAvatarClick(message.sender_id)"
             />
@@ -461,6 +463,7 @@ onBeforeUnmount(() => {
       <img
         class="working-indicator-avatar"
         :src="getAgentAvatarUrl(workingAgent.name)"
+        :style="getAgentAvatarStyle(workingAgent.name)"
         :alt="`${displayName(workingAgent)} avatar`"
       />
       <span class="working-indicator-text">{{ t('chat.processing', { name: displayName(workingAgent) }) }}</span>
@@ -566,8 +569,6 @@ onBeforeUnmount(() => {
   border-radius: 10px;
   object-fit: cover;
   flex-shrink: 0;
-  border: 1px solid color-mix(in srgb, var(--border-strong) 30%, transparent);
-  background: color-mix(in srgb, var(--surface-elevated) 84%, var(--border-default) 16%);
 }
 
 .sender-avatar--clickable {

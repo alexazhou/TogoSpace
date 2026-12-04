@@ -138,6 +138,13 @@
   --text-danger-strong: #f3c4d5;
   --text-danger-accent: #f3c4d5;
   --text-description: #abbecd;
+  --avatar-bg-0: #263244;
+  --avatar-bg-1: #23342a;
+  --avatar-bg-2: #3a2e23;
+  --avatar-bg-3: #3a272b;
+  --avatar-bg-4: #2f2a3f;
+  --avatar-bg-5: #25333b;
+  --avatar-ring-subtle: rgba(255, 255, 255, 0.1);
   color-scheme: dark;
 }
 
@@ -269,6 +276,13 @@
   --text-danger-strong: #b02a37;
   --text-danger-accent: #b02a37;
   --text-description: #4a5a6a;
+  --avatar-bg-0: #d6e4f7;
+  --avatar-bg-1: #d5ebdf;
+  --avatar-bg-2: #f4e3d0;
+  --avatar-bg-3: #f3dce0;
+  --avatar-bg-4: #e4ddf5;
+  --avatar-bg-5: #d6e9ee;
+  --avatar-ring-subtle: rgba(15, 23, 42, 0.06);
   color-scheme: light;
 }
 

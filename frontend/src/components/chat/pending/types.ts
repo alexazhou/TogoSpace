@@ -14,6 +14,7 @@ export type PendingStatus = 'pending-immediate' | 'queued';
 export interface PendingSender {
   displayName: string;
   avatarUrl: string;
+  avatarStyle?: Record<string, string>;
   /** 是否可点击头像跳转 Agent。Operator / SYSTEM 不可点。 */
   clickable: boolean;
 }

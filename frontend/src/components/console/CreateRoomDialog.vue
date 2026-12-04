@@ -3,7 +3,7 @@ import ModalDialog from '../ui/ModalDialog.vue';
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
-import { getAgentAvatarUrl } from '../../avatar';
+import { getAgentAvatarStyle, getAgentAvatarUrl } from '../../avatar';
 import { createTeamRoom } from '../../api';
 import { showGlobalSuccessToast } from '../../appUiState';
 import { loadRoleTemplates, loadTeamAgents, loadTeamRooms } from '../../realtime/runtimeActions';
@@ -259,6 +259,7 @@ watch(
             <img
               class="create-room-member-avatar"
               :src="getAgentAvatarUrl(member.avatarName)"
+              :style="getAgentAvatarStyle(member.avatarName)"
               :alt="`${member.name} avatar`"
             />
             <div class="create-room-member-body">

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue';
-import { getAgentAvatarUrl } from '../../avatar';
+import { getAgentAvatarStyle, getAgentAvatarUrl } from '../../avatar';
 
 const props = withDefaults(defineProps<{
   title: string;
@@ -61,6 +61,7 @@ const normalizedOverline = computed(() => props.overline?.trim() || '');
       v-if="avatarName && !empty"
       class="entity-card__avatar"
       :src="getAgentAvatarUrl(avatarLookupKey)"
+      :style="getAgentAvatarStyle(avatarLookupKey)"
       :alt="avatarAlt"
     />
     <strong class="entity-card__title" :title="title">{{ title }}</strong>

@@ -279,6 +279,7 @@ onBeforeUnmount(() => {
       class="pending-message-avatar"
       :class="{ 'pending-message-avatar--clickable': item.sender.clickable }"
       :src="item.sender.avatarUrl"
+      :style="item.sender.avatarStyle"
       :alt="`${item.sender.displayName} avatar`"
       @click="handleSenderClick"
     />

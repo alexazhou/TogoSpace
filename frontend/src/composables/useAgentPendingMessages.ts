@@ -1,5 +1,5 @@
 import { computed, ref, toValue, watch, type ComputedRef, type MaybeRefOrGetter, type Ref } from 'vue';
-import { getAgentAvatarUrl } from '../avatar';
+import { getAgentAvatarStyle, getAgentAvatarUrl } from '../avatar';
 import { connectionState } from '../appUiState';
 import { loadRoomMessagesState, loadTeamRooms } from '../realtime/runtimeActions';
 import { getTeamAgents } from '../realtime/runtimeStore';
@@ -114,13 +114,16 @@ export function useAgentPendingMessages(
       return {
         displayName: 'OPERATOR',
         avatarUrl: getAgentAvatarUrl('OPERATOR'),
+        avatarStyle: getAgentAvatarStyle('OPERATOR'),
         clickable: false,
       };
     }
     const agent = teamAgents.value.find((candidate) => candidate.id === senderId);
+    const avatarKey = agent?.name ?? String(senderId);
     return {
       displayName: agent ? displayName(agent) : String(senderId),
-      avatarUrl: getAgentAvatarUrl(agent?.name ?? String(senderId)),
+      avatarUrl: getAgentAvatarUrl(avatarKey),
+      avatarStyle: getAgentAvatarStyle(avatarKey),
       clickable: Boolean(agent),
     };
   }

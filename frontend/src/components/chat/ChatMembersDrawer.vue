@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n';
-import { getAgentAvatarUrl } from '../../avatar';
+import { getAgentAvatarStyle, getAgentAvatarUrl } from '../../avatar';
 import { displayName } from '../../utils';
 import type { RoomMemberProfile } from '../../types';
 
@@ -45,7 +45,12 @@ const emit = defineEmits<{
             >#{{ member.employee_number }}</span>
             <div class="chat-member-card__avatar-wrap">
               <span v-if="member.is_leader" class="chat-member-card__leader-flag">Leader</span>
-              <img class="chat-member-card__avatar" :src="getAgentAvatarUrl(member.name)" :alt="`${displayName(member)} avatar`" />
+              <img
+                class="chat-member-card__avatar"
+                :src="getAgentAvatarUrl(member.name)"
+                :style="getAgentAvatarStyle(member.name)"
+                :alt="`${displayName(member)} avatar`"
+              />
             </div>
             <strong>{{ displayName(member) }}</strong>
             <span v-if="member.role_template_name" class="chat-member-card__meta">{{ member.role_template_name }}</span>

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { useI18n } from 'vue-i18n';
-import { getAgentAvatarUrl } from '../../avatar';
+import { getAgentAvatarStyle, getAgentAvatarUrl } from '../../avatar';
 import { displayName } from '../../utils';
 import type { AgentInfo } from '../../types';
 
@@ -64,7 +64,12 @@ function containerBadgeTitle(agent: AgentInfo): string {
         @click="selectAgent(agent)"
       >
         <div class="agent-primary">
-          <img class="agent-avatar" :src="getAgentAvatarUrl(agent.name)" :alt="`${displayName(agent)} avatar`" />
+          <img
+            class="agent-avatar"
+            :src="getAgentAvatarUrl(agent.name)"
+            :style="getAgentAvatarStyle(agent.name)"
+            :alt="`${displayName(agent)} avatar`"
+          />
           <div class="agent-copy">
             <strong class="agent-name-line">
               <span class="agent-name">{{ displayName(agent) }}</span>
