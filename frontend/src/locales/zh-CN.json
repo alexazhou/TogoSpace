@@ -19,6 +19,8 @@
     "view": "查看",
     "remove": "移除",
     "search": "搜索",
+    "clear": "清空",
+    "yesterday": "昨天",
     "none": "无",
     "unknown": "未知",
     "notSet": "未设置",
@@ -340,7 +342,7 @@
   "room": {
     "chatRooms": "聊天室",
     "newRoom": "新建聊天室",
-    "syncing": "正在同步房间列表…",
+    "syncing": "正在同步对话列表…",
     "noRooms": "当前团队还没有聊天室。",
     "private": "单",
     "group": "群",
@@ -395,7 +397,16 @@
     "taskSummary": "{count}个任务",
     "taskRoots": "根任务{count}个",
     "taskOpenCount": "进行中{count}个",
-    "mobileSelectRoom": "选择一个聊天室"
+    "mobileSelectRoom": "选择一个聊天室",
+    "sidebarTabsLabel": "侧边栏切换",
+    "searchRoomsPlaceholder": "搜索对话",
+    "searchAgentsPlaceholder": "搜索团队成员",
+    "noMatchingRooms": "没有匹配的聊天室。",
+    "noMatchingAgents": "没有匹配的团队成员。",
+    "activeAgentsCount": "{count} 名成员运行中",
+    "failedAgentsCount": "{count} 名成员状态异常",
+    "showAgentChats": "显示 Agent 间对话（已隐藏 {count} 个）",
+    "hideAgentChats": "隐藏 Agent 间对话"
   },
   "team": {
     "info": "团队信息",

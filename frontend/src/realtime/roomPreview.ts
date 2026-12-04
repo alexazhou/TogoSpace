@@ -21,3 +21,17 @@ export function resolveRoomPreview(options: ResolveRoomPreviewOptions): string {
   const fallbackPreview = options.preview ?? options.previousRoom?.preview ?? '';
   return fallbackPreview || t('message.noMessage');
 }
+
+export type ResolveRoomLastMessageTimeOptions = {
+  messages?: MessageInfo[];
+  previousRoom?: Pick<RoomState, 'last_message_time'> | null;
+  lastMessageTime?: string | null;
+};
+
+export function resolveRoomLastMessageTime(options: ResolveRoomLastMessageTimeOptions): string {
+  const lastMessage = options.messages?.[options.messages.length - 1];
+  if (lastMessage?.time) {
+    return lastMessage.time;
+  }
+  return options.lastMessageTime ?? options.previousRoom?.last_message_time ?? '';
+}

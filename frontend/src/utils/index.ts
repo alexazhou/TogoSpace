@@ -98,6 +98,36 @@ export function formatTime(time: string): string {
   return formatBackendDateTime(time);
 }
 
+/**
+ * 房间列表右上角短时间（24 小时制）：
+ * 今天 -> HH:mm；昨天 -> 昨天 HH:mm；今年 -> M/D；跨年 -> YYYY/M/D。
+ */
+export function formatRoomListTime(
+  value: string | null | undefined,
+  now: Date = new Date(),
+): string {
+  const date = parseBackendDateTime(value);
+  if (!date) {
+    return '';
+  }
+  const pad = (n: number) => String(n).padStart(2, '0');
+  const hhmm = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+
+  const startOfDay = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const diffDays = Math.round((startOfDay(now) - startOfDay(date)) / 86_400_000);
+
+  if (diffDays === 0) {
+    return hhmm;
+  }
+  if (diffDays === 1) {
+    return `${t('common.yesterday')} ${hhmm}`;
+  }
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${date.getMonth() + 1}/${date.getDate()}`;
+  }
+  return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`;
+}
+
 export function bubbleSide(senderId: number): BubbleSide {
   if (senderId === -2) {
     return 'center';

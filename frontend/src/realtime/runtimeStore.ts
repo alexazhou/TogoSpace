@@ -18,7 +18,7 @@ import type {
 } from '../types';
 import { displayName, formatPreview } from '../utils';
 import type { FrontendRealtimeEvent } from './eventNormalizer';
-import { resolveRoomPreview } from './roomPreview';
+import { resolveRoomLastMessageTime, resolveRoomPreview } from './roomPreview';
 import { subscribeRealtimeEvents } from './wsClient';
 
 type RoomMessagesEntry = {
@@ -182,6 +182,10 @@ export function syncRoomPreview(teamId: number, roomId: number, messages?: Messa
             messages,
             previousRoom: room,
             resolveSenderDisplayName: (senderId) => resolveMessageSenderDisplayName(teamId, senderId),
+          }),
+          last_message_time: resolveRoomLastMessageTime({
+            messages,
+            previousRoom: room,
           }),
         }
         : room,
@@ -564,6 +568,7 @@ export function applyRealtimeEvent(event: FrontendRealtimeEvent): void {
             nextMessage.sender_display_name || resolveMessageSenderDisplayName(event.teamId, nextMessage.sender_id),
             nextMessage.content,
           ),
+          last_message_time: nextMessage.time || room.last_message_time,
           unread: shouldResetUnread ? 0 : room.unread + 1,
         };
       }),

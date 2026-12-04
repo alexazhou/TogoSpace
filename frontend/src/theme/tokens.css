@@ -35,6 +35,8 @@
 
   /* Interactive emphasis for hover, selected, and focus states. */
   --interactive-selected: #2a5278;
+  --interactive-hover-neutral: rgba(255, 255, 255, 0.16);
+  --room-card-border-hover: rgba(255, 255, 255, 0.24);
   --interactive-hover-border: #366184;
   --interactive-focus-border: #44739b;
   --interactive-focus-ring: rgba(68, 115, 155, 0.18);
@@ -171,6 +173,8 @@
 
   /* Interactive emphasis for hover, selected, and focus states. */
   --interactive-selected: #dbeaf9;
+  --interactive-hover-neutral: color-mix(in srgb, var(--text-primary) 10%, var(--surface-panel) 90%);
+  --room-card-border-hover: color-mix(in srgb, var(--border-strong) 45%, transparent);
   --interactive-hover-border: #7aa7d6;
   --interactive-focus-border: #7aa7d6;
   --interactive-focus-ring: rgba(122, 167, 214, 0.24);

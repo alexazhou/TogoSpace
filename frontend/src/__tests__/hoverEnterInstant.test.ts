@@ -79,11 +79,13 @@ describe('#400 房间卡片：进入瞬时、离开淡出', () => {
     }
   });
 
-  it('hover 的颜色与描边 token 未变（只改时序）', () => {
-    const hoverBg = rulesWith(style, '.room-card:hover');
-    const joined = hoverBg.join('\n');
-    expect(joined).toContain('var(--interactive-selected)');
-    expect(joined).toContain('var(--room-card-border-active)');
+  it('hover 使用独立的中性灰反馈，与选中态 token 区分', () => {
+    const hoverBg = rulesWith(style, '.room-card:hover').join('\n');
+    const selectedBg = rulesWith(style, '.room-card.selected').join('\n');
+    expect(hoverBg).toContain('var(--interactive-hover-neutral)');
+    expect(hoverBg).toContain('var(--room-card-border-hover)');
+    expect(selectedBg).toContain('var(--interactive-selected)');
+    expect(selectedBg).toContain('var(--room-card-border-active)');
   });
 });
 

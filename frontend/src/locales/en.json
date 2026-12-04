@@ -19,6 +19,8 @@
     "view": "View",
     "remove": "Remove",
     "search": "Search",
+    "clear": "Clear",
+    "yesterday": "Yesterday",
     "none": "None",
     "unknown": "Unknown",
     "notSet": "Not set",
@@ -340,7 +342,7 @@
   "room": {
     "chatRooms": "Chat Rooms",
     "newRoom": "New Chat Room",
-    "syncing": "Syncing room list…",
+    "syncing": "Syncing conversations…",
     "noRooms": "No chat rooms in this team.",
     "private": "P",
     "group": "G",
@@ -395,7 +397,16 @@
     "taskSummary": "{count} tasks",
     "taskRoots": "{count} root tasks",
     "taskOpenCount": "{count} in progress",
-    "mobileSelectRoom": "Select a chat room"
+    "mobileSelectRoom": "Select a chat room",
+    "sidebarTabsLabel": "Sidebar switcher",
+    "searchRoomsPlaceholder": "Search conversations",
+    "searchAgentsPlaceholder": "Search team members",
+    "noMatchingRooms": "No matching chat rooms.",
+    "noMatchingAgents": "No matching team members.",
+    "activeAgentsCount": "{count} active",
+    "failedAgentsCount": "{count} failed",
+    "showAgentChats": "Show agent-to-agent chats ({count} hidden)",
+    "hideAgentChats": "Hide agent-to-agent chats"
   },
   "team": {
     "info": "Team Info",

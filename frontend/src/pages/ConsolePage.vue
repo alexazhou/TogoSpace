@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import '../theme/legacy-aliases.css';
-import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 import { connectionState } from '../appUiState';
@@ -8,11 +8,11 @@ import AgentActivityDialog from '../components/agent/AgentActivityDialog.vue';
 import ConsoleAgentListPanel from '../components/console/ConsoleAgentListPanel.vue';
 import ConsoleChatPanel from '../components/console/ConsoleChatPanel.vue';
 import ConsoleRoomListPanel from '../components/console/ConsoleRoomListPanel.vue';
+import ConsoleSidebarPanel from '../components/console/ConsoleSidebarPanel.vue';
 import ConsoleTaskTreePanel from '../components/console/ConsoleTaskTreePanel.vue';
 import CreateRoomDialog from '../components/console/CreateRoomDialog.vue';
 import { useAgentActivityDialogState } from '../composables/useAgentActivityDialogState';
 import { useConsoleRuntimeState } from '../composables/useConsoleRuntimeState';
-import { useConsoleSidebarLayout } from '../composables/useConsoleSidebarLayout';
 import { loadDeptTree, loadRoleTemplates } from '../realtime/runtimeActions';
 import { getAgentControlRoom } from '../api';
 import { useDeptTree, useRoleTemplates } from '../realtime/selectors';
@@ -37,7 +37,6 @@ const isMobileLayout = ref(false);
 const mobileSheetOpen = ref(false);
 const mobileSheetTab = ref<MobileSheetTab>('rooms');
 const runtimeRefreshToken = ref(0);
-const leftStack = useTemplateRef('leftStack');
 
 let mobileLayoutMediaQuery: MediaQueryList | null = null;
 
@@ -84,11 +83,6 @@ const {
 });
 const deptTree = useDeptTree(teamId);
 const roleTemplates = useRoleTemplates();
-const {
-  leftStackStyle,
-  sidebarDividerDragging,
-  startSidebarResize,
-} = useConsoleSidebarLayout(leftStack);
 const {
   open: agentDetailOpen,
   selectedAgentId,
@@ -297,26 +291,15 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="workspace-grid" :class="{ 'workspace-grid-mobile': isMobileLayout }">
-    <div v-if="!isMobileLayout" ref="leftStack" class="left-stack" :style="leftStackStyle">
-      <ConsoleRoomListPanel
+    <div v-if="!isMobileLayout" class="left-stack">
+      <ConsoleSidebarPanel
         :team-id="teamId"
         :loading="loading"
         :current-room-id="selectedRoomId"
         @select-room="handleSelectRoom"
         @create-room="openCreateRoomDialog"
+        @select-agent="openAgent"
       />
-
-      <button
-        type="button"
-        class="left-stack-splitter"
-        :class="{ dragging: sidebarDividerDragging }"
-        aria-label="调整聊天室和成员卡片高度"
-        @pointerdown="startSidebarResize"
-      >
-        <span class="splitter-grip"></span>
-      </button>
-
-      <ConsoleAgentListPanel :team-id="teamId" @select-agent="openAgent" />
     </div>
 
     <div class="chat-pane" :class="{ 'chat-pane-mobile': isMobileLayout }">
@@ -437,6 +420,7 @@ onBeforeUnmount(() => {
               :current-room-id="selectedRoomId"
               @select-room="handleSelectRoom"
               @create-room="openCreateRoomDialog"
+              @select-agent="handleSelectAgent"
             />
 
             <ConsoleAgentListPanel
@@ -475,40 +459,16 @@ onBeforeUnmount(() => {
 }
 
 .left-stack {
-  display: grid;
+  display: flex;
   min-height: 0;
   min-width: 0;
+  height: 100%;
 }
 
-.left-stack-splitter {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: none;
-  background: transparent;
-  cursor: row-resize;
-  touch-action: none;
-}
-
-.splitter-grip {
-  width: 100%;
-  height: 2px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--border-default) 55%, transparent);
-  opacity: 0;
-  transition:
-    opacity 0.18s ease,
-    transform 0.18s ease;
-}
-
-.left-stack-splitter:hover .splitter-grip {
-  opacity: 0;
-}
-
-.left-stack-splitter.dragging .splitter-grip {
-  opacity: 0.22;
-  transform: scaleY(1.2);
+.left-stack > * {
+  flex: 1 1 auto;
+  min-height: 0;
+  min-width: 0;
 }
 
 .chat-pane {

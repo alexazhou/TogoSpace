@@ -9,7 +9,7 @@ import {
 } from '../api';
 import type { AgentActivity, AgentInfo, DeptTreeNode, MessageInfo, RoleTemplateSummary, RoomState } from '../types';
 import { formatPreview } from '../utils';
-import { resolveRoomPreview } from './roomPreview';
+import { resolveRoomLastMessageTime, resolveRoomPreview } from './roomPreview';
 import {
   ROOM_MESSAGES_PAGE_SIZE,
   registerTeamReloadHandler,
@@ -47,6 +47,7 @@ export async function loadTeamRooms(teamId: number): Promise<RoomState[]> {
   const baseRooms = await fetchRooms(teamId);
   const roomIds = baseRooms.map((room) => room.room_id).filter((roomId) => roomId > 0);
   const previewMap = new Map<number, string>();
+  const timeMap = new Map<number, string>();
 
   if (roomIds.length > 0) {
     try {
@@ -54,23 +55,35 @@ export async function loadTeamRooms(teamId: number): Promise<RoomState[]> {
       for (const item of lastMessageItems) {
         const senderDisplayName = resolveMessageSenderDisplayName(teamId, item.sender_id);
         previewMap.set(item.room_id, formatPreview(senderDisplayName, item.content));
+        if (item.send_time) {
+          timeMap.set(item.room_id, item.send_time);
+        }
       }
     } catch {
       // 房间列表本身可用时，不让 preview 补充失败阻塞整个加载流程。
     }
   }
 
-  const rooms: RoomState[] = baseRooms.map((room) => ({
-    ...room,
-    preview: resolveRoomPreview({
-      messages: getRoomEntry(room.room_id).messages,
-      previousRoom: getTeamRooms(teamId).find((item) => item.room_id === room.room_id) ?? null,
-      preview: previewMap.get(room.room_id),
-      resolveSenderDisplayName: (senderId) => resolveMessageSenderDisplayName(teamId, senderId),
-    }),
-    unread: 0,
-    current_turn_agent_id: room.current_turn_agent_id ?? null,
-  }));
+  const rooms: RoomState[] = baseRooms.map((room) => {
+    const previousRoom = getTeamRooms(teamId).find((item) => item.room_id === room.room_id) ?? null;
+    const cachedMessages = getRoomEntry(room.room_id).messages;
+    return {
+      ...room,
+      preview: resolveRoomPreview({
+        messages: cachedMessages,
+        previousRoom,
+        preview: previewMap.get(room.room_id),
+        resolveSenderDisplayName: (senderId) => resolveMessageSenderDisplayName(teamId, senderId),
+      }),
+      last_message_time: resolveRoomLastMessageTime({
+        messages: cachedMessages,
+        previousRoom,
+        lastMessageTime: timeMap.get(room.room_id),
+      }),
+      unread: 0,
+      current_turn_agent_id: room.current_turn_agent_id ?? null,
+    };
+  });
 
   seedTeamRooms(teamId, rooms);
   return rooms;

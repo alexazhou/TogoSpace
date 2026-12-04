@@ -6,6 +6,8 @@ import type { AgentInfo } from '../../types';
 
 defineProps<{
   agents: Array<AgentInfo & { departmentPath?: string | null; isDepartmentLeader?: boolean }>;
+  embedded?: boolean;
+  emptyText?: string;
 }>();
 
 const emit = defineEmits<{
@@ -49,8 +51,8 @@ function containerBadgeTitle(agent: AgentInfo): string {
 </script>
 
 <template>
-  <section class="sidebar-card panel">
-    <div class="block-head">
+  <section :class="embedded ? 'embedded-section' : 'sidebar-card panel'">
+    <div v-if="!embedded" class="block-head">
       <h2>{{ t('agent.teamMembersLabel') }}</h2>
       <span>{{ agents.length }}</span>
     </div>
@@ -83,6 +85,7 @@ function containerBadgeTitle(agent: AgentInfo): string {
           {{ statusLabel(agent.status) }}
         </div>
       </button>
+      <div v-if="agents.length === 0 && emptyText" class="placeholder">{{ emptyText }}</div>
     </div>
   </section>
 </template>
@@ -90,6 +93,29 @@ function containerBadgeTitle(agent: AgentInfo): string {
 <style scoped>
 .sidebar-card.panel {
   box-shadow: inset 0 0 0 1px var(--panel-border-soft);
+}
+
+.embedded-section {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+}
+
+.embedded-section > .sidebar-scroll {
+  flex: 1 1 auto;
+  margin-right: -4px;
+}
+
+.placeholder {
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--surface-panel-muted);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
 }
 
 .agent-list {
