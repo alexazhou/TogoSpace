@@ -406,9 +406,19 @@ export const MODEL_SLOT_LABELS: Record<string, string> = {
   vision: '视觉模型',
 };
 
+/**
+ * 可直接选用的供应商具体模型（`GET /config/frontend.json` 的 `available_models`）。
+ * 只含**启用中**的 provider 与模型，取值落地为 `model@provider`。
+ */
+export interface AvailableModelOption {
+  provider: string;
+  model: string;
+}
+
 export interface FrontendConfig {
   driver_types: FrontendDriverType[];
   model_slots: ModelSlotOption[];
+  available_models: AvailableModelOption[];
   context_config_defaults: LlmContextConfig;
 }
 

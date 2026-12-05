@@ -159,6 +159,7 @@ type RawFrontendDriverType = Partial<FrontendDriverType>;
 export type RawFrontendConfig = {
   driver_types?: RawFrontendDriverType[];
   model_slots?: { key?: string; value?: string }[];
+  available_models?: { provider?: string; model?: string }[];
   context_config_defaults?: { context_window_tokens?: number; reserve_output_tokens?: number; compact_trigger_ratio?: number; compact_summary_max_tokens?: number };
 };
 

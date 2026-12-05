@@ -4,6 +4,13 @@ import { computed, onBeforeUnmount, onMounted, ref, type CSSProperties } from 'v
 type CustomSelectOption = {
   value: string;
   label: string;
+  /**
+   * 可选分组标题：同一 `group` 的选项在菜单里归到该组，前边渲染一条组标题。
+   * 省略时按平铺列表渲染（既有调用方行为不变）。
+   */
+  group?: string;
+  /** 当前值已不可用（例如引用的供应商模型被删除/禁用），仅做视觉弱化提示。 */
+  unavailable?: boolean;
 };
 
 const props = defineProps<{
@@ -26,6 +33,23 @@ const open = ref(false);
 const selectedOption = computed(() =>
   props.options.find((option) => option.value === props.modelValue) ?? null,
 );
+
+/** 按出现顺序把选项切成组；没有 `group` 的项归到 `group: null` 的匿名组。 */
+const optionGroups = computed(() => {
+  const groups: { group: string | null; options: CustomSelectOption[] }[] = [];
+  for (const option of props.options) {
+    const key = option.group ?? null;
+    const last = groups[groups.length - 1];
+    if (last && last.group === key) {
+      last.options.push(option);
+      continue;
+    }
+    groups.push({ group: key, options: [option] });
+  }
+  return groups;
+});
+
+const hasGroupedOptions = computed(() => props.options.some((option) => Boolean(option.group)));
 
 const buttonLabel = computed(() => selectedOption.value?.label || props.placeholder || '请选择');
 
@@ -117,7 +141,26 @@ onBeforeUnmount(() => {
         role="listbox"
         :style="menuStyle"
       >
+        <template v-if="hasGroupedOptions">
+          <div v-for="(group, index) in optionGroups" :key="`group-${index}-${group.group ?? 'plain'}`" class="custom-select__group">
+            <div v-if="group.group" class="custom-select__group-title" role="presentation">{{ group.group }}</div>
+            <button
+              v-for="option in group.options"
+              :key="option.value"
+              type="button"
+              class="custom-select__option"
+              :class="{ 'is-selected': option.value === modelValue, 'is-unavailable': option.unavailable }"
+              role="option"
+              :aria-selected="option.value === modelValue"
+              @click="selectOption(option.value)"
+            >
+              <span>{{ option.label }}</span>
+              <span v-if="option.value === modelValue" class="custom-select__check">✓</span>
+            </button>
+          </div>
+        </template>
         <button
+          v-else
           v-for="option in options"
           :key="option.value"
           type="button"
@@ -193,6 +236,31 @@ onBeforeUnmount(() => {
   padding: 0 6px;
   border-radius: 4px;
   font-size: 13px;
+}
+
+.custom-select__group {
+  display: flex;
+  flex-direction: column;
+}
+
+.custom-select__group-title {
+  padding: 6px 8px 2px;
+  color: var(--text-muted, #7c8698);
+  font-size: 0.74rem;
+  letter-spacing: 0.02em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.custom-select__group + .custom-select__group .custom-select__group-title {
+  border-top: 1px solid var(--panel-border);
+  margin-top: 2px;
+}
+
+.custom-select__option.is-unavailable {
+  color: var(--text-muted, #7c8698);
+  font-style: italic;
 }
 
 .custom-select__label {

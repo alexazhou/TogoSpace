@@ -14,6 +14,10 @@ export async function getFrontendConfig(): Promise<FrontendConfig> {
       key: String(item.key ?? ''),
       value: String(item.value ?? ''),
     })),
+    available_models: (data.available_models ?? []).map((item) => ({
+      provider: String(item.provider ?? ''),
+      model: String(item.model ?? ''),
+    })),
     context_config_defaults: {
       context_window_tokens: data.context_config_defaults?.context_window_tokens ?? 131072,
       reserve_output_tokens: data.context_config_defaults?.reserve_output_tokens ?? 24576,

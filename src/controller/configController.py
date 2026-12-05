@@ -31,9 +31,21 @@ class ConfigHandler(BaseHandler):
         from util.configUtil.configTypes import LlmContextConfig
         context_config_defaults = LlmContextConfig().model_dump(mode="json")
 
+        # 可用模型清单（只读、**不含任何密钥**）：供前端「模型」下拉直接选供应商的具体模型。
+        # 与 `llmService.resolve_model` 的 `模型名@供应商` 取值格式配套；只列**启用中**的 provider
+        # 与其**启用中**的模型——禁用条目一旦被选中，运行时解析会失败（#482）。
+        available_models = [
+            {"provider": provider.name, "model": model.name}
+            for provider in setting.llm_providers
+            if provider.enable
+            for model in provider.models
+            if model.enabled
+        ]
+
         self.return_json({
             "driver_types": driver_types,
             "model_slots": model_slots,
+            "available_models": available_models,
             "context_config_defaults": context_config_defaults,
             "demo_mode": setting.demo_mode,
         })

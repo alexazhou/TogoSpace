@@ -6,8 +6,8 @@ import { showGlobalSuccessToast } from '../../appUiState';
 import CustomMultiSelect from '../ui/CustomMultiSelect.vue';
 import CustomSelect from '../ui/CustomSelect.vue';
 import AgentTemplateViewDialog from './AgentTemplateViewDialog.vue';
-import type { AgentDetail, ModelSlotOption } from '../../types';
-import { MODEL_SLOT_LABELS } from '../../types';
+import type { AgentDetail, AvailableModelOption, ModelSlotOption } from '../../types';
+import { buildModelPickerOptions, type ModelPickerOption } from '../../utils/modelPickerOptions';
 
 const props = defineProps<{
   agentId: number | null;
@@ -27,6 +27,7 @@ const saving = ref(false);
 const availableTools = ref<ToolConfig[]>([]);
 const availableSkills = ref<SkillConfig[]>([]);
 const modelSlots = ref<ModelSlotOption[]>([]);
+const availableModels = ref<AvailableModelOption[]>([]);
 
 const toolOptions = computed(() => availableTools.value.map(t => ({
   value: t.name,
@@ -46,13 +47,16 @@ const configModeOptions = computed(() => [
   { value: 'manual', label: t('common.manual') }
 ]);
 
-const modelOptions = computed(() => [
-  { value: '', label: t('common.auto') },
-  ...modelSlots.value.map((slot) => ({
-    value: `${slot.key}@system`,
-    label: MODEL_SLOT_LABELS[slot.key] ?? slot.key,
-  })),
-]);
+/**
+ * 模型下拉：自动 / 4 个系统槽位 / 各供应商的具体模型（`模型名@供应商`，后端 `resolve_model`
+ * 直接支持）。分组与「已不可用」回显都在 `buildModelPickerOptions` 里，便于单测覆盖。
+ */
+const modelOptions = computed<ModelPickerOption[]>(() => buildModelPickerOptions({
+  slots: modelSlots.value,
+  availableModels: availableModels.value,
+  currentValue: selectedModel.value,
+  t: (key, params) => t(key, params ?? {}),
+}));
 
 const configModeTools = ref('auto');const configModeSkills = ref('auto');
 const selectedModel = ref('');
@@ -97,6 +101,7 @@ async function loadConfig() {
     availableTools.value = tools;
     availableSkills.value = skills;
     modelSlots.value = frontendConfig.model_slots;
+    availableModels.value = frontendConfig.available_models ?? [];
   } catch (error) {
     console.error('Failed to load tools and skills config', error);
   } finally {

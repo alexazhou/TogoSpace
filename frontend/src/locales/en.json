@@ -339,7 +339,12 @@
     "contextCompactSuccess": "Context compaction completed",
     "contextCompactNoHistory": "No enough history to compact",
     "contextCompactAgentActive": "Agent is working, manual compaction is unavailable",
-    "contextUsageTooltip": "Current context: {used} / {limit} ({percent}%)\nCompact threshold: {trigger} ({triggerPercent}%)\nModel window: {window}"
+    "contextUsageTooltip": "Current context: {used} / {limit} ({percent}%)\nCompact threshold: {trigger} ({triggerPercent}%)\nModel window: {window}",
+    "modelGroupAuto": "System default",
+    "modelGroupSlots": "System slots",
+    "modelGroupProvider": "Provider · {provider}",
+    "modelGroupUnavailable": "Current value (unavailable)",
+    "modelUnavailable": "unavailable"
   },
   "room": {
     "chatRooms": "Chat Rooms",

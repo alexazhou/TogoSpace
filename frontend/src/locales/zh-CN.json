@@ -339,7 +339,12 @@
     "contextCompactSuccess": "上下文压缩已完成",
     "contextCompactNoHistory": "当前无足够可压缩的历史消息",
     "contextCompactAgentActive": "Agent 正在工作中，暂不支持手动压缩",
-    "contextUsageTooltip": "当前上下文: {used} / {limit} ({percent}%)\n压缩阈值: {trigger} ({triggerPercent}%)\n模型窗口: {window}"
+    "contextUsageTooltip": "当前上下文: {used} / {limit} ({percent}%)\n压缩阈值: {trigger} ({triggerPercent}%)\n模型窗口: {window}",
+    "modelGroupAuto": "跟随系统",
+    "modelGroupSlots": "系统槽位",
+    "modelGroupProvider": "供应商 · {provider}",
+    "modelGroupUnavailable": "当前配置（已不可用）",
+    "modelUnavailable": "已不可用"
   },
   "room": {
     "chatRooms": "聊天室",
