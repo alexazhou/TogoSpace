@@ -970,6 +970,71 @@
       "files": "Files",
       "restartPrompt": "Note: Newly added skills (or modified files) will only take effect and appear here after restarting the backend service."
     },
+    "tokenUsage": {
+      "title": "Usage Statistics",
+      "desc": "Daily token consumption trend and rankings by team, agent, and model; totals, rankings, and the chart all share one time range and filter set.",
+      "range": {
+        "label": "Time range",
+        "today": "Today",
+        "last7": "Last 7 days",
+        "last30": "Last 30 days",
+        "custom": "Custom",
+        "from": "Start date",
+        "to": "End date",
+        "captured": "{from} to {to}",
+        "invalid": "Please pick both a valid start and end date.",
+        "reversed": "The start date cannot be later than the end date."
+      },
+      "metric": {
+        "total": "Total tokens",
+        "prompt": "Prompt tokens",
+        "completion": "Completion tokens",
+        "count": "Calls",
+        "countUnit": "{count} calls"
+      },
+      "dimension": {
+        "label": "Group by",
+        "day": "Day",
+        "team": "Team",
+        "agent": "Agent",
+        "model": "Model"
+      },
+      "filter": {
+        "active": "Active filters",
+        "teamChip": "Team #{id}",
+        "agentChip": "Agent #{id}",
+        "clear": "Clear filters"
+      },
+      "rank": {
+        "drillTeam": "Click to see this team's agents",
+        "drillAgent": "Click to see this agent's model breakdown"
+      },
+      "chart": {
+        "title": "Daily trend (follows current filters)",
+        "ariaLabel": "Daily token usage bar chart",
+        "peak": "Peak {label}: {value} tokens",
+        "valley": "Trough {label}: {value} tokens"
+      },
+      "empty": {
+        "title": "No usage to report in this time range",
+        "noRows": "No call records were found; try a wider time range.",
+        "skipped": "{rows} records were scanned, but {skipped} of them carry no usable token usage, so there is nothing to show.",
+        "hint": "Only history already stored in the database is counted; usage outside the range is never back-filled."
+      },
+      "note": {
+        "modelAttribution": "\"By model\" attributes each call to the model currently configured on its agent: history did not store the model in use at the time, so those rows are approximate. Rows whose model was resolved this way are marked.",
+        "legacyBadge": "{count} rows resolved this way",
+        "totalsSource": "Totals are the field-by-field sum of the breakdown below; both come from the same batch of history, so they always agree.",
+        "skippedRows": "{rows} records scanned: {nullRows} without usage data, {invalidRows} malformed, {partialRows} missing token fields; all skipped and excluded."
+      },
+      "consistency": {
+        "mismatch": "Totals do not match the sum of the breakdown ({fields}); data may be incomplete, please refresh and retry."
+      },
+      "error": {
+        "retry": "Retry",
+        "fallback": "Failed to load usage data, please retry."
+      }
+    },
     "nav": {
       "label": "Navigation",
       "ariaLabel": "Settings navigation",
@@ -989,6 +1054,8 @@
       "mcpServersNote": "Register and toggle MCP registry entries",
       "resources": "Resources",
       "resourcesNote": "Upload, preview and download team files",
+      "tokenUsage": "Usage Statistics",
+      "tokenUsageNote": "Token consumption trend and rankings",
       "appearance": "Appearance",
       "appearanceNote": "Switch light and dark theme presets",
       "maintenance": "System Maintenance",

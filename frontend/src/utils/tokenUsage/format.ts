@@ -1,0 +1,211 @@
+/**
+ * Token 用量统计页（#481）的纯逻辑层：数量格式化、日期窗口、总计对账。
+ *
+ * 抽成纯函数的理由：这三件事都是「一旦算错，页面看上去仍然正常」的静默错误——
+ * 数字缩写了但单位搞错、日期窗口差一天、总计与分项对不上。必须能在单测里直接钉住，
+ * 而不是靠在浏览器里肉眼看。
+ */
+
+import type { TokenUsageBucket, TokenUsageItem } from '../../api/stats';
+
+export type TokenUsageRangePreset = 'today' | 'last7' | 'last30' | 'custom';
+
+export interface DateRange {
+  /** `YYYY-MM-DD`，含端点。 */
+  from: string;
+  /** `YYYY-MM-DD`，含端点。 */
+  to: string;
+}
+
+export interface TokenUsageBucketSums {
+  prompt_tokens: number;
+  completion_tokens: number;
+  total_tokens: number;
+  count: number;
+  legacy_count: number;
+}
+
+/** 本地日期 → `YYYY-MM-DD`（**不能用 `toISOString()`**：那是 UTC，东八区会少一天）。 */
+export function toLocalIsoDate(value: Date): string {
+  const year = value.getFullYear();
+  const month = String(value.getMonth() + 1).padStart(2, '0');
+  const day = String(value.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/** 按「日历天」加减，避免 `setHours` 相加在夏令时/跨月边界上错位。 */
+export function addLocalDays(base: Date, delta: number): Date {
+  const shifted = new Date(base.getFullYear(), base.getMonth(), base.getDate());
+  shifted.setDate(shifted.getDate() + delta);
+  return shifted;
+}
+
+/**
+ * 预设窗口 → `[from, to]`（两端都含）。
+ *
+ * `last7` / `last30` 都**含今天**：近 7 天 = 今天 + 前 6 天。这和后端缺省
+ * 「最近 30 天（含今天）」是同一口径（`tokenUsageService.default_window`）。
+ */
+export function buildDateRange(preset: TokenUsageRangePreset, today: Date = new Date()): DateRange {
+  const todayIso = toLocalIsoDate(today);
+  switch (preset) {
+    case 'today':
+      return { from: todayIso, to: todayIso };
+    case 'last7':
+      return { from: toLocalIsoDate(addLocalDays(today, -6)), to: todayIso };
+    case 'last30':
+      return { from: toLocalIsoDate(addLocalDays(today, -29)), to: todayIso };
+    case 'custom':
+    default:
+      return { from: todayIso, to: todayIso };
+  }
+}
+
+/** `YYYY-MM-DD` 是否合法（严格校验，`2026-02-31` 判非法）。 */
+export function isValidIsoDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) {
+    return false;
+  }
+  const [year, month, day] = value.split('-').map(Number);
+  const parsed = new Date(year, month - 1, day);
+  return parsed.getFullYear() === year && parsed.getMonth() === month - 1 && parsed.getDate() === day;
+}
+
+/** 自定义窗口校验：返回错误码（`null` = 合法）。文案由调用方按 i18n 映射。 */
+export function validateCustomRange(from: string, to: string): 'invalid' | 'reversed' | null {
+  if (!isValidIsoDate(from) || !isValidIsoDate(to)) {
+    return 'invalid';
+  }
+  if (from > to) {
+    return 'reversed';
+  }
+  return null;
+}
+
+function trimTrailingZero(text: string): string {
+  return text.includes('.') ? text.replace(/\.?0+$/, '') : text;
+}
+
+/** 千分位整数（**精确值**，用于悬浮提示与「调用条数」列）。 */
+export function formatExactCount(value: number, locale = 'zh-CN'): string {
+  const safe = Number.isFinite(value) ? Math.round(value) : 0;
+  return safe.toLocaleString(locale === 'zh-CN' ? 'zh-CN' : 'en-US', {
+    maximumFractionDigits: 0,
+  });
+}
+
+/**
+ * Token 数量的展示值：小数位内做「万 / 亿」（英文 K / M / B）缩写，够读又不破版。
+ *
+ * **只影响展示**：精确值一律通过 `formatExactCount` 放进 `title`。
+ * 阈值取 10000（万）/ 1e8（亿）而不是 1000，是因为 token 量级天然在万级，
+ * 用 K 缩写会让「1.2万」变成「12K」，中文语境下反而更难读。
+ */
+export function formatTokenCount(value: number, locale = 'zh-CN'): string {
+  const safe = Number.isFinite(value) ? Math.round(value) : 0;
+  const abs = Math.abs(safe);
+  const sign = safe < 0 ? '-' : '';
+
+  if (locale === 'zh-CN') {
+    if (abs >= 1e8) {
+      return `${sign}${trimTrailingZero((abs / 1e8).toFixed(2))}亿`;
+    }
+    if (abs >= 1e4) {
+      return `${sign}${trimTrailingZero((abs / 1e4).toFixed(1))}万`;
+    }
+    return `${sign}${abs.toLocaleString('zh-CN')}`;
+  }
+
+  if (abs >= 1e9) {
+    return `${sign}${trimTrailingZero((abs / 1e9).toFixed(2))}B`;
+  }
+  if (abs >= 1e6) {
+    return `${sign}${trimTrailingZero((abs / 1e6).toFixed(1))}M`;
+  }
+  if (abs >= 1e4) {
+    return `${sign}${trimTrailingZero((abs / 1e3).toFixed(1))}K`;
+  }
+  return `${sign}${abs.toLocaleString('en-US')}`;
+}
+
+const BUCKET_FIELDS = ['prompt_tokens', 'completion_tokens', 'total_tokens', 'count', 'legacy_count'] as const;
+
+/** 逐字段求和（`items` 可能是空数组 ⇒ 全 0，这是合法结果，不是错误）。 */
+export function sumItems(items: readonly TokenUsageBucket[]): TokenUsageBucketSums {
+  const sums: TokenUsageBucketSums = {
+    prompt_tokens: 0,
+    completion_tokens: 0,
+    total_tokens: 0,
+    count: 0,
+    legacy_count: 0,
+  };
+  for (const item of items) {
+    for (const field of BUCKET_FIELDS) {
+      sums[field] += Number(item[field] ?? 0) || 0;
+    }
+  }
+  return sums;
+}
+
+export interface TotalsConsistency {
+  ok: boolean;
+  sums: TokenUsageBucketSums;
+  /** 字段 → `总计 − 分项之和`（只包含**不为 0** 的字段，便于直接展示/断言）。 */
+  diffs: Partial<Record<keyof TokenUsageBucketSums, number>>;
+}
+
+/**
+ * 「顶部总计 == 分项之和」对账。
+ *
+ * 这条不变式是后端 #480 的设计承诺（同批行、同一套加法），前端再算一遍是为了
+ * **在自己这一侧也留一条可断言的判据**：一旦哪天聚合改成两次查询或加了过滤，
+ * 页面会直接亮红，而不是安静地显示一个对不上的总计。
+ */
+export function checkTotalsConsistency(
+  total: TokenUsageBucket,
+  items: readonly TokenUsageBucket[],
+): TotalsConsistency {
+  const sums = sumItems(items);
+  const diffs: Partial<Record<keyof TokenUsageBucketSums, number>> = {};
+  for (const field of BUCKET_FIELDS) {
+    const diff = Number(total[field] ?? 0) - sums[field];
+    if (diff !== 0) {
+      diffs[field] = diff;
+    }
+  }
+  return { ok: Object.keys(diffs).length === 0, sums, diffs };
+}
+
+/** 排行里有意义的行：全 0 的桶不参与「峰谷」与下钻，但仍然会出现在列表里。 */
+export function pickExtremeDay(items: readonly TokenUsageItem[]): { peak: TokenUsageItem | null; valley: TokenUsageItem | null } {
+  if (!items.length) {
+    return { peak: null, valley: null };
+  }
+  let peak = items[0];
+  // 谷值只在「有调用的天」里挑：区间里大部分天是 0，直接取最小值永远得到 0，没有信息量。
+  let valley: TokenUsageItem | null = null;
+  for (const item of items) {
+    if (item.total_tokens > peak.total_tokens) {
+      peak = item;
+    }
+    if (item.total_tokens > 0 && (valley === null || item.total_tokens < valley.total_tokens)) {
+      valley = item;
+    }
+  }
+  return { peak, valley };
+}
+
+/** `2026-03-01` → `03-01`（横轴要短标签，年份已经在区间文案里了）。 */
+export function shortDayLabel(day: string): string {
+  return day.length >= 10 ? day.slice(5) : day;
+}
+
+/** 基准线刻度：把最大桶切成 4 段，返回自下而上的刻度值（含 0）。 */
+export function buildScaleTicks(maxValue: number, segments = 4): number[] {
+  const safeMax = Number.isFinite(maxValue) && maxValue > 0 ? maxValue : 0;
+  const ticks: number[] = [];
+  for (let i = 0; i <= segments; i += 1) {
+    ticks.push(Math.round((safeMax / segments) * i));
+  }
+  return ticks;
+}

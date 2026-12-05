@@ -12,6 +12,7 @@ import McpServersSection from '../components/settings/McpServersSection.vue';
 import ResourcesSettingsSection from '../components/settings/ResourcesSettingsSection.vue';
 import SettingsNavSidebar from '../components/settings/SettingsNavSidebar.vue';
 import SystemMaintenanceSection from '../components/settings/SystemMaintenanceSection.vue';
+import TokenUsageSettingsSection from '../components/settings/tokenUsage/TokenUsageSettingsSection.vue';
 import AppearanceSettingsSection from '../components/settings/AppearanceSettingsSection.vue';
 import AdvancedSettingsSection from '../components/settings/AdvancedSettingsSection.vue';
 import ThirdPartyServicesSection from '../components/settings/ThirdPartyServicesSection.vue';
@@ -186,6 +187,12 @@ onMounted(() => {
 
         <ResourcesSettingsSection
           v-else-if="currentSectionId === 'resources'"
+          :breadcrumb-items="breadcrumbItems"
+          @navigate-breadcrumb="handleBreadcrumbNavigate"
+        />
+
+        <TokenUsageSettingsSection
+          v-else-if="currentSectionId === 'tokenUsage'"
           :breadcrumb-items="breadcrumbItems"
           @navigate-breadcrumb="handleBreadcrumbNavigate"
         />
