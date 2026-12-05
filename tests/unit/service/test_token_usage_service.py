@@ -21,6 +21,7 @@ from service.tokenUsageService import (
     aggregate_token_usage,
     default_window,
     parse_usage_tokens,
+    resolve_window,
 )
 
 
@@ -228,3 +229,103 @@ def test_default_window_is_30_days_inclusive():
     assert end == date(2026, 12, 6)
     assert start == date(2026, 11, 7)
     assert (end - start).days == 29
+
+
+# ---------------------------------------------------------------------------
+# 三、#483：已删除 agent 的模型归属 + 只给 to 时的窗口锚点
+# ---------------------------------------------------------------------------
+
+def test_deleted_agent_row_with_precise_model_keeps_its_model_bucket():
+    """已删除 agent 的行，`usage.model` 仍要按**精确值**归属（#483）。
+
+    反面即 #480 的实现：这一格被写死成空串 ⇒ 精确行进了「未设置」桶，而 `legacy_count=0`
+    又声明它是精确的，两个信号互相打架。判定必须落在具体桶和 legacy 计数上，
+    只看「总量守恒」这套病是看不出来的（四维照样守恒，只是归属错位）。
+    """
+    rows = [
+        UsageRow(agent_id=99, created_at="2026-12-04 09:00:00",
+                 usage='{"total_tokens": 7, "model": "precise@svc"}', agent=None),
+        UsageRow(agent_id=99, created_at="2026-12-04 10:00:00",
+                 usage='{"total_tokens": 3}', agent=None),  # 无 model ⇒ 才落空串
+    ]
+    result = aggregate_token_usage(rows, group_by="model", team_labels={})
+    by_key = {item["key"]: item for item in result["items"]}
+
+    assert set(by_key) == {"precise@svc", ""}, by_key
+    assert by_key["precise@svc"]["count"] == 1
+    assert by_key["precise@svc"]["total_tokens"] == 7
+    assert by_key["precise@svc"]["legacy_count"] == 0, "行自带 model，不能算回落"
+    assert by_key["precise@svc"]["label"] == "precise@svc"
+    assert by_key[""]["count"] == 1
+    assert by_key[""]["legacy_count"] == 1
+    assert by_key[""]["label"] == "未设置"
+
+    # 修这条不许把对账打破
+    assert result["total"]["count"] == 2
+    assert result["total"]["legacy_count"] == 1
+    assert sum(item["legacy_count"] for item in result["items"]) == result["total"]["legacy_count"]
+
+
+@pytest.mark.parametrize("group_by", GROUP_BY_VALUES)
+def test_deleted_agent_rows_still_conserve_across_dimensions(group_by):
+    """「已删除 agent + 精确 model」的行在四个维度里仍要逐项加得平（#483 回归护栏）。"""
+    rows = [
+        UsageRow(agent_id=99, created_at="2026-12-04 09:00:00",
+                 usage='{"prompt_tokens": 4, "completion_tokens": 3, "total_tokens": 7,'
+                       ' "model": "precise@svc"}', agent=None),
+        UsageRow(agent_id=99, created_at="2026-12-04 10:00:00", usage='{"total_tokens": 5}', agent=None),
+        _row(1, "2026-12-04 11:00:00", '{"total_tokens": 11}'),  # 在线 agent 的对照行
+    ]
+    result = aggregate_token_usage(rows, group_by=group_by, team_labels={1: "一队"})
+    assert result["total"]["count"] == 3
+    assert result["total"]["total_tokens"] == 7 + 5 + 11
+    for field in ("prompt_tokens", "completion_tokens", "total_tokens", "count", "legacy_count"):
+        assert sum(item[field] for item in result["items"]) == result["total"][field], field
+
+
+def test_window_anchors_at_to_when_only_to_given():
+    """只给 `to`：窗口以 `to` 为右端往前推 30 天（#483）。
+
+    旧实现拿「今天」当 `from` 缺省值 ⇒ `to` 早于 today−29 时被判成区间反向而 400，
+    而用户本意只是「看截止到这一天的一个月」。
+    """
+    start, end = resolve_window(None, "2026-02-05", today=date(2026, 12, 6))
+    assert (start, end) == (date(2026, 1, 7), date(2026, 2, 5))
+    assert (end - start).days == 29
+
+
+def test_only_to_far_before_today_is_no_longer_rejected():
+    """`to` 远早于 today−29 也必须 200 语义（旧实现会抛 invalid_date_range）。"""
+    assert resolve_window(None, "2025-01-01", today=date(2026, 12, 6)) == (
+        date(2024, 12, 3), date(2025, 1, 1),
+    )
+
+
+def test_blank_from_string_is_treated_as_missing():
+    """`from=`（空串）与不给 `from` 同义：仍以 `to` 为锚点。"""
+    assert resolve_window("", "2026-02-05", today=date(2026, 12, 6)) == (date(2026, 1, 7), date(2026, 2, 5))
+    assert resolve_window("   ", "2026-02-05", today=date(2026, 12, 6)) == (date(2026, 1, 7), date(2026, 2, 5))
+
+
+def test_only_from_keeps_to_as_today():
+    """只给 `from`：右端仍是今天（与 #480 一致，未改）。"""
+    assert resolve_window("2026-02-01", None, today=date(2026, 12, 6)) == (
+        date(2026, 2, 1), date(2026, 12, 6),
+    )
+
+
+def test_both_missing_is_still_last_30_days():
+    """两端都不给：仍是最近 30 天（锚点推导不能把默认窗口改掉）。"""
+    assert resolve_window(None, None, today=date(2026, 12, 6)) == default_window(date(2026, 12, 6))
+
+
+def test_explicit_reverse_range_still_raises():
+    """两端都给了且写反 ⇒ 仍然报错（这是真的写反了，不能靠推导掩盖）。"""
+    with pytest.raises(ValueError, match="不能晚于"):
+        resolve_window("2026-03-01", "2026-02-01", today=date(2026, 12, 6))
+
+
+def test_bad_date_format_raises():
+    """非法日期格式照旧抛 ValueError（由 controller 转 400 invalid_date_range）。"""
+    with pytest.raises(ValueError, match="YYYY-MM-DD"):
+        resolve_window("2026/02/01", None, today=date(2026, 12, 6))

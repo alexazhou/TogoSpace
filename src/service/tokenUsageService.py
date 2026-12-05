@@ -258,11 +258,16 @@ class _Accumulator:
         self._bucket("day", day).add(tokens, legacy=legacy_model)
 
         if meta is None:
-            # agent 已被删除（历史行还在）：团队/模型/名字都无从归属，归入「未知」桶，
+            # agent 已被删除（历史行还在）：团队/名字都无从归属，归入「未知」桶，
             # 而不是丢掉——丢掉会让四个维度的 sum 与其它维度对不上。
+            #
+            # 但「模型」这一格不能跟着一起写死空串：`usage.model` 是**行自带的精确值**，
+            # 与 agent 是否还存在无关。若这里固定写 `""`，一行「已删除 agent + 精确 model」
+            # 就会同时出现「进了未设置桶」和「legacy_count=0 声明它精确」两个互相打架的信号
+            # （#483 由验收人指出）。故与在线分支保持同一表达式：精确值优先，没有才空串。
             self._bucket("team", None).add(tokens, legacy=legacy_model)
             self._bucket("agent", row.agent_id).add(tokens, legacy=legacy_model)
-            self._bucket("model", "").add(tokens, legacy=legacy_model)
+            self._bucket("model", tokens.model or "").add(tokens, legacy=legacy_model)
             return
 
         self._bucket("team", meta.team_id).add(tokens, legacy=legacy_model)
@@ -455,6 +460,32 @@ def default_window(today: date | None = None) -> tuple[date, date]:
     return base - timedelta(days=DEFAULT_WINDOW_DAYS - 1), base
 
 
+def resolve_window(
+    date_from: str | None,
+    date_to: str | None,
+    today: date | None = None,
+) -> tuple[date, date]:
+    """把 `from` / `to` 参数解析成统计窗口（纯函数，便于单测；非法值抛 `ValueError`）。
+
+    口径：
+    - 两端都不给 ⇒ 最近 30 天（含今天）；
+    - **只给 `to`** ⇒ 窗口以 `to` 为右端往前推 30 天。不能拿「今天」当 `from` 缺省值：
+      否则 `to` 早于 today−29 时 `from > to`，用户本意的「截止到这一天的一个月」会变成 400
+      `invalid_date_range`（#483 由验收人指出）；
+    - 只给 `from` ⇒ `to` 仍取今天；
+    - 两端都给 ⇒ 不做推导，`from > to` 一律报错（这是真的写反了）。
+    """
+    default_from, default_to = default_window(today)
+    end_date = _parse_date(date_to, field_name="to", default=default_to)
+    if date_from is None or not str(date_from).strip():
+        start_date = end_date - timedelta(days=DEFAULT_WINDOW_DAYS - 1)
+    else:
+        start_date = _parse_date(date_from, field_name="from", default=default_from)
+    if start_date > end_date:
+        raise ValueError(f"from（{start_date}）不能晚于 to（{end_date}）")
+    return start_date, end_date
+
+
 async def query_token_usage(
     *,
     group_by: str,
@@ -472,11 +503,7 @@ async def query_token_usage(
     if group_by not in GROUP_BY_VALUES:
         raise ValueError(f"group_by 只支持 {' / '.join(GROUP_BY_VALUES)}，收到：{group_by}")
 
-    default_from, default_to = default_window()
-    start_date = _parse_date(date_from, field_name="from", default=default_from)
-    end_date = _parse_date(date_to, field_name="to", default=default_to)
-    if start_date > end_date:
-        raise ValueError(f"from（{start_date}）不能晚于 to（{end_date}）")
+    start_date, end_date = resolve_window(date_from, date_to)
 
     start = datetime.combine(start_date, datetime.min.time())
     end_exclusive = datetime.combine(end_date + timedelta(days=1), datetime.min.time())

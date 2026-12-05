@@ -254,3 +254,52 @@ class TestTokenUsageStatsController(ServiceTestCase):
     def _activity_count(self) -> int:
         with sqlite3.connect(self._get_test_db_path()) as conn:
             return conn.execute("SELECT COUNT(*) FROM agent_activities").fetchone()[0]
+
+    async def test_deleted_agent_row_keeps_its_precise_model(self):
+        """已删除 agent 的行，`usage.model` 仍按精确值归属（#483，走真 SQL 路径）。
+
+        反面即 #480：`if meta is None:` 分支把 model 写死空串 ⇒ 这行落「未设置」桶，
+        而 `legacy_count=0` 又声明它精确。两个信号打架，总量却照样守恒 —— 只有钉具体桶能抓到。
+        """
+        gone_agent = 99999  # 故意指向 agents 表里没有的成员（= 已删除）
+        self._seed_history(gone_agent, 9805, "2026-11-18 09:00:00", _usage(2, 1, 3, model="gone@svc"))
+        self._seed_history(gone_agent, 9806, "2026-11-18 10:00:00", _usage(5, 0, 5))  # 无 model
+
+        async with aiohttp.ClientSession() as session:
+            status, body = await self._get(session, "group_by=model&from=2026-11-18&to=2026-11-18")
+            assert status == 200, body
+            status, team_body = await self._get(session, "group_by=team&from=2026-11-18&to=2026-11-18")
+            assert status == 200, team_body
+
+        by_key = {item["key"]: item for item in body["items"]}
+        assert set(by_key) == {"gone@svc", ""}, by_key
+        assert by_key["gone@svc"]["count"] == 1
+        assert by_key["gone@svc"]["total_tokens"] == 3
+        assert by_key["gone@svc"]["legacy_count"] == 0, by_key["gone@svc"]
+        assert by_key["gone@svc"]["label"] == "gone@svc"
+        assert by_key[""]["count"] == 1
+        assert by_key[""]["total_tokens"] == 5
+        assert by_key[""]["legacy_count"] == 1
+        assert by_key[""]["label"] == "未设置"
+        # 团队维度不受这条修复影响：两行仍归「未知团队」，总数一致
+        assert [item["key"] for item in team_body["items"]] == [None], team_body
+        assert team_body["items"][0]["label"] == "未知团队（成员已删除）"
+        assert team_body["total"]["total_tokens"] == body["total"]["total_tokens"] == 8
+
+    async def test_only_to_anchors_window_at_to(self):
+        """只给 `to`：窗口以 `to` 为右端往前推 30 天（#483；旧实现 `to` 早于 today−29 会 400）。
+
+        断言同时覆盖「响应里回显的 from/to」与「真的按这个窗口扫了行」——只验 200 挡不住
+        「窗口推导对了、但扫描用了别的区间」这种错。
+        """
+        agent_id = self._agent_rows()[0][0]
+        self._seed_history(agent_id, 9801, "2026-01-07 00:00:00.000000", _usage(1, 0, 1))   # 窗口首日 00:00
+        self._seed_history(agent_id, 9802, "2026-02-05 23:59:59.999999", _usage(2, 0, 2))   # 窗口末日亚秒
+        self._seed_history(agent_id, 9803, "2026-01-06 23:59:59.999999", _usage(4, 0, 4))   # 窗口外（前一天）
+
+        async with aiohttp.ClientSession() as session:
+            status, body = await self._get(session, "group_by=day&to=2026-02-05")
+        assert status == 200, body
+        assert (body["from"], body["to"]) == ("2026-01-07", "2026-02-05"), body
+        assert body["total"]["total_tokens"] == 1 + 2, body
+        assert [item["key"] for item in body["items"]] == ["2026-01-07", "2026-02-05"]
