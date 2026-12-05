@@ -61,6 +61,21 @@ function mountPanel(currentRoomId: number | null = 101) {
   });
 }
 
+/**
+ * 按房间名定位卡片。
+ *
+ * #465 起会话列表**不再按 store 顺序渲染**（三段排序：置顶 / 忙碌控制房 / 其余），
+ * 所以这里不能再靠索引取卡片 —— 索引断言会把「排序」和「渲染细节」两件事绑死，
+ * 任何调整顺序的改动都会让这个只关心渲染的用例误红。按名字取，判据意图不变。
+ */
+function roomCardByName(wrapper: ReturnType<typeof mountPanel>, roomName: string) {
+  const card = wrapper
+    .findAll('.room-card')
+    .find((item) => item.find('.room-title strong').text() === roomName);
+  expect(card, `找不到房间卡片：${roomName}`).toBeTruthy();
+  return card!;
+}
+
 describe('ConsoleSidebarPanel', () => {
   beforeEach(() => {
     localStorage.clear();
@@ -105,35 +120,43 @@ describe('ConsoleSidebarPanel', () => {
     expect(filterButton.attributes('aria-pressed')).toBe('true');
     expect(filterButton.find('.contacts-status-dot.status-active').exists()).toBe(true);
 
-    const roomCards = wrapper.findAll('.room-card');
-    expect(roomCards).toHaveLength(3);
+    expect(wrapper.findAll('.room-card')).toHaveLength(3);
+
+    // #465：排序已接入容器（判据在 roomOrdering.test.ts 里做全口径，这里只钉「接线正确」）。
+    // Bob 的控制房（agents 含 -1，且 Bob 是 active）应排在最前 —— 段 2 只有它一间。
+    const orderedNames = wrapper.findAll('.room-card .room-title strong').map((item) => item.text());
+    expect(orderedNames).toEqual(['Bob', 'Alice_Carol', 'ToGo开发部']);
+
+    const groupCard = roomCardByName(wrapper, 'ToGo开发部');
+    const bobCard = roomCardByName(wrapper, 'Bob');
+    const aliceCarolCard = roomCardByName(wrapper, 'Alice_Carol');
 
     // 群聊显示多人拼图头像 + 人数 + 右上角时间后未读气泡
-    expect(roomCards[0].find('.room-avatar-collage').exists()).toBe(true);
-    expect(roomCards[0].findAll('.collage-tile')).toHaveLength(3);
-    expect(roomCards[0].find('.room-head-right .room-unread-badge').text()).toBe('5');
-    expect(roomCards[0].find('.room-time').text()).toBe('2025/11/30');
-    expect(roomCards[0].find('.room-meta').exists()).toBe(true);
+    expect(groupCard.find('.room-avatar-collage').exists()).toBe(true);
+    expect(groupCard.findAll('.collage-tile')).toHaveLength(3);
+    expect(groupCard.find('.room-head-right .room-unread-badge').text()).toBe('5');
+    expect(groupCard.find('.room-time').text()).toBe('2025/11/30');
+    expect(groupCard.find('.room-meta').exists()).toBe(true);
 
     // 单聊（1 个 AI 成员）显示 Agent 头像 + 状态点 + 右上角时间，不显示人数和发送者前缀
-    expect(roomCards[1].find('.room-avatar-single').exists()).toBe(true);
-    expect(roomCards[1].find('.room-avatar-status.status-active').exists()).toBe(true);
-    expect(roomCards[1].find('.room-time').text()).toBe('2025/12/1');
-    expect(roomCards[1].find('.room-preview').text()).toBe('收到，马上处理');
-    expect(roomCards[1].find('.room-meta').exists()).toBe(false);
+    expect(bobCard.find('.room-avatar-single').exists()).toBe(true);
+    expect(bobCard.find('.room-avatar-status.status-active').exists()).toBe(true);
+    expect(bobCard.find('.room-time').text()).toBe('2025/12/1');
+    expect(bobCard.find('.room-preview').text()).toBe('收到，马上处理');
+    expect(bobCard.find('.room-meta').exists()).toBe(false);
 
     // 两个 AI 成员的 private 房间显示双人拼图头像 + 人数
-    expect(roomCards[2].find('.room-avatar-collage').exists()).toBe(true);
-    expect(roomCards[2].findAll('.collage-tile')).toHaveLength(2);
-    expect(roomCards[2].find('.room-meta').exists()).toBe(true);
+    expect(aliceCarolCard.find('.room-avatar-collage').exists()).toBe(true);
+    expect(aliceCarolCard.findAll('.collage-tile')).toHaveLength(2);
+    expect(aliceCarolCard.find('.room-meta').exists()).toBe(true);
 
     // 点击单聊头像只打开 Agent 详情，不触发切房间
-    await roomCards[1].find('.room-avatar-clickable').trigger('click');
+    await bobCard.find('.room-avatar-clickable').trigger('click');
     expect(wrapper.emitted('selectAgent')).toEqual([[2]]);
     expect(wrapper.emitted('selectRoom')).toBeUndefined();
 
     // 点击卡片触发切房间
-    await roomCards[1].trigger('click');
+    await bobCard.trigger('click');
     expect(wrapper.emitted('selectRoom')).toEqual([[102]]);
 
     // 点击新建按钮
