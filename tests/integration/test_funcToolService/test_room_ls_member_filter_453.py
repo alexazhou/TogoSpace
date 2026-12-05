@@ -137,7 +137,7 @@ class TestRoomLsMemberFilter453(ServiceTestCase):
         names = [room["room_name"] for room in listed["rooms"]]
         assert names == ["r_alice_bob", "r_alice_gone", "r_operator_alice_system"], names
         assert all("alice" in room["members"] for room in listed["rooms"]), listed
-        assert listed["count"] == 3
+        assert len(listed["rooms"]) == 3, listed
 
     async def test_room_ls_filters_by_display_name(self):
         """界面上的显示名（`阿丽丝`）同样能过滤到同一批房间。"""
@@ -162,7 +162,7 @@ class TestRoomLsMemberFilter453(ServiceTestCase):
 
         assert listed["success"] is True, listed
         assert [room["room_name"] for room in listed["rooms"]] == ["r_alice_bob", "r_bob_only"]
-        assert listed["applied_filters"]["resolved_member_ids"] == [bob_id]
+        assert set(listed) == {"success", "rooms"}, sorted(listed)
 
     # ---------------- ② 真库口径：离职成员 / OPERATOR / SYSTEM ----------------
 

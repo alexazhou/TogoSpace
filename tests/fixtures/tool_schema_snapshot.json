@@ -677,7 +677,7 @@
         }
       },
       "tag": {
-        "description": "按房间标签过滤（仅列表生效），取值见 `RoomTag`。**`tag=\"CONTROL\"` 且未按成员过滤时， 自动锁定「当前 Agent 自己参与的控制房」**——这是「一步找到我自己的控制房」的用法， 不需要先列全部房间再自己筛。与 `member_names` / `member_ids` 同时给出时按「同时满足」处理。",
+        "description": "按房间标签过滤（仅列表生效），取值见 `RoomTag`。**只做标签过滤，不隐含任何身份限定** ——`tag=\"CONTROL\"` 返回团队内所有带该标签的房间（所有人的控制房）。要一步定位 「我自己的控制房」，请**显式**同时给出自己的成员条件： `tag=\"CONTROL\", member_names=[\"<自己的名字>\"]`。与 `member_names` / `member_ids` 同时给出时按「同时满足」处理。",
         "schema": {
           "type": [
             "string",

@@ -1,4 +1,4 @@
-"""#376 B4 判据（第二步）：九类 70 处的最终错误码映射（按 message 文本钉，不按行号）。
+"""#376 B4 判据（第二步）：九类 69 处（#467 前为 70）的最终错误码映射（按 message 文本钉，不按行号）。
 
 为什么用 **AST 扫源码**而不是逐条调函数：
 1. 66 处散在两个文件、分布在几十个函数里，逐条调需要各自的 DB/上下文替身，
@@ -26,7 +26,8 @@ SRC = Path(__file__).resolve().parents[4] / "src"
 TASK_SERVICE = SRC / "service" / "taskService.py"
 TOOLS = SRC / "service" / "funcToolService" / "tools.py"
 
-#: 九类 70 处的最终码分布（4 处已有具体码的记在 `KEPT_SPECIFIC` 里）
+#: 九类 69 处的最终码分布（4 处已有具体码的记在 `KEPT_SPECIFIC` 里）
+#: #467：删掉「`tag=CONTROL` 无身份」出口后总处数 70 → 69，`MISSING_CONTEXT` 25 → 24。
 # 键是 `toolResult.<CONST>` 的常量名（判据按常量名收集，不必 import 常量，
 # 这样常量值改了也不会让判据假绿）。
 EXPECTED_CODES = {
@@ -34,7 +35,9 @@ EXPECTED_CODES = {
     "NOT_FOUND": 30,  # 任务/事件 6 + 成员 11 + 部门 4 + 房间 6 + 角色模板 3
     "PERMISSION_DENIED": 9,  # 跨团队 5 + SYSTEM 只读 4
     # #464：+1（`tag=CONTROL` 但上下文无 agent_id —— 显式失败，不退化成「列出全部控制房」）
-    "MISSING_CONTEXT": 25,
+    # #467：−1（该报错点随「`tag=CONTROL` 自动锁定」一起删除 ⇒ 回到 24；
+    #        缺身份不再是 `get_room_info` 的失败条件，见 #467 判据 B）
+    "MISSING_CONTEXT": 24,
     # #453：+2（`--match` 非法值、`--member-id` 非正整数）
     # #464：+1（非法 tag）⇒ 5 → 6
     "INVALID_TOOL_ARGS": 6,  # 角色模板 type 非法 + driver 非法 + 优先级非法 + match / member_ids / tag 非法
@@ -109,10 +112,10 @@ def _bare_failure_dicts() -> list[tuple[str, str]]:
 
 
 def test_converged_code_distribution() -> None:
-    """九类已收敛的 66 处，按最终码分组后的处数必须与裁定一致。
+    """九类已收敛的 65 处（#467 前为 66），按最终码分组后的处数必须与裁定一致。
 
     `AGENT_NOT_FAILED` **不计入九类分布**：它是 B5 专项（wake 对非 FAILED 成员），
-    不属于 §二 B4 点名的那九类场景；混进来会让"九类 70 处"这个口径说不清。
+    不属于 §二 B4 点名的那九类场景；混进来会让"九类 69 处"这个口径说不清。
     """
     counter = Counter(
         code for _, _, code in _failure_calls() if code != "AGENT_NOT_FAILED"
@@ -138,6 +141,8 @@ def test_backlog_count_is_40() -> None:
     读数为什么放判据里：`156 处 backlog` 是「226 − 70」算出来的，
     而无码字典数是「110 − 66（九类收敛）− 1（B5 的 wake，属九类之外的专项）」= 43——
     两个口径必须能对上，否则报告里的"只做了九类"就会被处数悄悄推翻。
+    （#467 删掉一处九类出口后同步为：九类 69、收敛 65、「226 − 69 = 157」/「110 − 65 − 1 = 44」；
+      backlog 仍 **40**——本单只删带 `toolResult` 的失败出口，没动任何手写失败字典。）
 
     这条读到 44 就该红：本批 B5 收掉的那处（`wake_up_agent` 非 FAILED 分支）
     不在九类里，没算进来时这里会多一个（第一版就是 44，被四目录全量跑到才暴露）。

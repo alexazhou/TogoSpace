@@ -199,18 +199,33 @@ async def test_no_filter_response_keys_unchanged(monkeypatch) -> None:
 
 
 @pytest.mark.asyncio
-async def test_explicit_empty_lists_are_treated_as_no_filter(monkeypatch) -> None:
-    """`member_ids=[]` / `member_names=[]` 等同「没给过滤」，返回全量且不加新字段。
+async def test_explicit_empty_lists_match_zero_rooms(monkeypatch) -> None:
+    """`member_ids=[]` / `member_names=[]` ⇒ **匹配 0 条**（#467 反转 #453 的口径）。
 
-    空数组若按「请求集合为空」去算，`match=all` 会恒真（空集是任何集合的子集）、
-    `any` 会恒假，两种都不可用；而调用方写 `[]` 的意图几乎必然是「不筛」。
+    `[]` 是「要求匹配 0 个成员」的合法意图，不是「不筛」。只有 `None`（不传）才表示没这个条件。
+    这条刻意让「空数组」与「不传」在**同一份数据**上对照：若实现把 `[]` 当「没给过滤」，
+    `rooms` 会是 1 条（全部）而不是 0 条，用例即红。
+
+    实现侧必须短路：空集合在 `match="all"` 下是「空真」（`set() <= members` 恒为 True），
+    不短路会把全部房间返回，正好与语义相反 —— 所以 `all` 也要钉一次。
     """
     _patch(monkeypatch, [_room(11, "r_alpha", [1])], [_agent(1, "alice")])
 
-    result = await tools.get_room_info(member_names=[], member_ids=[], _context=_ctx())
+    unfiltered = await tools.get_room_info(_context=_ctx())
+    empty_ids = await tools.get_room_info(member_ids=[], _context=_ctx())
+    empty_names = await tools.get_room_info(member_names=[], _context=_ctx())
+    empty_both_all = await tools.get_room_info(member_names=[], member_ids=[], match="all", _context=_ctx())
 
-    assert set(result) == {"success", "rooms"}, sorted(result)
-    assert len(result["rooms"]) == 1
+    assert set(unfiltered) == {"success", "rooms"}, sorted(unfiltered)
+    assert len(unfiltered["rooms"]) == 1, "不传过滤参数应返回全部房间（对照组）"
+    for label, result in (
+        ("member_ids=[]", empty_ids),
+        ("member_names=[]", empty_names),
+        ("两个都给空 + match=all", empty_both_all),
+    ):
+        assert result["success"] is True, (label, result)
+        assert set(result) == {"success", "rooms"}, (label, sorted(result))
+        assert result["rooms"] == [], f"{label} 应匹配 0 条，实际 {len(result['rooms'])} 条"
 
 
 # --------------------------------------------------------------------------- #
@@ -235,8 +250,11 @@ async def test_filter_matches_member_name(monkeypatch) -> None:
     assert result["success"] is True, result
     assert [room["room_name"] for room in result["rooms"]] == ["with_alice"]
     assert all("alice" in room["members"] for room in result["rooms"])
-    assert result["count"] == 1
-    assert result["applied_filters"]["resolved_member_ids"] == [1]
+    # 名字通道与 id 通道必须命中同一批房间（替代被删掉的 `resolved_member_ids` 回显断言）
+    by_id = await tools.get_room_info(member_ids=[1], _context=_ctx())
+    assert [room["room_name"] for room in by_id["rooms"]] == [
+        room["room_name"] for room in result["rooms"]
+    ], by_id
 
 
 @pytest.mark.asyncio
@@ -251,7 +269,8 @@ async def test_filter_matches_display_name(monkeypatch) -> None:
     result = await tools.get_room_info(member_names=["阿丽丝"], _context=_ctx())
 
     assert [room["room_name"] for room in result["rooms"]] == ["with_alice"], result
-    assert result["applied_filters"]["resolved_member_ids"] == [1]
+    by_id = await tools.get_room_info(member_ids=[1], _context=_ctx())
+    assert [room["room_name"] for room in by_id["rooms"]] == ["with_alice"], by_id
 
 
 @pytest.mark.asyncio
@@ -266,7 +285,7 @@ async def test_name_matching_both_fields_of_same_agent_is_not_ambiguous(monkeypa
     result = await tools.get_room_info(member_names=["alice"], _context=_ctx())
 
     assert result["success"] is True, result
-    assert result["applied_filters"]["resolved_member_ids"] == [1]
+    assert [room["room_name"] for room in result["rooms"]] == ["r"], result
 
 
 class _DisplayNameRaises:
@@ -296,7 +315,6 @@ async def test_display_name_failure_falls_back_to_name(monkeypatch) -> None:
 
     assert result["success"] is True, result
     assert [room["room_name"] for room in result["rooms"]] == ["r"]
-    assert result["applied_filters"]["resolved_member_ids"] == [1]
 
 
 @pytest.mark.asyncio
@@ -352,8 +370,8 @@ async def test_operator_is_filterable_by_name_and_display_name(monkeypatch, name
     result = await tools.get_room_info(member_names=[name], _context=_ctx())
 
     assert result["success"] is True, result
-    assert [room["room_name"] for room in result["rooms"]] == ["with_operator"]
-    assert result["applied_filters"]["resolved_member_ids"] == [OPERATOR_ID]
+    names = [room["room_name"] for room in result["rooms"]]
+    assert names == ["with_operator"], names
 
 
 # --------------------------------------------------------------------------- #
@@ -411,7 +429,6 @@ async def test_match_any_requires_one_and_all_requires_every(monkeypatch) -> Non
         "only_alice", "alice_and_bob", "only_bob",
     ], any_result
     assert [room["room_name"] for room in all_result["rooms"]] == ["alice_and_bob"], all_result
-    assert all_result["applied_filters"]["match"] == "all"
 
 
 @pytest.mark.asyncio
@@ -428,7 +445,6 @@ async def test_member_ids_and_names_take_union(monkeypatch) -> None:
     )
 
     assert [room["room_name"] for room in result["rooms"]] == ["r_a", "r_b"], result
-    assert result["applied_filters"]["resolved_member_ids"] == [1, 2]
 
 
 @pytest.mark.asyncio
@@ -440,7 +456,7 @@ async def test_empty_result_is_success_not_error(monkeypatch) -> None:
 
     assert result["success"] is True, result
     assert result["rooms"] == []
-    assert result["count"] == 0
+    assert set(result) == {"success", "rooms"}, sorted(result)
 
 
 # --------------------------------------------------------------------------- #

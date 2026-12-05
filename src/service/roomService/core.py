@@ -253,7 +253,8 @@ async def get_or_create_control_room(team_id: int, agent_id: int) -> tuple[ChatR
         name=agent_name,
         agent_ids=[SpecialAgent.OPERATOR.value, agent_id],
         max_rounds=-1,
-        # #464：控制房创建即打标签，Agent 侧据此一步定位（`get_room_info(tag="CONTROL")`）。
+        # #464：控制房创建即打标签，Agent 侧据此按标签筛出来（#467 起需显式带自己的成员条件：
+        # `get_room_info(tag="CONTROL", member_names=["<自己的名字>"])`）。
         tags=[RoomTag.CONTROL.value],
     )
 

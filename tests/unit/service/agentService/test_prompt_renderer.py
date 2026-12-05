@@ -89,11 +89,15 @@ def test_render_task_event_line():
 
 
 def test_system_prompt_documents_control_room_lookup():
-    """#464 判据 B 的第二半：**Agent 能读到的系统提示里**必须写明怎么一步定位自己的控制房。
+    """#464 判据 B / #467 判据 D：**Agent 能读到的系统提示里**必须写明怎么定位自己的控制房。
 
     为什么钉渲染结果而不是钉 `.j2` 源文件：能力「写在模板里」和「Agent 真的能读到」是两件事，
     只有渲染出来的提示文本才是 Agent 的输入。这条故意在两条路径（成员 / Root Leader）各断一次，
     防止将来把这段放进只有 Root Leader 才渲染的分支。
+
+    #467 把「`tag="CONTROL"` 自动锁定自己」删了，所以这里要钉的是**显式写法**：
+    提示必须同时出现 `tag="CONTROL"` 与「自己的成员条件」，并且**不得**再宣称自动锁定
+    （否则模型会只传 tag 就以为拿到了自己的控制房，实际会拿到全团队的控制房）。
     """
     common = dict(
         base_prompt="",
@@ -113,7 +117,18 @@ def test_system_prompt_documents_control_room_lookup():
         assert 'tag="CONTROL"' in out, (
             f"系统提示（is_root_leader={is_root}）没有告诉 Agent 用 tag=\"CONTROL\" 定位控制房"
         )
-        # 光有参数名不够：要说明它是「自动锁定我自己的」能力，否则 Agent 会以为要自己传成员
+        # #467：tag 只做标签过滤，光有参数名会把「全团队的控制房」当成「我的」⇒ 必须同时写明
+        # 显式的成员条件，且不得再宣称自动锁定。
+        assert "member_names=" in out, (
+            f"系统提示（is_root_leader={is_root}）只给了 tag，没有说明要显式带上自己的成员条件"
+        )
+        assert "自动锁定" not in out, (
+            f"系统提示（is_root_leader={is_root}）仍在宣称「自动锁定」——该能力已于 #467 删除"
+        )
+        assert "applied_filters" not in out, (
+            f"系统提示（is_root_leader={is_root}）仍在提 `applied_filters`——该字段已于 #467 删除"
+        )
+        # 光有参数名不够：要让 Agent 把它和 Operator 私聊房对应起来
         assert "控制房" in out, "系统提示没提到「控制房」这个词，Agent 无法把它和 Operator 私聊房对应起来"
 
 

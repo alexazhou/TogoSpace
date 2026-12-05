@@ -1101,8 +1101,12 @@ async def get_room_info(
 ) -> dict:
     """查询房间，返回房间名、类型、状态、成员与标签；详情另含当前轮次与消息数。
 
-    不传任何过滤参数时列出团队全部房间（返回体与旧版逐字段一致）。
-    传入过滤参数后按「房间里包含的人 / 房间标签」过滤列表（详见各参数）。
+    不传任何过滤参数时列出团队全部房间；传入过滤参数后按「房间里包含的人 / 房间标签」
+    过滤列表（详见各参数）。**两条路径的返回结构完全一致**：`{success, rooms}`，条数即
+    `len(rooms)`（#467 删掉了 `count` 与 `applied_filters`）。
+
+    **空数组 ≠ 没给条件**：`member_ids=[]` / `member_names=[]` 是「要求匹配 0 个成员」的
+    合法意图 ⇒ 成功返回空列表 `rooms: []`；只有 `None`（不传）才表示「没有这个条件」。
 
     Args:
         room_id: 房间 ID；与 name 二选一，同时给出时以本参数为准。全部省略返回团队全部房间的列表。
@@ -1110,9 +1114,11 @@ async def get_room_info(
         member_names: 按成员过滤（仅列表生效）：成员名或显示名，多个取并集；重名请改用 member_ids。
         member_ids: 按成员 id 过滤（仅列表生效）：精确通道，绕过名称解析与歧义，多个取并集。
         match: 过滤组合方式：any（默认）= 含任一给定成员；all = 同时含全部给定成员。
-        tag: 按房间标签过滤（仅列表生效），取值见 `RoomTag`。**`tag="CONTROL"` 且未按成员过滤时，
-            自动锁定「当前 Agent 自己参与的控制房」**——这是「一步找到我自己的控制房」的用法，
-            不需要先列全部房间再自己筛。与 `member_names` / `member_ids` 同时给出时按「同时满足」处理。
+        tag: 按房间标签过滤（仅列表生效），取值见 `RoomTag`。**只做标签过滤，不隐含任何身份限定**
+            ——`tag="CONTROL"` 返回团队内所有带该标签的房间（所有人的控制房）。要一步定位
+            「我自己的控制房」，请**显式**同时给出自己的成员条件：
+            `tag="CONTROL", member_names=["<自己的名字>"]`。与 `member_names` / `member_ids`
+            同时给出时按「同时满足」处理。
     """
     ok, team_id = _require_team_context(_context)
     if not ok:
@@ -1128,36 +1134,26 @@ async def get_room_info(
                 f"match 只接受 {' / '.join(_ROOM_MEMBER_MATCHES)}；收到的值：{match!r}",
                 toolResult.INVALID_TOOL_ARGS,
             )
-        # 空数组等同「没给过滤」（`member_names=[]` 是想过滤掉所有房间的误写，不该被静默
-        # 当成「一个都不要求」）；非空但含空串会走解析并报 `not_found`，不静默丢弃。
+        # 空数组 ≠ 没给条件（#467，反转 #453 口径）：`[]` 是「要求匹配 0 个成员」的合法意图，
+        # 只有 `None`（不传）才是「没有这个条件」。这里判的是「参数是否给出」，不是「是否非空」。
         normalized_tag: str | None = None if tag is None else tag.strip()
         if normalized_tag is not None and normalized_tag not in _ROOM_TAG_VALUES:
             return toolResult.failure(
                 f"tag 只接受 {' / '.join(_ROOM_TAG_VALUES)}；收到的值：{tag!r}",
                 toolResult.INVALID_TOOL_ARGS,
             )
-        filtering = bool(member_names) or bool(member_ids)
+        filtering = member_names is not None or member_ids is not None
         requested: set[int] = set()
         if filtering:
             resolved, error = await _resolve_member_filter(team_id, member_names, member_ids)
             if error is not None:
                 return error
             requested = resolved or set()
-
-        # #464：`tag=CONTROL` 且没按成员过滤 ⇒ 自动锁定「我自己参与的控制房」。
-        # 目的就是让 Agent 一步拿到，不必先全量列房间再自己筛；身份取调用上下文，
-        # 缺身份时显式报错而不是退化成「列出全部控制房」（那会把别人的控制房给出去）。
-        auto_owner_id: int | None = None
-        if normalized_tag == RoomTag.CONTROL.value and not filtering:
-            owner_id = getattr(_context, "agent_id", None)
-            if not isinstance(owner_id, int) or owner_id <= 0:
-                return toolResult.failure(
-                    "tag=CONTROL 需要可用的 Agent 身份（当前上下文没有 agent_id）。",
-                    toolResult.MISSING_CONTEXT,
-                )
-            auto_owner_id = owner_id
-            requested = {owner_id}
-            filtering = True
+            # 给出的成员条件一个 id 都没解析出来（`[]`，或只给了空串以外的空集合）⇒ 匹配 0 条。
+            # 必须在筛选前短路：`_room_matches_members` 对空集合在 `match="all"` 下是「空真」
+            # （`set() <= members` 恒为 True），不短路会把全部房间返回，正好与语义相反。
+            if not requested:
+                return {"success": True, "rooms": []}
 
         room_configs = await gtRoomManager.get_rooms_by_team(team_id)
         rooms: list[dict[str, Any]] = []
@@ -1169,25 +1165,8 @@ async def get_room_info(
             rooms.append(await _room_view(room_config, id_to_name, detail=False))
         # 顶层键保持 `rooms`（数组）不变：`room ls` 的契约是列表，
         # 改成单数 `room` 会破坏 `room get <id>` 的单查契约（文档 §9 已把该说法列为作废）。
-        if not filtering:
-            return {"success": True, "rooms": rooms}
-        # 口径被调用方改变时显式回显（对齐 `list_tasks` 的 `auto_filled_filters`），
-        # 便于核对「我按名字过滤，实际匹配到了谁」；无过滤路径不加任何新字段。
-        return {
-            "success": True,
-            "rooms": rooms,
-            "count": len(rooms),
-            "applied_filters": {
-                "member_names": list(member_names or []),
-                "member_ids": list(member_ids or []),
-                "match": match,
-                "resolved_member_ids": sorted(requested),
-                "tag": normalized_tag,
-                # 非空表示「调用方没指定成员，是按 tag=CONTROL 自动锁定到这些 Agent 的」，
-                # 回显出来才能核对「我拿到的到底是谁的控制房」。
-                "auto_member_ids": [auto_owner_id] if auto_owner_id is not None else [],
-            },
-        }
+        # #467：过滤与不过滤返回同一结构 `{success, rooms}`，条数即 `len(rooms)`。
+        return {"success": True, "rooms": rooms}
 
     if room_id is not None:
         room_config = await gtRoomManager.get_room_by_id(room_id)

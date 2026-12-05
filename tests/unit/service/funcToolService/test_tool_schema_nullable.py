@@ -968,7 +968,15 @@ async def test_optional_enum_param_keeps_null_accepted() -> None:
 #: （与上一条常量逐字相同，探针可复现基点），交付树得 `54d775b1…`，两侧 flatten 后逐键比对 =
 #: 内容变更 2 项（上述两处）/ 新增 `[]` / 删除 `[]`。工具数 54、参数数 173、`required` 全部不变。
 #: 结构化快照 diff 同样只有这两个工具（`list_tasks.status.enum` 的插入位移算同一处变更）。
-BASELINE_TEXT_DIGEST = "54d775b13ad85614a510998e6c7b36eb1a3792bd129479a4f0f2b2fc68960ae2"
+#: #467：digest 变更（`54d775b1…` → `e02009db…`）—— `get_room_info` 的 `tag` 参数说明改写：
+#: 旧文写「`tag="CONTROL"` 且未按成员过滤时自动锁定自己」，那条能力已被 Operator 删除，
+#: 说明若不同步，模型会继续用「只传 tag 就以为拿到自己的控制房」的写法 —— 工具说明必须与
+#: 实现一致（现在只做标签过滤，定位自己必须显式给成员条件）。
+#: **增量已实测为恰好 1 项**：基线树（`0.6_dev` `5b796cba`）跑同一套 `_text_digest` 口径得
+#: `54d775b1…`（与上一条常量逐字相同，探针可复现基点），交付树得 `e02009db…`；
+#: 两侧 flatten 后逐键比对 = 内容变更 1 项 `get_room_info.params.tag` / 新增 `[]` / 删除 `[]`。
+#: 工具数 54 / 参数数 173 / `required` 全部不变；结构化快照 diff 同样只有这一句。
+BASELINE_TEXT_DIGEST = "e02009dbcd3f5d51bd57da819f7c03b00eafbaac601c66a2b935ee48fe2ebc97"
 
 
 def _text_digest() -> tuple[str, int, int]:
