@@ -36,6 +36,24 @@ export async function updateTeamRoom(teamId: number, roomId: number, payload: {
   });
 }
 
+export type RoomPinResult = {
+  status: 'pinned' | 'unpinned';
+  room_id: number;
+  pinned_at: string | null;
+  pin_order: number | null;
+};
+
+/**
+ * 置顶 / 取消置顶（#465）。返回**持久化后的真实值**，调用方据此更新本地 store，
+ * 不必重拉整张房间表（置顶是纯展示属性，重拉会连同预览/未读一起抖动）。
+ */
+export async function setTeamRoomPinned(teamId: number, roomId: number, pinned: boolean): Promise<RoomPinResult> {
+  return requestJson<RoomPinResult>(`/teams/${teamId}/rooms/${roomId}/pin.json`, {
+    method: 'POST',
+    body: JSON.stringify({ pinned }),
+  });
+}
+
 export type GetRoomMessagesOptions = {
   limit?: number;
   beforeId?: number | null;

@@ -11,6 +11,10 @@ export type RawRoomInfo = {
     tags?: unknown;
     max_turns?: unknown;
     agent_ids?: unknown;
+    /** #465：置顶时间（ISO 串）；null / 缺省 = 未置顶。 */
+    pinned_at?: unknown;
+    /** #465：为将来「手工上移/下移」预留，本期后端恒为 null。 */
+    pin_order?: unknown;
   };
   state?: string;
   need_scheduling?: boolean;
