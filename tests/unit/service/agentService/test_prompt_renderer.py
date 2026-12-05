@@ -88,6 +88,35 @@ def test_render_task_event_line():
     assert line2 == "- 创建为 TODO（系统）"
 
 
+def test_system_prompt_documents_control_room_lookup():
+    """#464 判据 B 的第二半：**Agent 能读到的系统提示里**必须写明怎么一步定位自己的控制房。
+
+    为什么钉渲染结果而不是钉 `.j2` 源文件：能力「写在模板里」和「Agent 真的能读到」是两件事，
+    只有渲染出来的提示文本才是 Agent 的输入。这条故意在两条路径（成员 / Root Leader）各断一次，
+    防止将来把这段放进只有 Root Leader 才渲染的分支。
+    """
+    common = dict(
+        base_prompt="",
+        identity_prompt="",
+        language="zh-CN",
+        agent_id=1,
+        agent_name="Member",
+        template_name="Helper",
+        dept_context="",
+        template_soul="只做助手",
+        workdir="/workspace/member",
+        shared_workdir=None,
+        skills=[],
+    )
+    for is_root in (False, True):
+        out = render_prompt("system_prompt.j2", is_root_leader=is_root, **common)
+        assert 'tag="CONTROL"' in out, (
+            f"系统提示（is_root_leader={is_root}）没有告诉 Agent 用 tag=\"CONTROL\" 定位控制房"
+        )
+        # 光有参数名不够：要说明它是「自动锁定我自己的」能力，否则 Agent 会以为要自己传成员
+        assert "控制房" in out, "系统提示没提到「控制房」这个词，Agent 无法把它和 Operator 私聊房对应起来"
+
+
 def test_render_system_prompt_branches():
     """测试 system_prompt.j2 的条件段渲染。"""
     # 普通成员模式（非 Root Leader、无 Skill、无共享目录）

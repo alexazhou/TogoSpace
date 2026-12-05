@@ -153,6 +153,8 @@ OPTIONAL_WITH_DEFAULT: list[tuple[str, str]] = [
     ("get_room_info", "member_ids"),
     ("get_room_info", "member_names"),
     ("get_room_info", "room_id"),
+    # #464：`tag` 同属「省略 = 不过滤」，也是 `Optional[str] = None`。
+    ("get_room_info", "tag"),
     ("get_time", "timezone"),
     ("list_role_templates", "keywords"),
     ("list_task_events", "before_id"),
@@ -581,7 +583,8 @@ def test_field_lists_match_signatures() -> None:
     #       +3（`list_tasks.view`/`owner_id`、`update_task.action` 新增）⇒ 99 → 92。
     # #434：+7（团队资源 upload 2 / list 4 / download 1）⇒ 92 → 99。
     # #453：+2（`get_room_info.member_names` / `.member_ids`）⇒ 99 → 101。
-    assert len(OPTIONAL_WITH_DEFAULT) == 101
+    # #464：+1（`get_room_info.tag`）⇒ 101 → 102。
+    assert len(OPTIONAL_WITH_DEFAULT) == 102
 
 
 def test_field_lists_cover_every_optional_param() -> None:
@@ -951,7 +954,13 @@ async def test_optional_enum_param_keeps_null_accepted() -> None:
 #: **包含每个参数的 description**，所以新增参数必然改摘要。这是「模型看到的接口说明确实
 #: 该变」的有意变更：那三句说明就是模型据以决定用 `--member` 还是 `--member-id` 的唯一依据。
 #: 工具总数与 `required` 都没变（三个新参数都不是必填，`match` 的默认值也不进 required）。
-BASELINE_TEXT_DIGEST = "22e2a211767711b4b35f1127c74139f6c2710217a761261159af72bec1eb79ed"
+#: #464：digest 变更（`22e2a211…` → `befde32f…`）—— `get_room_info` 新增 `tag`，本摘要包含
+#: 每个参数的 description，故必然变。**增量已实测为恰好 1 项**：基线树跑同一套 `_text_digest`
+#: 口径得 `22e2a211…`（与上一条常量逐字相同，探针可复现基点），交付树得 `befde32f…`，
+#: 两侧 flatten 后逐键比对 = 新增 `['get_room_info.tag']` / 删除 `[]` / 内容变更 `[]`。
+#: 工具数与 `required` 仍未变（`tag` 不是必填）。这句说明就是模型据以判断
+#: 「tag=CONTROL 能一步拿到自己的控制房」的唯一依据，属于「接口说明确实该变」。
+BASELINE_TEXT_DIGEST = "befde32fa803758e29e666ec4006816f1cce20439fbd0f256be4cc51719d99fd"
 
 
 def _text_digest() -> tuple[str, int, int]:
@@ -1007,7 +1016,8 @@ def test_descriptions_and_required_do_not_drift() -> None:
     assert tools == 54, tools
     # #453：169 → 172（`room ls` 三个过滤参数；`match` 有枚举默认值，`required` 不在其中，
     # 所以本文件盯的 `BASELINE_TEXT_DIGEST` 不变 —— 变的是参数个数）。
-    assert params == 172, params
+    # #464：172 → 173（`get_room_info.tag`）。它带说明文案，故 digest 也变了（见下方常量）。
+    assert params == 173, params
     assert digest == BASELINE_TEXT_DIGEST, (
         "description 或 required 与基线不一致（摘要变化）。\n"
         "若确为有意变更，请先确认「模型看到的接口说明确实该变」，再更新本文件的 "

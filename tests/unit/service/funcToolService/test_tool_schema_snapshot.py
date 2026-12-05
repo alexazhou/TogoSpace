@@ -96,7 +96,8 @@ _DECLARED_PARAMETER_ORDER: dict[str, list[str]] = {
     "get_role_template": ["role_name"],
     # #453：`room ls` 按成员过滤。定位（room_id / name）在前，过滤（member_names /
     # member_ids / match）在后 —— 先确定「查哪个」，再决定「按谁筛」。
-    "get_room_info": ["room_id", "name", "member_names", "member_ids", "match"],
+    # #464：`tag` 追加在末尾（标签是过滤条件里最窄的一维，放在成员过滤之后）。
+    "get_room_info": ["room_id", "name", "member_names", "member_ids", "match", "tag"],
     "get_task_detail": ["task_id", "event_limit"],
     "get_task_event": ["event_id"],
     "get_time": ["timezone"],

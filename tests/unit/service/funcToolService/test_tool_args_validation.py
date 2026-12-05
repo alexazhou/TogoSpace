@@ -1013,7 +1013,9 @@ async def test_null_injection_exhaustive_table() -> None:
     #   delete 1）。按「null 注入应放行 / 应拦」分开算：应拦 +7、应放行 +7。
     # #453：169 → 172（`room ls` 三个新参数：member_names / member_ids / match；
     #   前两个是 `Optional[...] = None`，`match` 是 `Literal[...] = "any"` 也有默认值）。
-    assert p1_required + p1_optional == 172, (p1_required, p1_optional)
+    # #464：172 → 173（`get_room_info.tag: Optional[str] = None` ⇒ p1_optional +1；
+    #   实测 (p1_required, p1_optional) = (71, 102)，应拦侧不变，只增应放行侧）。
+    assert p1_required + p1_optional == 173, (p1_required, p1_optional)
     # #315 P0：create_* 的必填项进签名（10 项）+ update_* 的 `*_id` 定位参数（4 项）
     #          − 删掉的 overwrite（各自有默认值，不计入 required）⇒ 55 → 64。
     # #417：64 → 63（−2 `list_tasks.mine` / `include_upcoming` 删除，+1
@@ -1029,7 +1031,8 @@ async def test_null_injection_exhaustive_table() -> None:
     #   −1 `create_task.stages` 转必填）
     # #434：92 → 99（+7 个 Optional + None 默认参数：upload 2 / list 4 / download 1）。
     # #453：99 → 101（room ls 的 member_names / member_ids；`match` 计在 required 那一侧）。
-    assert p1_optional == 101, p1_optional
+    # #464：101 → 102（`get_room_info.tag: Optional[str] = None`）。
+    assert p1_optional == 102, p1_optional
     # #417：数组参数 20 → 19（`update_task.clear_fields` 删除）
     # #453：19 → 21（room ls 的两个数组参数）。
     assert p2 == 21, f"P2={p2}"
@@ -1055,7 +1058,9 @@ async def test_null_injection_exhaustive_table() -> None:
     # #453 重定基线：54 + 71 + 101 + 21 + 0 = **247**
     #   （+5 = `room ls` 的 member_names / member_ids 进 p1_optional(+2) 与 P2(+2)，
     #    `match` 有默认值但注解不含 None ⇒ 进 p1_required(+1)）。
-    assert total == 247, total
+    # #464 重定基线：54 + 71 + 102 + 21 + 0 = **248**（`tag` 是 `Optional[str] = None`，
+    #   标量不是数组 ⇒ 只进 p1_optional(+1)，P2 不变）。
+    assert total == 248, total
     assert not mismatched, f"{len(mismatched)} 处不符预期：\n" + "\n".join(mismatched)
 
 

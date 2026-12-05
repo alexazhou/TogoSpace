@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from constants import RoomState, RoomType, MessageBusTopic, SpecialAgent
+from constants import RoomState, RoomTag, RoomType, MessageBusTopic, SpecialAgent
 from dal.db import gtAgentManager, gtRoomManager, gtTeamManager, gtRoleTemplateManager
 from model.dbModel.gtAgent import GtAgent
 from model.dbModel.gtDept import GtDept
@@ -90,6 +90,49 @@ class TestGetOrCreateControlRoom(ServiceTestCase):
         room2, created2 = await roomService.get_or_create_control_room(self.team_id, bob_id)
         assert created2 is False
         assert room1.room_id == room2.room_id
+
+    async def test_new_control_room_carries_control_tag(self):
+        """#464：新建的控制房落库即带 `CONTROL` 标签（A 的可观察结果）。
+
+        改前不满足：`create_room()` 里 `GtRoom(tags=[])`，控制房 tags 恒为 `[]`。
+        """
+        from dal.db import gtRoomManager as _m  # 局部导入：本文件顶部已导入 manager 集合
+
+        alice = await gtAgentManager.get_agent(self.team_id, "alice")
+        await gtAgentManager.batch_save_agents(
+            self.team_id,
+            [GtAgent(team_id=self.team_id, name="carol_tag", role_template_id=alice.role_template_id)],
+        )
+        carol = await gtAgentManager.get_agent(self.team_id, "carol_tag")
+        assert carol is not None
+        room, created = await roomService.get_or_create_control_room(self.team_id, carol.id)
+
+        assert created is True
+        gt_room = await _m.get_operator_control_room(self.team_id, carol.id)
+        assert gt_room is not None
+        assert RoomTag.CONTROL.value in (gt_room.tags or []), (
+            f"新建控制房没有 CONTROL 标签：tags={gt_room.tags!r}"
+        )
+        # 标签是唯一新增面：成员与类型语义不变
+        assert gt_room.type == RoomType.PRIVATE
+        assert int(SpecialAgent.OPERATOR.value) in gt_room.agent_ids
+
+    async def test_agent_agent_private_room_has_no_control_tag(self):
+        """非控制房不因本改动多出 tag（A 的反向对照，防「所有私聊房都被打标」）。"""
+        alice_id = await self._get_agent_id("alice")
+        bob_id = await self._get_agent_id("bob")
+        plain = await gtRoomManager.save_room(GtRoom(
+            team_id=self.team_id,
+            name="alice_bob_tag_ctrl",
+            type=RoomType.PRIVATE,
+            initial_topic="",
+            max_rounds=-1,
+            agent_ids=[alice_id, bob_id],
+        ))
+
+        assert (plain.tags or []) == [], f"非控制房被打了标签：{plain.tags!r}"
+        reloaded = await gtRoomManager.get_room_by_id(plain.id)
+        assert RoomTag.CONTROL.value not in (reloaded.tags or [])
 
     async def test_room_added_event_published_on_create(self):
         """新建房间时应发布 ROOM_ADDED 事件，已存在时不发布。"""

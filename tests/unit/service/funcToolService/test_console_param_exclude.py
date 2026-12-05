@@ -72,13 +72,17 @@ def test_ls_commands_render_no_option_section() -> None:
 
 
 def test_room_ls_renders_filter_options_only() -> None:
-    """`room ls` 的选项段**只有**三个过滤参数：定位参数（room_id / name）仍必须被裁掉。"""
+    """`room ls` 的选项段**只有**过滤参数：定位参数（room_id / name）仍必须被裁掉。
+
+    #464：3 → 4 —— 新增 `--tag`（标签过滤，同属「仅列表生效」的过滤维度）。
+    判据本意不变：**过滤参数可进选项段，定位参数一律不许**。
+    """
     detail = ct.HELP_DETAIL["room ls"]
     option_lines = [line.strip() for line in detail.splitlines() if line.strip().startswith("--")]
 
-    assert len(option_lines) == 3, detail
+    assert len(option_lines) == 4, detail
     rendered = " ".join(option_lines)
-    for option in ("--member", "--member-id", "--match"):
+    for option in ("--member", "--member-id", "--match", "--tag"):
         assert option in rendered, detail
     for hidden in ("--room-id", "--room_id", " --name"):
         assert hidden not in rendered, f"`room ls` 仍渲染了定位参数 {hidden}：\n{detail}"
