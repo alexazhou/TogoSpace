@@ -1,0 +1,1615 @@
+# #446 原型：api / integration 用例共用的 go 驱动剧本
+#
+# 生成方式见 `tests/mock_scripts/README.md`（同一份 round 字面复制 N 份；
+# `llm_mock_server` 明确不支持 YAML anchor，脚本必须自包含）。
+#
+# 房间名只能**枚举**（go 无「正则捕获写回」能力）：固定房名 alice_private / public_group / general
+# 各一条 when 分支；每次唯一的动态房名（§G4 缺口）无法表达，落 fallback。
+# 时序：每个 output 显式 `wait 50ms` 再发送——对齐 python mock 的 `MOCK_LLM_RESPONSE_DELAY_SEC = 0.05`
+# （去掉这段延迟会让 agent 回复抢在 Operator 消息之前入库，test_room_controller 的 messages[1] 断言会红）。
+# 轮次上限 ROUNDS = 25：round 由 output_count 定位，超出即 422 `mock_round_not_found`（不回落、不静默）。
+version: 1
+id: api
+config:
+  stream: auto
+rounds:
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  - outputs:
+      - when:
+          - name: room_alice_private
+            key: request.body
+            op: regex
+            expected: 'alice_private'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: alice_private
+              msg: "Mock LLM 在 alice_private 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: room_public_group
+            key: request.body
+            op: regex
+            expected: 'public_group'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: public_group
+              msg: "Mock LLM 在 public_group 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - when:
+          - name: has_operator_message
+            key: request.body
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
+        tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: general
+              msg: "Mock LLM 在 general 的回复"
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: false
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end

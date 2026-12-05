@@ -1,0 +1,68 @@
+# `#446` 原型：判据退役 / 降级清单（唯一的"代价账本"）
+
+> 原型目的：把「用 go 驱动替换 python mock 到底丢多少」变成可核对的事实。
+> **这不是待验收交付**：分支 `feat/446-go-mock-driver` 不合主干、不 push 到 `0.6_dev`。
+
+## 一、容器实测读数（同容器、同命令）
+
+环境：容器 `ta446`（`python:3.11-slim` + `pip install -r requirements.txt`，pytest 9.0.3），
+挂载 worktree 到 `/work`，`TEAMAGENT_LLM_MOCK_BIN=/usr/local/bin/mock-server`（linux/arm64 产物，sha256 `f1e39a49…25497c`），
+`-n 4 --dist loadscope --timeout=180`。
+
+| 驱动 | 轮次 | 读数 | 红的是谁 |
+|---|---|---|---|
+| python（基线 `9c7873e0`，未改动） | 4 次 | **116 passed** ×4（28.12s / 29.44s / 27.62s / 30.82s） | — |
+| go（本原型） | 5 次 | 116 / 116 / **115+1** / **115+1** / 116 | 5 次里 **2 次**红，且**每次都是同一条**：`test_ws_room_status_contains_current_turn_agent_id` |
+
+⇒ 结论：**单元级替换可行（其余 115 条稳定绿），但那条用例的稳定性从 4/4 掉到 3/5**——不是"等价迁移"，
+是"用 40% 的 flaky 换掉两条守卫"。这条用例正是 #425→#428 花整条链修好的那个 flaky。
+
+## 二、被判据退役/降级的清单（逐条给"原来抓什么 → 现在抓不到 → 有无替代"）
+
+| # | 判据（原文件位置） | 原来能抓到什么 | 现在抓不到什么 | 有替代吗 |
+|---|---|---|---|---|
+| 1 | `assert ours`（b1：本房间消费了**自己**的预置，`source=room`） | 「预置被别的房间取走/被前序用例吃掉」——#428 的根因（房间队列串味） | 完全抓不到：go 没有"预置"概念，也没有"哪条预置被谁消费"的记录 | **无**。capture 只记"收到哪些请求"，没有"预置 → 消费方"的对应 |
+| 2 | `assert not [... source=global and room=ours]`（串味反向断言） | 本房间请求走了全局队列（=隔离失效） | 同上，语义不成立 | **无** |
+| 3 | `isolated_room` 夹具的 `clear_mock_room()` + `assert name not in get_mock_room_queues()` | 用例结束后房间队列已反注册（#428 的注册/反注册闭环） | 抓不到：go 无注册表 | **无**（该概念随组件退役） |
+| 4 | `set_mock_response(..., room=...)` 预置 4 条 finish | 「预置量」与「本轮需要几次收尾」的绑定 | 无：go 的应答由剧本声明，不按次消费 | 部分等价：剧本每轮都以 `finish_action` 收尾，语义上"永远有收尾"，**但不再是"恰好 4 条"这种可数量约束** |
+| 5 | 房间名从请求文本**动态抽取**（`_infer_room_name` / `_resolve_room_for_routing` 的正则捕获） | 任意房名（含每次唯一的 `turn_status_<uuid>`）都能被"回给自己" | 只能枚举固定房名（`alice_private`/`public_group`/`general`）；动态房名一律落 fallback | **无**。go 只有 `when regex` 的布尔匹配，没有"捕获组写回 output" |
+| 6 | 时序：`MOCK_LLM_RESPONSE_DELAY_SEC = 0.05` | agent 应答不会抢在 Operator 消息之前入库 | 原型用剧本 `wait 50ms` 显式补回；**是补偿，不是原生能力** | 有（显式 steps `wait`），但每个 output 都要写、且与 python 的常量失去单一事实源 |
+| 7 | 「与请求历史无关的默认应答」 | 用例触发任意轮 agent 调用都有应答 | go 按 `output_count` 选 round，超过 25 轮 → `422 mock_round_not_found` | **弱替代**：字面复制 25 个 round（anchor 被明确拒绝）；超出即硬错（不静默，但脆） |
+
+第 1–4 条是 **b1/b2 那套房间隔离守卫**：退役 = 少两条能定位"串味"的判据。
+**b2（`agent_read_index >= POST seq` 防空转）保留**，它只看产品字段，与 mock 实现无关。
+
+## 三、复现（容器）
+
+```bash
+# 1) 产物（交叉编译；也可用 CI 产物 mock-server-linux-arm64）
+cd /Volumes/PDATA/GitDB/llm_mock_server/src && GOOS=linux GOARCH=arm64 CGO_ENABLED=0 \
+  go build -trimpath -o /tmp/m446/mock-server-linux-arm64 .
+
+# 2) 容器
+docker run -d --name ta446 -v /tmp/ta446-go:/work -w /work python:3.11-slim bash -lc 'sleep infinity'
+docker exec ta446 bash -lc 'cd /work && pip install -q -r requirements.txt'
+docker cp /tmp/m446/mock-server-linux-arm64 ta446:/usr/local/bin/mock-server
+docker exec ta446 chmod +x /usr/local/bin/mock-server
+
+# 3) 跑
+docker exec ta446 bash -lc 'cd /work && TEAMAGENT_LLM_MOCK_BIN=/usr/local/bin/mock-server \
+  PYTHONPATH=src STORAGE_ROOT=/tmp/iso446 PYTHONDONTWRITEBYTECODE=1 \
+  python3 -m pytest tests/api -q -p no:cacheprovider -n 4 --dist loadscope --timeout=180'
+```
+
+## 四、原型代码改动（3 个文件 + 1 个目录）
+
+| 文件 | 改动 | 说明 |
+|---|---|---|
+| `tests/base.py` | 默认驱动改 `go` + 新增 `_MOCK_SCRIPTS_DIR` + 后端子进程传 `TEAMAGENT_MOCK_LLM_SCRIPT_ID` | 原 go 驱动只服务 in-process 的 `tests/real`，**没给后端子进程传剧本 id** ⇒ 后端只会连 python 驱动那条无前缀 URL |
+| `src/util/configUtil/core.py` | `TEAMAGENT_MOCK_LLM_PORT` 钩子支持 `/mock/{script_id}` 前缀 | 仅 `TEAMAGENT_ENV=test` 生效；不设 script id 时行为与原来完全一致 |
+| `tests/mock_scripts/scripts/api.yaml` | 新增共享剧本（25 round × 3 房间分支 + fallback） | 见 `tests/mock_scripts/README.md` |
+| `tests/api/test_ws_controller/test.py` | 退役第 1–4 条判据、删 `_mock_consume_records` | 保留产品断言 5 条 + b2 |
+
+## 五、要 Operator 拍的就一件事
+
+「**40% flaky 的那条用例 + 两条退役守卫**」换「测试套件不再依赖进程内 Python mock」——值不值？
+
+- 值 ⇒ 我按原型收尾：补 `tests/real/simple_chat` 同口径核对、删 `tests/mock_llm_server.py` 与残留引用、CI 加 `MOCK_SERVER_RUN_ID`。
+- 不值 ⇒ 走另一条路：先给 go server 补「动态值抽取 + 末轮粘滞 +（可选）预置/消费记录」，再回来替换（跨仓开发，工作量在 go 仓）。

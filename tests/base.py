@@ -46,6 +46,9 @@ from go_mock import GoMockServer, get_go_mock_url
 from constants import OpenaiApiRole, EmployStatus, RoomType, SpecialAgent
 
 _SRC_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "../src"))
+#: go 驱动的共享剧本目录（`#446` 原型：api / integration 用例共用一份 `api` 剧本）
+_MOCK_SCRIPTS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "mock_scripts"))
+
 _BACKEND_READY_TIMEOUT = 20
 _BASE_BACKEND_PORT = 18080
 _BASE_MOCK_LLM_PORT = 19876
@@ -194,13 +197,13 @@ class ServiceTestCase:
     use_custom_config: bool = False
 
     # mock LLM 驱动：
-    # - "python"（默认）：进程内 Tornado mock（tests/mock_llm_server.py），响应由测试代码
-    #   set_mock_response() 逐条入队；api/integration 测试沿用这一套。
-    # - "go"：子进程 llm_mock_server（Go），响应由受版本控制的声明式剧本 YAML 表达，
-    #   tests/real 使用；启动时会断言端口 owner 就是本次拉起的 Go 进程。
-    mock_llm_driver: str = "python"
-    mock_llm_mock_dir: str = None  # go 驱动：含 server.yaml 与 scripts/ 的目录
-    mock_llm_script_id: str = None  # go 驱动：本测试类使用的剧本 id（决定响应 URL）
+    # - "go"（默认）：子进程 llm_mock_server（Go），响应由受版本控制的声明式剧本 YAML 表达；
+    #   启动时会断言端口 owner 就是本次拉起的 Go 进程。
+    # - "python"：进程内 Tornado mock（tests/mock_llm_server.py），响应由测试代码
+    #   `set_mock_response()` 逐条入队。**仅为 #446 原型保留对照用**，目标形态下删除。
+    mock_llm_driver: str = "go"
+    mock_llm_mock_dir: str = _MOCK_SCRIPTS_DIR  # go 驱动：含 server.yaml 与 scripts/ 的目录
+    mock_llm_script_id: str = "api"  # go 驱动：本测试类使用的剧本 id（决定响应 URL）
 
     backend_port: int = None
     backend_base_url: str = None
@@ -658,6 +661,11 @@ class ServiceTestCase:
 
         if cls.requires_mock_llm:
             env["TEAMAGENT_MOCK_LLM_PORT"] = str(_get_mock_llm_port())
+            # go 驱动的剧本按 id 寻址（`/mock/{id}/v1/...`）：后端子进程必须知道用哪个剧本，
+            # 否则 `core.py` 只会拼出 python 驱动那条无前缀 URL。
+            if cls.mock_llm_driver == "go" and cls.mock_llm_script_id:
+                env["TEAMAGENT_MOCK_LLM_SCRIPT_ID"] = cls.mock_llm_script_id
+
 
         cmd = [sys.executable, os.path.join(_SRC_DIR, "backend_main.py"), "--port", str(port)]
         if cls._backend_config_dir:

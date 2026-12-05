@@ -45,16 +45,15 @@ def _api_get(case, path: str) -> dict:
 
 @pytest.fixture
 def isolated_room(request):
-    """function 作用域的房间隔离：给出唯一房名，teardown 反注册并断言 key 已移除。
+    """function 作用域的唯一房名（#446 go 驱动原型）。
 
-    **不能放到 setUpClass**：mock server 是 per-class 实例，而本 flaky 的根因正是
-    「前序用例烘热了房间、吃掉了队列」这类**类内**污染，类级清理挡不住。
+    - 仍给唯一房名 + teardown 删房：用例自带房间，避免同 worker 内串房间。
+    - **已退役**：`clear_mock_room()` / `assert name not in get_mock_room_queues()`——
+      go 驱动没有「房间队列注册表」这个概念（见交付说明「判据退役清单」）。
     """
     case = request.instance
     name = f"turn_status_{uuid.uuid4().hex[:8]}"
     yield name
-    case.clear_mock_room(name)
-    assert name not in case.get_mock_room_queues(), "本用例的房间队列未反注册"
     _delete_room(case, name)  # 临时房间也要删：同 worker 内用例串行共用 DB，残留会污染后续用例
 
 
@@ -152,10 +151,8 @@ class TestWsController(_ApiServiceCase):
                 rooms = (await resp.json())["rooms"]
             room_id = next(r["gt_room"]["id"] for r in rooms if r["gt_room"]["name"] == "general")
 
-            # 预置若干次 finish，确保调度链路能快速闭环，稳定产出 status 事件。
-            finish_response = {"tool_calls": [{"name": "finish_action", "arguments": {"confirm_no_need_talk": True}}]}
-            for _ in range(4):
-                self.set_mock_response(finish_response)
+            # #446 原型：go 驱动的应答由剧本 YAML 决定（每轮都以 finish_action 收尾），
+            # 不再需要 `set_mock_response()` 预置队列。
 
             async with session.ws_connect(ws_url) as ws:
                 async with session.post(
@@ -184,13 +181,6 @@ class TestWsController(_ApiServiceCase):
                 assert "display_name" not in matched["gt_agent"]
                 assert "i18n" in matched["gt_agent"]
                 assert "team_name" not in matched
-
-    async def _mock_consume_records(self, session) -> list | None:
-        """读 mock 消费日志；量具未启用（MOCK_LLM_CONSUME_LOG=1）时返回 None。"""
-        url = f"http://127.0.0.1:{self.mock_llm_server.port}/consume_log"
-        async with session.get(url) as resp:
-            data = await resp.json()
-        return data.get("records") if data.get("enabled") else None
 
     async def test_ws_room_status_contains_current_turn_agent_id(self, isolated_room):
         """room_status 事件应携带 current_turn_agent_id，供前端自行匹配成员。
@@ -224,11 +214,8 @@ class TestWsController(_ApiServiceCase):
                 room_id = next(r["gt_room"]["id"] for r in (await resp.json())["rooms"]
                                if r["gt_room"]["name"] == room_name)
 
-            # 预置只投本房间队列：给定 room 同时声明隔离（认不出房间名的请求一律 500）
-            finish_response = {"tool_calls": [{"name": "finish_action", "arguments": {"confirm_no_need_talk": True}}]}
-            for _ in range(4):
-                self.set_mock_response(finish_response, room=room_name)
-            assert room_name in self.get_mock_room_queues(), "房间队列未登记 ⇒ 隔离没生效"
+            # #446 原型：go 驱动下没有「按房间预置队列」，应答由剧本 YAML 声明（固定 general 房名）。
+            # 原 `set_mock_response(room=...)` 预置与 `room_queues` 登记断言已退役（见交付说明）。
 
             async with session.ws_connect(ws_url) as ws:
                 async with session.post(
@@ -267,22 +254,9 @@ class TestWsController(_ApiServiceCase):
                 assert matched["current_turn_agent_id"] > 0
                 assert max(int(v) for v in matched["agent_read_index"].values()) >= post_seq
 
-            # b1：本房间确实消耗了预置（source=room），且没有一条被全局队列取走。
-            # 帧在「开始调度」时就推了，本房间的 LLM 请求稍后才到 ⇒ 轮询等消费记录（不放宽断言）。
-            async def _ours():
-                recs = await self._mock_consume_records(session) or []
-                return [r for r in recs if r.get("room") == room_name and r.get("source") == "room"]
-            ours, deadline = [], time.monotonic() + 8
-            while not ours and time.monotonic() < deadline:
-                ours = await _ours()
-                if not ours:
-                    await asyncio.sleep(0.05)
-            records = await self._mock_consume_records(session)
-            if records is None:  # 配置守卫，不是行为判据（b1 的鉴别力全在下面的 assert ours）
-                pytest.fail("b1 需要消费日志，但 MOCK_LLM_CONSUME_LOG 被显式关闭了（默认是开的）")
-            assert ours, f"本房间没有消费自己的预置 ⇒ 隔离未生效：{records[-3:]}"
-            assert not [r for r in records if r.get("source") == "global" and r.get("room") == room_name], \
-                f"本房间的请求走了全局队列 ⇒ 串味：{records[-3:]}"
+            # #446 原型：b1（「本房间消费了自己的预置」source=room）与「本房间请求没走全局队列」
+            # 两条判据依赖 python mock 的房间队列 + 消费日志，go 驱动无对应物 ⇒ **退役**。
+            # 保留的是产品断言（上面 5 条）+ b2 防空转（`agent_read_index >= post_seq`）。
 
 
 class TestWsOriginWhitelist(_ApiServiceCase):

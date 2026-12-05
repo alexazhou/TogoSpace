@@ -160,14 +160,22 @@ def _load_setting(config_dir: str) -> SettingConfig:
     migrate_setting(cfg)
 
     # 测试环境下支持通过环境变量强制指定 Mock LLM 端口，解决并发测试时的端口冲突。
+    # go 驱动（`llm_mock_server`）的剧本按 id 寻址（`/mock/{script_id}/v1/...`），
+    # 由 `TEAMAGENT_MOCK_LLM_SCRIPT_ID` 声明；未声明即 python 驱动的老形态（无前缀）。
     mock_port = os.environ.get("TEAMAGENT_MOCK_LLM_PORT")
+    mock_script = os.environ.get("TEAMAGENT_MOCK_LLM_SCRIPT_ID")
+    mock_prefix = f"/mock/{mock_script}" if mock_script else ""
     if mock_port and os.environ.get("TEAMAGENT_ENV") == "test":
         for p in cfg.get("llm_providers", []):
             p_type = str(p.get("type", "")).lower()
             if p_type == "anthropic":
-                p.setdefault("urls", {})["anthropic"] = f"http://127.0.0.1:{mock_port}/v1/messages"
+                p.setdefault("urls", {})["anthropic"] = (
+                    f"http://127.0.0.1:{mock_port}{mock_prefix}/v1/messages"
+                )
             else:
-                p.setdefault("urls", {})[p_type] = f"http://127.0.0.1:{mock_port}/v1/chat/completions"
+                p.setdefault("urls", {})[p_type] = (
+                    f"http://127.0.0.1:{mock_port}{mock_prefix}/v1/chat/completions"
+                )
 
     return SettingConfig.model_validate(cfg)
 
