@@ -4,7 +4,7 @@ import os
 import tornado.web
 
 import appPaths
-from controller import roleTemplateController, agentController, roomController, wsController, teamController, deptController, configController, activityController, settingController, systemController, initController, superviseController, thirdPartyController, taskController, mcpController, resourceController
+from controller import roleTemplateController, agentController, roomController, wsController, teamController, deptController, configController, activityController, settingController, systemController, initController, superviseController, thirdPartyController, taskController, mcpController, resourceController, statsController
 
 _FRONTEND_DIST = os.path.join(appPaths.ASSETS_DIR, "frontend")
 
@@ -148,6 +148,9 @@ application = tornado.web.Application([
     # Dept Tree
     (r"/teams/(\d+)/dept_tree.json",                deptController.DeptTreeDetailHandler),
     (r"/teams/(\d+)/dept_tree/update.json",         deptController.DeptTreeUpdateHandler),
+
+    # Stats（只读统计，#480）
+    (r"/stats/token-usage.json",                     statsController.TokenUsageStatsHandler),
 
     # Activities
     (r"/activities.json",                            activityController.ActivitiesHandler),

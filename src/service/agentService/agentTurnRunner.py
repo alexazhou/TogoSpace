@@ -965,6 +965,7 @@ class AgentTurnRunner:
                 total_tokens=usage.total_tokens if usage else None,
                 compact_stage=compact_stage,
                 overflow_retry=overflow_retry,
+                model=model_display,
             )
             await history.finalize_history_item(
                 history_id=output_item.id,
@@ -1028,6 +1029,7 @@ class AgentTurnRunner:
                         total_tokens=usage.total_tokens if usage else None,
                         compact_stage=compact_stage,
                         overflow_retry=overflow_retry,
+                        model=model_display,
                     ),
                 )
             return assistant_message
@@ -1046,6 +1048,7 @@ class AgentTurnRunner:
                             total_tokens=usage.total_tokens,
                             compact_stage=compact_stage,
                             overflow_retry=overflow_retry,
+                            model=model_display,
                         ),
                     )
                 raise
@@ -1057,6 +1060,9 @@ class AgentTurnRunner:
                 total_tokens=usage.total_tokens if usage else None,
                 compact_stage=compact_stage,
                 overflow_retry=overflow_retry,
+                # 失败路径也记模型：模型解析在 try 之前就完成了，失败的这一行同样属于
+                # 该模型的调用（一次被截断/报错的推理也消耗了 prompt token）。
+                model=model_display,
             )
             await history.finalize_history_item(
                 history_id=output_item.id,
@@ -1215,7 +1221,15 @@ class AgentTurnRunner:
         total_tokens: int | None = None,
         compact_stage: CompactStage = "none",
         overflow_retry: bool = False,
+        model: str = "",
     ) -> HistoryUsage:
+        """构造落库的 usage。
+
+        `model` 是**本次推理实际使用的模型标识**（解析后的 `model@provider`，即
+        `model_display`），#480 起写入，供「按模型」统计精确归属；历史行没有这个字段，
+        统计侧回落到 `agents.model`。调用方一律传 `model_display`（同一方法内已解析），
+        不在这里重新 `resolve_model` —— 那会让「记的是什么」与「实际用的是哪个」分叉。
+        """
         return HistoryUsage(
             estimated_prompt_tokens=estimated_prompt_tokens,
             prompt_tokens=prompt_tokens,
@@ -1223,6 +1237,7 @@ class AgentTurnRunner:
             total_tokens=total_tokens,
             compact_stage=compact_stage,
             overflow_retry=overflow_retry,
+            model=model or None,
         )
 
     async def _check_compact(self, *, check_stage: str) -> tuple[HistoryTokenSnapshot, bool]:
