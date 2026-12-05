@@ -330,13 +330,25 @@ function handleMovePin(room: RoomState, delta: number): void {
                     <span v-if="isDeptRoom(room)" class="room-tag room-tag-dept">
                       <span class="room-tag-dept__label">{{ t('room.deptGroup') }}</span>
                     </span>
-                    <!-- #472：置顶标记。只由 `pin_order` 驱动 —— 取消置顶后自然消失。 -->
+                  </div>
+                  <!-- #475：置顶入口与标记合并成一个 cluster。
+                         原来的结构是「`room-pin-mark`（带框图钉）+ 常驻 ↑↓ + `room-pin-toggle`（第二个图钉）」，
+                         一行里出现两枚图钉、四个置顶元素。现在：
+                         - 未置顶：只有一个「置顶」入口（hover/聚焦出现，行为与 #465 一致）；
+                         - 已置顶：只有一枚无边框图钉（人被钉住的语义色），hover/聚焦到它才展开
+                           「取消置顶 / 上移 / 下移」三个同风格操作，移开恢复单图标。 -->
                     <span
-                      v-if="isPinned(room)"
-                      class="room-pin-mark"
-                      :title="t('room.pinned')"
-                      :aria-label="t('room.pinned')"
-                      data-testid="room-pin-mark"
+                      v-if="!isPinned(room)"
+                      class="room-pin-toggle"
+                      role="button"
+                      tabindex="0"
+                      :title="t('room.pinRoom')"
+                      :aria-label="t('room.pinRoom')"
+                      aria-pressed="false"
+                      data-testid="room-pin-toggle"
+                      @click.stop="handleTogglePin(room)"
+                      @keydown.enter.stop.prevent="handleTogglePin(room)"
+                      @keydown.space.stop.prevent="handleTogglePin(room)"
                     >
                       <svg viewBox="0 0 24 24" aria-hidden="true">
                         <path
@@ -345,65 +357,91 @@ function handleMovePin(room: RoomState, delta: number): void {
                         />
                       </svg>
                     </span>
-                  </div>
-                  <!-- #472：置顶段内的上移 / 下移。只对已置顶房间出现（未置顶的房间没有段内位置），
-                       平时不占视觉、hover 或键盘聚焦时出现；到边界时禁用而不是「点了没反应」。 -->
-                  <div v-if="isPinned(room)" class="room-pin-move" data-testid="room-pin-move">
-                    <span
-                      class="room-pin-arrow"
-                      :class="{ 'is-disabled': !canMoveUp(room) }"
-                      role="button"
-                      :tabindex="canMoveUp(room) ? 0 : -1"
-                      :aria-disabled="canMoveUp(room) ? 'false' : 'true'"
-                      :title="t('room.movePinUp')"
-                      :aria-label="t('room.movePinUp')"
-                      data-testid="room-pin-move-up"
-                      @click.stop="canMoveUp(room) && handleMovePin(room, -1)"
-                      @keydown.enter.stop.prevent="canMoveUp(room) && handleMovePin(room, -1)"
-                      @keydown.space.stop.prevent="canMoveUp(room) && handleMovePin(room, -1)"
+                    <div
+                      v-else
+                      class="room-pin-cluster"
+                      role="group"
+                      tabindex="0"
+                      :aria-label="t('room.pinned')"
+                      data-testid="room-pin-cluster"
                     >
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path fill="currentColor" d="M12 5l6 7h-4v7h-4v-7H6l6-7Z" />
-                      </svg>
-                    </span>
-                    <span
-                      class="room-pin-arrow"
-                      :class="{ 'is-disabled': !canMoveDown(room) }"
-                      role="button"
-                      :tabindex="canMoveDown(room) ? 0 : -1"
-                      :aria-disabled="canMoveDown(room) ? 'false' : 'true'"
-                      :title="t('room.movePinDown')"
-                      :aria-label="t('room.movePinDown')"
-                      data-testid="room-pin-move-down"
-                      @click.stop="canMoveDown(room) && handleMovePin(room, 1)"
-                      @keydown.enter.stop.prevent="canMoveDown(room) && handleMovePin(room, 1)"
-                      @keydown.space.stop.prevent="canMoveDown(room) && handleMovePin(room, 1)"
-                    >
-                      <svg viewBox="0 0 24 24" aria-hidden="true">
-                        <path fill="currentColor" d="M12 19l-6-7h4V5h4v7h4l-6 7Z" />
-                      </svg>
-                    </span>
-                  </div>
-                  <span
-                    class="room-pin-toggle"
-                    :class="{ 'is-pinned': isPinned(room) }"
-                    role="button"
-                    tabindex="0"
-                    :title="isPinned(room) ? t('room.unpinRoom') : t('room.pinRoom')"
-                    :aria-label="isPinned(room) ? t('room.unpinRoom') : t('room.pinRoom')"
-                    :aria-pressed="isPinned(room) ? 'true' : 'false'"
-                    data-testid="room-pin-toggle"
-                    @click.stop="handleTogglePin(room)"
-                    @keydown.enter.stop.prevent="handleTogglePin(room)"
-                    @keydown.space.stop.prevent="handleTogglePin(room)"
-                  >
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <path
-                        fill="currentColor"
-                        d="M9 3h6v2h-1v5.6l3 3V15h-4v6h-2v-6H7v-1.4l3-3V5H9V3Z"
-                      />
-                    </svg>
-                  </span>
+                      <!-- 收起态：唯一的一枚图钉。无边框/底色，视觉重量与状态圆点、时间戳相当。 -->
+                      <span
+                        class="room-pin-mark"
+                        :title="t('room.pinned')"
+                        :aria-label="t('room.pinned')"
+                        data-testid="room-pin-mark"
+                      >
+                        <svg viewBox="0 0 24 24" aria-hidden="true">
+                          <path
+                            fill="currentColor"
+                            d="M9 3h6v2h-1v5.6l3 3V15h-4v6h-2v-6H7v-1.4l3-3V5H9V3Z"
+                          />
+                        </svg>
+                      </span>
+                      <!-- 展开态：取消置顶 / 上移 / 下移。三者同一套尺寸与色板，不再「灰箭头 + 金图钉」混搭。 -->
+                      <span class="room-pin-actions" data-testid="room-pin-actions">
+                        <span
+                          class="room-pin-action"
+                          role="button"
+                          tabindex="0"
+                          :title="t('room.unpinRoom')"
+                          :aria-label="t('room.unpinRoom')"
+                          data-testid="room-pin-unpin"
+                          @click.stop="handleTogglePin(room)"
+                          @keydown.enter.stop.prevent="handleTogglePin(room)"
+                          @keydown.space.stop.prevent="handleTogglePin(room)"
+                        >
+                          <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path
+                              fill="currentColor"
+                              d="M9 3h6v2h-1v5.6l3 3V15h-4v6h-2v-6H7v-1.4l3-3V5H9V3Z"
+                            />
+                            <path
+                              d="M4 3.6L20.4 20"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="2"
+                              stroke-linecap="round"
+                            />
+                          </svg>
+                        </span>
+                        <span
+                          class="room-pin-action"
+                          :class="{ 'is-disabled': !canMoveUp(room) }"
+                          role="button"
+                          :tabindex="canMoveUp(room) ? 0 : -1"
+                          :aria-disabled="canMoveUp(room) ? 'false' : 'true'"
+                          :title="t('room.movePinUp')"
+                          :aria-label="t('room.movePinUp')"
+                          data-testid="room-pin-move-up"
+                          @click.stop="canMoveUp(room) && handleMovePin(room, -1)"
+                          @keydown.enter.stop.prevent="canMoveUp(room) && handleMovePin(room, -1)"
+                          @keydown.space.stop.prevent="canMoveUp(room) && handleMovePin(room, -1)"
+                        >
+                          <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path fill="currentColor" d="M12 4l7 8.5h-4.4V20H9.4v-7.5H5L12 4Z" />
+                          </svg>
+                        </span>
+                        <span
+                          class="room-pin-action"
+                          :class="{ 'is-disabled': !canMoveDown(room) }"
+                          role="button"
+                          :tabindex="canMoveDown(room) ? 0 : -1"
+                          :aria-disabled="canMoveDown(room) ? 'false' : 'true'"
+                          :title="t('room.movePinDown')"
+                          :aria-label="t('room.movePinDown')"
+                          data-testid="room-pin-move-down"
+                          @click.stop="canMoveDown(room) && handleMovePin(room, 1)"
+                          @keydown.enter.stop.prevent="canMoveDown(room) && handleMovePin(room, 1)"
+                          @keydown.space.stop.prevent="canMoveDown(room) && handleMovePin(room, 1)"
+                        >
+                          <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path fill="currentColor" d="M12 20l-7-8.5h4.4V4h5.2v7.5H19L12 20Z" />
+                          </svg>
+                        </span>
+                      </span>
+                    </div>
                   <div v-if="formatRoomListTime(room.last_message_time) || room.unread > 0" class="room-head-right">
                     <span v-if="formatRoomListTime(room.last_message_time)" class="room-time">
                       {{ formatRoomListTime(room.last_message_time) }}
@@ -860,9 +898,9 @@ function handleMovePin(room: RoomState, delta: number): void {
   line-height: normal;
 }
 
-/* #465 置顶标记：与 DEPT 标签同尺寸的图标徽标，颜色走 warning（「被钉住」的语义色）。
-   用图标而不是再加一个文字标签 —— 标题行已经可能同时出现状态点与 DEPT 标签，
-   再叠一个中文标签会把房间名挤没。 */
+/* #475 置顶标记：一枚**无边框、无底色**的图钉（原来带圆角方框 + 底色的那个已被 Operator 否掉）。
+   颜色仍走 warning（「被钉住」的语义色），但视觉重量与同行的状态圆点、时间戳相当 ——
+   不再为「可点」造一个框：可点区域由外层的 cluster 承担。 */
 .room-pin-mark {
   display: inline-flex;
   align-items: center;
@@ -870,19 +908,86 @@ function handleMovePin(room: RoomState, delta: number): void {
   flex: 0 0 auto;
   width: 18px;
   height: 18px;
-  border-radius: 6px;
-  border: 1px solid color-mix(in srgb, var(--state-warning) 26%, var(--border-default) 74%);
-  background: color-mix(in srgb, var(--state-warning) 14%, var(--surface-panel) 86%);
   color: color-mix(in srgb, var(--state-warning) 86%, var(--text-primary) 14%);
+  transition: opacity 120ms ease;
 }
 
 .room-pin-mark svg {
-  width: 12px;
-  height: 12px;
+  width: 14px;
+  height: 14px;
 }
 
-/* #465 置顶入口：平时不占视觉、指针进入卡片（或键盘聚焦）时出现；
-   已置顶的房间常显且高亮，让「这个房间被钉住了」不必 hover 才能看见。 */
+/* 已置顶房间的置顶区：收起态只有上面那枚图钉，hover / 键盘聚焦时换成三个操作。
+   热区就是 cluster 本身，所以「hover 到标记上」与「hover 到操作条上」是同一块区域，
+   展开后鼠标不会因为元素位移而掉出去（除非真的移开一整条）。 */
+.room-pin-cluster {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: 0 0 auto;
+  height: 20px;
+  border-radius: 6px;
+  outline: none;
+}
+
+.room-pin-cluster:focus-visible {
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--state-warning) 45%, transparent 55%);
+}
+
+/* 展开态默认不占位：收起时宽度就是一枚图钉，列表常态不变吵。 */
+.room-pin-actions {
+  display: none;
+  align-items: center;
+  gap: 2px;
+}
+
+.room-pin-cluster:hover .room-pin-mark,
+.room-pin-cluster:focus-within .room-pin-mark {
+  display: none;
+}
+
+.room-pin-cluster:hover .room-pin-actions,
+.room-pin-cluster:focus-within .room-pin-actions {
+  display: inline-flex;
+}
+
+/* 三个操作同一套尺寸与色板：不再「灰色细箭头 + 金色图钉」混搭（Operator 明确点名观感割裂）。 */
+.room-pin-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 20px;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: color 120ms ease, background 120ms ease;
+}
+
+.room-pin-action svg {
+  width: 13px;
+  height: 13px;
+}
+
+.room-pin-action:hover,
+.room-pin-action:focus-visible {
+  background: color-mix(in srgb, var(--state-warning) 14%, transparent 86%);
+  color: color-mix(in srgb, var(--state-warning) 86%, var(--text-primary) 14%);
+}
+
+.room-pin-action:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--state-warning) 60%, transparent 40%);
+  outline-offset: -1px;
+}
+
+/* 段首禁上移 / 段尾禁下移：置灰 + 不可点 + 键盘不落焦（`tabindex=-1` 由模板给）。 */
+.room-pin-action.is-disabled {
+  cursor: default;
+  opacity: 0.35;
+  pointer-events: none;
+}
+
+/* 未置顶房间的「置顶」入口：#465 行为不变 —— 平时不占视觉，指针进入卡片或键盘聚焦时出现。 */
 .room-pin-toggle {
   display: inline-flex;
   align-items: center;
@@ -908,67 +1013,17 @@ function handleMovePin(room: RoomState, delta: number): void {
   opacity: 1;
 }
 
-.room-pin-toggle.is-pinned {
-  opacity: 1;
-  color: color-mix(in srgb, var(--state-warning) 86%, var(--text-primary) 14%);
-}
-
 .room-pin-toggle:hover,
 .room-pin-toggle:focus-visible {
   background: color-mix(in srgb, var(--state-warning) 14%, transparent 86%);
-}
-
-/* #472 上移 / 下移：与置顶按钮同一套「hover 才出现」的显隐策略（避免列表常态变吵），
-   但只有已置顶房间渲染它。到达段首/段尾时置灰并禁用点击/键盘，而不是「点了没反应」。 */
-.room-pin-move {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex: 0 0 auto;
-  opacity: 0;
-  transition: opacity 120ms ease;
-}
-
-.room-card:hover .room-pin-move,
-.room-card:focus-within .room-pin-move,
-.room-pin-move:focus-within {
-  opacity: 1;
-}
-
-.room-pin-arrow {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 18px;
-  height: 20px;
-  border-radius: 6px;
-  color: var(--text-secondary);
-  cursor: pointer;
-  transition: color 120ms ease, background 120ms ease;
-}
-
-.room-pin-arrow svg {
-  width: 12px;
-  height: 12px;
-}
-
-.room-pin-arrow:hover,
-.room-pin-arrow:focus-visible {
-  background: color-mix(in srgb, var(--state-warning) 14%, transparent 86%);
   color: color-mix(in srgb, var(--state-warning) 86%, var(--text-primary) 14%);
-}
-
-.room-pin-arrow.is-disabled {
-  cursor: default;
-  opacity: 0.35;
-  pointer-events: none;
 }
 
 /* 无障碍：动效敏感者不要过渡。 */
 @media (prefers-reduced-motion: reduce) {
   .room-pin-toggle,
-  .room-pin-move,
-  .room-pin-arrow {
+  .room-pin-mark,
+  .room-pin-action {
     transition: none;
   }
 }
