@@ -169,6 +169,10 @@ export default defineConfig({
       // 若将来改成 history 模式、且存在 `/teams/...` 形状的页面路由，这条代理会把
       // **页面请求也转给后端**（那时要么把代理收窄到 API 形状，要么把页面路由挪出该前缀）。
       '/teams/': createApiProxy(backendTarget),
+      // #481：用量统计页调 `GET /stats/token-usage.json`（#480）。dev 代理按前缀白名单转发，
+      // 漏掉这条会让该页在 `npm run dev` 下拿到 SPA fallback 的 index.html（`text/html`），
+      // 表现为「本地看着是空的、打包后又正常」——这种只在某个模式下坏的问题最难查，先补上。
+      '/stats/': createApiProxy(backendTarget),
       '/ws': {
         target: 'ws://127.0.0.1:8180',
         ws: true,

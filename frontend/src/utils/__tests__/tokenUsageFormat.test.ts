@@ -4,6 +4,7 @@ import {
   buildDateRange,
   buildScaleTicks,
   checkTotalsConsistency,
+  fillMissingDays,
   formatExactCount,
   formatTokenCount,
   isValidIsoDate,
@@ -198,5 +199,40 @@ describe('#481 峰谷与刻度', () => {
   it('横轴短标签只保留月-日', () => {
     expect(shortDayLabel('2026-03-01')).toBe('03-01');
     expect(shortDayLabel('')).toBe('');
+  });
+});
+
+describe('#481 按天补零（趋势图的横轴必须是连续日历）', () => {
+  it('中间缺的那天补成 0 桶，顺序与已有桶都保留', () => {
+    const items = [item('2026-11-30', 100), item('2026-12-02', 300)];
+    const filled = fillMissingDays(items, '2026-11-30', '2026-12-02');
+    expect(filled.map((row) => row.key)).toEqual(['2026-11-30', '2026-12-01', '2026-12-02']);
+    expect(filled[1].total_tokens).toBe(0);
+    expect(filled[1].label).toBe('2026-12-01');
+    // 已有桶原样保留（不是重建，引用相等）
+    expect(filled[0]).toBe(items[0]);
+    expect(filled[2]).toBe(items[1]);
+  });
+
+  it('头尾缺的天也补（从 from 到 to 全覆盖）', () => {
+    const filled = fillMissingDays([item('2026-12-02', 5)], '2026-12-01', '2026-12-03');
+    expect(filled.map((row) => row.key)).toEqual(['2026-12-01', '2026-12-02', '2026-12-03']);
+  });
+
+  it('跨月/跨年也连续（不是只按字符串补）', () => {
+    const filled = fillMissingDays([], '2025-12-31', '2026-01-02');
+    expect(filled.map((row) => row.key)).toEqual(['2025-12-31', '2026-01-01', '2026-01-02']);
+  });
+
+  it('日期非法或倒置时原样返回（不猜、不崩）', () => {
+    const items = [item('2026-12-01', 1)];
+    expect(fillMissingDays(items, '2026-02-31', '2026-12-01')).toEqual(items);
+    expect(fillMissingDays(items, '2026-12-05', '2026-12-01')).toEqual(items);
+  });
+
+  it('跨度超过上限时不补（自定义范围可以拉到几年，不能把图表撑爆）', () => {
+    const items = [item('2026-12-01', 1)];
+    const filled = fillMissingDays(items, '2020-01-01', '2026-12-01');
+    expect(filled).toEqual(items);
   });
 });

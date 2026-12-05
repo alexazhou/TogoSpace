@@ -55,8 +55,10 @@ function response(
   const items = overrides.items;
   return {
     success: true,
+    // 夹具的窗口与夹具里的天严格对齐：趋势图会补零成连续日历轴，
+    // 窗口写宽了柱子数就不等于「数据里的天数」，断言会变成噪音。
     from: '2026-03-01',
-    to: '2026-03-07',
+    to: '2026-03-03',
     filters: { team_id: null, agent_id: null },
     total: totalOf(items),
     skipped: { rows: 0, null_usage: 0, invalid_usage: 0, no_token_fields: 0 },
@@ -203,6 +205,28 @@ describe('#481 默认视图（近 7 天 · 按天）', () => {
     const wrapper = mountSection();
     expect(wrapper.find('.tu-loading').exists()).toBe(true);
     expect(wrapper.findAll('.tu-skeleton--card').length).toBeGreaterThan(0);
+  });
+
+  it('中间缺的那天补成 0 柱（横轴连续，否则相邻两根柱子会骗人）', async () => {
+    dispatchByGroupBy({
+      day: response({
+        group_by: 'day',
+        from: '2026-03-01',
+        to: '2026-03-03',
+        items: [dayItem('2026-03-01', 1000, 500, 1), dayItem('2026-03-03', 2000, 800, 2)],
+      }),
+    });
+
+    const wrapper = mountSection();
+    await flushPromises();
+
+    const cols = wrapper.findAll('.token-chart__col');
+    expect(cols).toHaveLength(3);
+    // 中间那天是补出来的 0 桶：提示框给 0，而不是被跳过
+    expect(wrapper.findAll('.token-chart__tip')[1].text()).toContain('2026-03-02');
+    // 合计仍然只按真实分项算（补零不改变对账口径）
+    expect(wrapper.find('.tu-card--primary .tu-card__hint').text()).toBe('4,300');
+    expect(wrapper.find('.tu-mismatch').exists()).toBe(false);
   });
 
   it('悬浮读数带精确值（缩写旁边必须有完整数字）', async () => {
@@ -435,5 +459,16 @@ describe('#481 空态与失败态', () => {
 
     expect(wrapper.find('.tu-error').exists()).toBe(false);
     expect(wrapper.findAll('.token-chart__col')).toHaveLength(3);
+  });
+
+  it('浏览器层错误（断网抛 Failed to fetch）换成可读文案，不把英文原文丢给用户', async () => {
+    getTokenUsageMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+    const wrapper = mountSection();
+    await flushPromises();
+
+    const error = wrapper.find('.tu-error');
+    expect(error.exists()).toBe(true);
+    expect(error.text()).not.toContain('Failed to fetch');
+    expect(error.text()).toContain('用量数据加载失败，请重试。');
   });
 });

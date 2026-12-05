@@ -176,6 +176,72 @@ export function checkTotalsConsistency(
   return { ok: Object.keys(diffs).length === 0, sums, diffs };
 }
 
+/** 补零上限：自定义范围可以拉得很宽，超过这个天数就不再补齐（否则图表会被几千根柱子挤成一条线）。 */
+const MAX_FILLED_DAYS = 400;
+
+function parseIsoDate(value: string): Date | null {
+  if (!isValidIsoDate(value)) {
+    return null;
+  }
+  const [year, month, day] = value.split('-').map(Number);
+  return new Date(year, month - 1, day);
+}
+
+/**
+ * 把「按天」结果补成**连续日历轴**：后端只返回有行的日期，缺的那天根本不在 `items` 里。
+ *
+ * 不补的后果是趋势图会骗人：`11-30, 12-02, 12-03` 三根柱子等距排开，视觉上像连续三天，
+ * 而实际上 12-01 是「零调用」。峰谷读数也会因此失真（谷值可能落在「其实不是最小」的那天）。
+ * 补出来的天一律是 0 桶，`label` 就是日期本身。
+ *
+ * 边界：`from`/`to` 非法、倒置、或跨度超过 `MAX_FILLED_DAYS` 时**原样返回**——此时宁可轴不连续，
+ * 也不要把页面的数据结构放大成几万项。
+ */
+export function fillMissingDays(
+  items: readonly TokenUsageItem[],
+  from: string,
+  to: string,
+): TokenUsageItem[] {
+  const start = parseIsoDate(from);
+  const end = parseIsoDate(to);
+  if (!start || !end || start.getTime() > end.getTime()) {
+    return [...items];
+  }
+
+  const spanDays = Math.round((end.getTime() - start.getTime()) / 86400000) + 1;
+  if (spanDays > MAX_FILLED_DAYS) {
+    return [...items];
+  }
+
+  const byKey = new Map<string, TokenUsageItem>();
+  for (const item of items) {
+    const key = String(item.key ?? '').slice(0, 10);
+    if (key) {
+      byKey.set(key, item);
+    }
+  }
+
+  const filled: TokenUsageItem[] = [];
+  for (let offset = 0; offset < spanDays; offset += 1) {
+    const day = toLocalIsoDate(addLocalDays(start, offset));
+    const existing = byKey.get(day);
+    if (existing) {
+      filled.push(existing);
+      continue;
+    }
+    filled.push({
+      key: day,
+      label: day,
+      prompt_tokens: 0,
+      completion_tokens: 0,
+      total_tokens: 0,
+      count: 0,
+      legacy_count: 0,
+    });
+  }
+  return filled;
+}
+
 /** 排行里有意义的行：全 0 的桶不参与「峰谷」与下钻，但仍然会出现在列表里。 */
 export function pickExtremeDay(items: readonly TokenUsageItem[]): { peak: TokenUsageItem | null; valley: TokenUsageItem | null } {
   if (!items.length) {

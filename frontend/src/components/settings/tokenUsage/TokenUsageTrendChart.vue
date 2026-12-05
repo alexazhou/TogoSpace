@@ -47,10 +47,21 @@ const axisStep = computed(() => {
   return Math.ceil(total / props.maxAxisLabels);
 });
 
-function shouldShowAxisLabel(index: number): boolean {
-  // 最后一个永远显示：它是「今天」，用户最想确认的锚点。
-  return index % axisStep.value === 0 || index === props.items.length - 1;
-}
+/**
+ * 抽稀标签的锚点选在**末尾**（最后一天 = 今天），而不是从第一天往后数。
+ *
+ * 从前往后 step 取模时，最后一天只能靠「破例补一个」显示，于是它常与上一个标签
+ * 挨在一起（12-05 / 12-06 挤成一坨）；从后往前数则天然把「今天」放在最右，
+ * 间距均匀，也不需要破例。
+ */
+const labelIndices = computed(() => {
+  const total = props.items.length;
+  const indices = new Set<number>();
+  for (let i = total - 1; i >= 0; i -= axisStep.value) {
+    indices.add(i);
+  }
+  return indices;
+});
 
 /**
  * 柱高百分比。非 0 值给 1.5% 的下限，否则「有调用但占比极小」的天会完全看不见，
@@ -93,7 +104,10 @@ function compact(value: number): string {
             v-for="item in items"
             :key="String(item.key)"
             class="token-chart__col"
-            :class="{ 'is-highlight': highlightKey !== null && String(item.key) === highlightKey }"
+            :class="{
+              'is-highlight': highlightKey !== null && String(item.key) === highlightKey,
+              'is-zero': item.total_tokens === 0,
+            }"
             tabindex="0"
           >
             <span class="token-chart__bar" :style="{ height: barHeight(item) }">
@@ -132,7 +146,7 @@ function compact(value: number): string {
           :key="`axis-${String(item.key)}`"
           class="token-chart__axis-label"
         >
-          {{ shouldShowAxisLabel(index) ? shortDayLabel(item.label || String(item.key ?? '')) : '' }}
+          {{ labelIndices.has(index) ? shortDayLabel(item.label || String(item.key ?? '')) : '' }}
         </span>
       </div>
     </div>
@@ -230,9 +244,26 @@ function compact(value: number): string {
 }
 
 .token-chart__col:hover .token-chart__bar,
-.token-chart__col:focus-visible .token-chart__bar,
-.token-chart__col.is-highlight .token-chart__bar {
+.token-chart__col:focus-visible .token-chart__bar {
   filter: brightness(1.25) saturate(1.1);
+}
+
+/* 峰值柱：只是亮一点点在深色主题下看不出来，改成实色（其余柱子是半透明渐变），一眼能定位 */
+.token-chart__col.is-highlight .token-chart__bar {
+  background: var(--accent);
+  filter: none;
+}
+
+/*
+ * 0 值的天（后端不返回，由 fillMissingDays 补出来的）只留一根基线刻度，
+ * 并压暗到不参与读数比较——否则那 2px 的柱帽会被看成「这天有一点点用量」。
+ */
+.token-chart__col.is-zero .token-chart__bar-cap {
+  opacity: 0.4;
+}
+
+.token-chart__col.is-zero .token-chart__bar {
+  background: none;
 }
 
 .token-chart__col:focus-visible {

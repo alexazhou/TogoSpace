@@ -1024,7 +1024,7 @@
       "note": {
         "modelAttribution": "「按模型」只按 Agent 当前配置的模型归属：历史记录没有保存当时的模型，这部分行的归属是近似的，行尾标注了按当前模型归属的条数。",
         "legacyBadge": "{count} 行按当前模型归属",
-        "totalsSource": "合计由下方分项逐项相加得到，二者来自同一批历史记录，因此必定一致。",
+        "totalsSource": "合计由当前维度的各项逐项相加得到，二者来自同一批历史记录，因此必定一致。",
         "skippedRows": "扫描 {rows} 条记录，其中 {nullRows} 条无用量数据、{invalidRows} 条格式非法、{partialRows} 条缺少 token 字段，已跳过未计入。"
       },
       "consistency": {

@@ -18,6 +18,7 @@ import { getTokenUsage, type TokenUsageItem, type TokenUsageQuery, type TokenUsa
 import {
   buildDateRange,
   checkTotalsConsistency,
+  fillMissingDays,
   formatExactCount,
   formatTokenCount,
   pickExtremeDay,
@@ -93,9 +94,18 @@ const rangeErrorText = computed(() => {
 
 const dimensionItems = computed<TokenUsageItem[]>(() => dimensionData.value?.items ?? []);
 const total = computed(() => dimensionData.value?.total ?? ZERO_BUCKET);
-const trendItems = computed<TokenUsageItem[]>(() => (
-  dimension.value === 'day' ? dimensionItems.value : (trendData.value?.items ?? [])
-));
+/**
+ * 趋势图的数据。按天时必须补零成连续日历轴（后端只返回有行的日期），
+ * 否则「中间没调用的一天」会被画成相邻两根柱子，峰谷读数跟着失真。
+ */
+const trendItems = computed<TokenUsageItem[]>(() => {
+  const source = dimension.value === 'day' ? dimensionData.value : trendData.value;
+  const items = source?.items ?? [];
+  if (!items.length) {
+    return [];
+  }
+  return fillMissingDays(items, source?.from ?? activeRange.value.from, source?.to ?? activeRange.value.to);
+});
 
 /** 顶部合计 vs 分项之和：不一致就亮红（架构变更时能立刻发现，不会安静地显示错数）。 */
 const consistency = computed(() => checkTotalsConsistency(total.value, dimensionItems.value));
@@ -148,8 +158,15 @@ const skippedSummary = computed(() => {
   });
 });
 
+/**
+ * 错误文案：后端给的中文 `error_desc` 直接用；但**浏览器层面的失败**（断网、被拦截）
+ * 抛出来的是 `Failed to fetch` / `Load failed` 这类英文串，对中文界面用户毫无信息量，
+ * 这种情况换成一句能动手的提示（配合旁边的「重试」按钮）。
+ */
+const BROWSER_LEVEL_ERROR = /failed to fetch|load failed|networkerror|network error/i;
+
 function describeError(error: unknown): string {
-  if (error instanceof Error && error.message) {
+  if (error instanceof Error && error.message && !BROWSER_LEVEL_ERROR.test(error.message)) {
     return error.message;
   }
   return t('settings.tokenUsage.error.fallback');
@@ -357,7 +374,7 @@ function compact(value: number): string {
         <div class="tu-card">
           <span class="tu-card__label">{{ t('settings.tokenUsage.metric.count') }}</span>
           <strong class="tu-card__value" :title="exact(total.count)">{{ exact(total.count) }}</strong>
-          <span class="tu-card__hint">{{ activeRangeText }}</span>
+          <span class="tu-card__hint" :title="activeRangeText">{{ activeRangeText }}</span>
         </div>
       </div>
 
@@ -412,6 +429,7 @@ function compact(value: number): string {
         <TokenUsageTrendChart
           v-else-if="dimension === 'day'"
           :items="trendItems"
+          :highlight-key="extremes.peak ? String(extremes.peak.key) : null"
         />
 
         <template v-else>
@@ -434,7 +452,10 @@ function compact(value: number): string {
                 </span>
               </span>
             </div>
-            <TokenUsageTrendChart :items="trendItems" />
+            <TokenUsageTrendChart
+              :items="trendItems"
+              :highlight-key="extremes.peak ? String(extremes.peak.key) : null"
+            />
           </div>
 
           <ol class="tu-rank">
@@ -479,7 +500,6 @@ function compact(value: number): string {
       <div class="tu-footnote">
         <p>{{ t('settings.tokenUsage.note.totalsSource') }}</p>
         <p v-if="skippedSummary">{{ skippedSummary }}</p>
-        <p v-if="dimension === 'model'">{{ t('settings.tokenUsage.note.modelAttribution') }}</p>
       </div>
     </template>
   </section>
