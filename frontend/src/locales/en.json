@@ -353,7 +353,8 @@
     "pinned": "Pinned",
     "movePinUp": "Move up",
     "movePinDown": "Move down",
-    "membersCount": "{count} members"
+    "membersCount": "{count} members",
+    "viewAgentStatus": "View {name} status"
   },
   "message": {
     "noMessage": "No messages"

@@ -353,7 +353,8 @@
     "pinned": "已置顶",
     "movePinUp": "上移",
     "movePinDown": "下移",
-    "membersCount": "{count} 人"
+    "membersCount": "{count} 人",
+    "viewAgentStatus": "查看 {name} 的状态"
   },
   "message": {
     "noMessage": "暂无消息"

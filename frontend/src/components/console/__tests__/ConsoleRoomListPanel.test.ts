@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import ConsoleRoomListPanel from '../ConsoleRoomListPanel.vue';
 import i18n from '../../../i18n';
-import { clearRuntimeStore, getTeamRooms, seedTeamRooms } from '../../../realtime/runtimeStore';
+import { clearRuntimeStore, getTeamRooms, seedTeamAgents, seedTeamRooms } from '../../../realtime/runtimeStore';
 import type { RoomState } from '../../../types';
 
 vi.mock('../../../api/rooms', () => ({
@@ -175,5 +175,56 @@ describe('ConsoleRoomListPanel 置顶标记收敛（#475）', () => {
 
     expect(mockedPin).toHaveBeenCalledWith(TEAM_ID, 3, true);
     expect(pinnedSequence()).toEqual([3, 1, 2]);
+  });
+});
+
+/**
+ * 私聊行里，头像和卡片是两个不同的去处：头像 → Agent 状态页，卡片 → 进入对话。
+ *
+ * hover 的视觉（卡片不点亮、头像浮起）由样式承担，`happy-dom` 不跑 SFC 样式，
+ * 所以那部分不在这里假装验证。这里钉的是**两个热区各自成立**：
+ * 头像带「查看状态」的动作提示、点击去 Agent；卡片点击去房间；群聊行没有这个第二热区。
+ */
+describe('ConsoleRoomListPanel 私聊行双热区', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    clearRuntimeStore();
+    seedTeamAgents(TEAM_ID, [
+      { id: 7, name: 'mock_dev', i18n: {}, model: 'gpt-4o', status: 'active' },
+      { id: 8, name: 'mock_qa', i18n: {}, model: 'gpt-4o', status: 'active' },
+    ]);
+    seedTeamRooms(TEAM_ID, [
+      // 真实数据里控制房都含 Operator（-1）；不含 Operator 的私聊房会被「只看控制房」过滤掉。
+      createRoom({ room_id: 11, room_name: 'mock_dev', room_type: 'private', agents: [-1, 7] }),
+      createRoom({ room_id: 12, room_name: '研发群', room_type: 'group', agents: [-1, 7, 8] }),
+    ]);
+  });
+
+  it('头像的提示文案指向「查看状态」，卡片指向进入房间', async () => {
+    const wrapper = mountPanel();
+    const card = cardByName(wrapper, 'mock_dev');
+    const avatar = card.find('[data-testid="room-agent-avatar"]');
+
+    expect(avatar.exists()).toBe(true);
+    expect(avatar.attributes('title')).toContain('mock_dev');
+    // title 与 aria-label 同源：鼠标悬停与读屏拿到的是同一句动作说明
+    expect(avatar.attributes('aria-label')).toBe(avatar.attributes('title'));
+
+    await avatar.trigger('click');
+    expect(wrapper.emitted('selectAgent')).toEqual([[7]]);
+    expect(wrapper.emitted('selectRoom')).toBeUndefined();
+
+    await card.trigger('click');
+    expect(wrapper.emitted('selectRoom')).toEqual([[11]]);
+  });
+
+  it('群聊行没有头像热区：点击整行只有「进入房间」一个去处', async () => {
+    const wrapper = mountPanel();
+    const card = cardByName(wrapper, '研发群');
+
+    expect(card.find('[data-testid="room-agent-avatar"]').exists()).toBe(false);
+
+    await card.trigger('click');
+    expect(wrapper.emitted('selectRoom')).toEqual([[12]]);
   });
 });
