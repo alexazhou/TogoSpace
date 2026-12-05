@@ -1022,8 +1022,9 @@
         "hint": "Only history already stored in the database is counted; usage outside the range is never back-filled."
       },
       "note": {
-        "modelAttribution": "\"By model\" attributes each call to the model currently configured on its agent: history did not store the model in use at the time, so those rows are approximate. Rows whose model was resolved this way are marked.",
-        "legacyBadge": "{count} rows resolved this way",
+        "modelAttribution": "\"By model\" attributes each call to the model currently configured on its agent: history did not store the model in use at the time, so those rows are approximate. Each row marks how many of its calls were resolved this way.",
+        "modelAttributionStat": "{count} rows counted in this range: {precise} carry an exact model record, {legacy} resolved from the agent's current model.",
+        "legacyBadge": "{legacy}/{count} rows resolved this way",
         "totalsSource": "Totals are the field-by-field sum of the current breakdown; both come from the same batch of history, so they always agree.",
         "skippedRows": "{rows} records scanned: {nullRows} without usage data, {invalidRows} malformed, {partialRows} missing token fields; all skipped and excluded."
       },

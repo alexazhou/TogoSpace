@@ -317,11 +317,39 @@ describe('#481 维度切换', () => {
 
     expect(callsFor('model')).toHaveLength(1);
     expect(text(wrapper)).toContain('「按模型」只按 Agent 当前配置的模型归属');
-    // 每行标注「按当前模型归属」的条数，避免把回落值当精确值
+    // 每行标注「回落行数 / 该行总行数」：只给回落数看不出比例，也看不出这一行有没有精确行
     expect(wrapper.findAll('.tu-rank__badge').map((node) => node.text())).toEqual([
-      '9 行按当前模型归属',
-      '1 行按当前模型归属',
+      '9/9 行按当前模型归属',
+      '1/1 行按当前模型归属',
     ]);
+    // 整个范围的精确行 / 回落行分别可见（李哥 #480 验收结论：真实库 0 行带 usage.model）
+    expect(wrapper.find('.tu-note__stat').text()).toBe('本范围计入 10 行：0 行带精确模型记录，10 行按 Agent 当前模型归属。');
+  });
+
+  it('某行同时含精确行与回落行时，比例能区分开（不是把两者混成一个数）', async () => {
+    dispatchByGroupBy({
+      model: response({
+        group_by: 'model',
+        items: [{
+          key: 'claude-sonnet-4@anthropic',
+          label: 'claude-sonnet-4@anthropic',
+          // 10 行里 4 行带 usage.model（精确），6 行按 agent 当前模型回落
+          prompt_tokens: 6000,
+          completion_tokens: 2000,
+          total_tokens: 8000,
+          count: 10,
+          legacy_count: 6,
+        }],
+      }),
+    });
+
+    const wrapper = mountSection();
+    await flushPromises();
+    await wrapper.findAll('.tu-segmented__item').find((button) => button.text() === '按模型')!.trigger('click');
+    await flushPromises();
+
+    expect(wrapper.find('.tu-rank__badge').text()).toBe('6/10 行按当前模型归属');
+    expect(wrapper.find('.tu-note__stat').text()).toBe('本范围计入 10 行：4 行带精确模型记录，6 行按 Agent 当前模型归属。');
   });
 
   it('总计与分项对不上时亮红（对账不是只写在文档里）', async () => {

@@ -145,6 +145,27 @@ const filterChips = computed(() => {
   return chips;
 });
 
+/**
+ * 「按模型」的两类行必须**同时可见**：`count - legacy_count` 是行自带 `usage.model` 的精确行，
+ * `legacy_count` 是按 agent 当前模型回落来的近似行。只给回落数不够——用户看不出「这个范围里
+ * 到底有多少是真数据」，而这正是李哥在 #480 验收里指出、小马哥要求界面必须体现的点。
+ */
+const modelAttributionStat = computed(() => {
+  if (dimension.value !== 'model') {
+    return '';
+  }
+  const counted = total.value.count;
+  if (counted <= 0) {
+    return '';
+  }
+  const legacy = total.value.legacy_count;
+  return t('settings.tokenUsage.note.modelAttributionStat', {
+    count: exact(counted),
+    precise: exact(counted - legacy),
+    legacy: exact(legacy),
+  });
+});
+
 const skippedSummary = computed(() => {
   const skipped = dimensionData.value?.skipped;
   if (!skipped || skipped.rows === 0) {
@@ -410,9 +431,10 @@ function compact(value: number): string {
           </div>
         </div>
 
-        <p v-if="dimension === 'model'" class="tu-note">
-          {{ t('settings.tokenUsage.note.modelAttribution') }}
-        </p>
+        <div v-if="dimension === 'model'" class="tu-note">
+          <p>{{ t('settings.tokenUsage.note.modelAttribution') }}</p>
+          <p v-if="modelAttributionStat" class="tu-note__stat">{{ modelAttributionStat }}</p>
+        </div>
 
         <p v-if="isEmpty" class="tu-empty">
           <strong>{{ t('settings.tokenUsage.empty.title') }}</strong>
@@ -475,7 +497,10 @@ function compact(value: number): string {
                 <span class="tu-rank__value" :title="exact(item.total_tokens)">{{ compact(item.total_tokens) }}</span>
                 <span class="tu-rank__count">{{ t('settings.tokenUsage.metric.countUnit', { count: exact(item.count) }) }}</span>
                 <span v-if="dimension === 'model' && item.legacy_count > 0" class="tu-rank__badge">
-                  {{ t('settings.tokenUsage.note.legacyBadge', { count: exact(item.legacy_count) }) }}
+                  {{ t('settings.tokenUsage.note.legacyBadge', {
+                    legacy: exact(item.legacy_count),
+                    count: exact(item.count),
+                  }) }}
                 </span>
               </component>
             </li>
@@ -793,12 +818,23 @@ function compact(value: number): string {
 .tu-note {
   margin: 0;
   padding: 8px 11px;
+  display: grid;
+  gap: 4px;
   border-radius: 10px;
   border: 1px dashed color-mix(in srgb, var(--accent) 38%, var(--divider));
   background: color-mix(in srgb, var(--accent) 7%, transparent);
   color: var(--text-secondary);
   font-size: 0.76rem;
   line-height: 1.5;
+}
+
+.tu-note p {
+  margin: 0;
+}
+
+.tu-note__stat {
+  color: var(--text-primary);
+  font-variant-numeric: tabular-nums;
 }
 
 .tu-empty {
