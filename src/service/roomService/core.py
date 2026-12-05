@@ -16,7 +16,7 @@ from model.dbModel.gtRoomMessage import GtRoomMessage
 from model.dbModel.gtScheduleJob import GtScheduleJob
 from model.dbModel.gtTeam import GtTeam
 from model.dbModel.gtAgent import GtAgent
-from constants import MessageBusTopic, RoomState, RoomType, SpecialAgent
+from constants import MessageBusTopic, RoomState, RoomTag, RoomType, SpecialAgent
 from .chatRoom import ChatRoom
 from .messageStore import RoomMessageStore
 
@@ -226,6 +226,9 @@ async def get_or_create_control_room(team_id: int, agent_id: int) -> tuple[ChatR
 
     先查找 team 下包含该 agent_id 的 PRIVATE 房间；若不存在则自动创建并激活。
     返回 (ChatRoom, created)，created=True 表示本次新建。
+
+    新建时落 `RoomTag.CONTROL` 标签（#464）：识别控制房从此以标签为准，
+    **不再依赖**「PRIVATE + 含 -1」的隐式条件（历史存量由迁移 `0025` 补齐）。
     """
     gt_team = await gtTeamManager.get_team_by_id(team_id)
     assert gt_team is not None, f"team_id={team_id} not found"
@@ -250,6 +253,8 @@ async def get_or_create_control_room(team_id: int, agent_id: int) -> tuple[ChatR
         name=agent_name,
         agent_ids=[SpecialAgent.OPERATOR.value, agent_id],
         max_rounds=-1,
+        # #464：控制房创建即打标签，Agent 侧据此一步定位（`get_room_info(tag="CONTROL")`）。
+        tags=[RoomTag.CONTROL.value],
     )
 
     room = _rooms_by_id[saved_room.id]
@@ -524,8 +529,13 @@ async def create_room(
     agent_ids: list[int],
     initial_topic: str = "",
     max_rounds: int | None = None,
+    tags: list[str] | None = None,
 ) -> GtRoom:
     """创建房间：校验合法性、自动推断类型、私聊房间自动生成话题、落库并热更新。
+
+    Args:
+        tags: 房间标签，取值见 `constants.RoomTag`（如 `DEPT` / `CONTROL`）。
+            省略或传 `None` ⇒ 落库 `[]`（与历史行为一致）；调用方要打标必须显式传。
 
     Raises:
         TogoException: 参数非法或数据库操作失败。
@@ -563,6 +573,7 @@ async def create_room(
         initial_topic=initial_topic,
         max_rounds=max_rounds,
         agent_ids=list(agent_ids),
+        tags=list(tags or []),
     )
     saved = await gtRoomManager.save_room(new_room)
 

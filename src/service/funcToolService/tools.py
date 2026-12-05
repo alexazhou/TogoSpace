@@ -9,7 +9,7 @@ from constants import (
     AgentClearField, ALLOWED_AGENT_CLEAR_FIELDS, ALLOWED_DEPT_CLEAR_FIELDS, ALLOWED_ROOM_CLEAR_FIELDS,
     AgentStatus, ScheduleJobType, CONTAINER_SELF_MOUNT_PATH, CONTAINER_SHARED_MOUNT_PATH,
     DeptClearField, DriverType, EmployStatus, ExecEnv, RoleTemplateType, RoomClearField,
-    RoomState, RoomType, SpecialAgent, TaskStatus, ToolVisibility,
+    RoomState, RoomTag, RoomType, SpecialAgent, TaskStatus, ToolVisibility,
 )
 from exception import TogoException
 from dal.db import gtAgentManager, gtRoomManager, gtRoleTemplateManager, gtTeamManager, gtAgentTaskManager, gtRoomMessageManager
@@ -957,6 +957,10 @@ def _member_key(text: Any) -> str:
 #: `match` 的合法取值（顺序即报错里的展示顺序）。
 _ROOM_MEMBER_MATCHES: tuple[str, ...] = ("any", "all")
 
+#: `get_room_info(tag=...)` 接受的取值。取自 `RoomTag` 枚举，**不另造一套字符串常量**
+#: （枚举是唯一事实来源；这里只把它摊平成可比较的 tuple，用于校验与错误文案）。
+_ROOM_TAG_VALUES: tuple[str, ...] = tuple(tag.value for tag in RoomTag)
+
 
 async def _resolve_member_filter(
     team_id: int,
@@ -1070,8 +1074,8 @@ def _room_matches_members(
     visibility=ToolVisibility.BOTH,
     console=(
         # 同 dept：`ls` 裁掉单查定位参数（C-12），`get` 裁掉死选项 `--name`（C-16）。
-        # `room ls` 的成员过滤参数只在列表分支生效，`get` 上必须一并裁掉（否则 help 宣称
-        # 能给一个底层被忽略的选项）。
+        # `room ls` 的成员过滤参数与标签参数都只在列表分支生效，`get` 上必须一并裁掉
+        # （否则 help 宣称能给一个底层被忽略的选项）。#464 的 `tag` 同此处理。
         # `--member` / `--member-id` 是文档 §4.1 定下的 CLI 形态，参数名分别是
         # `member_names` / `member_ids`（与 `create_room` 同名，模型侧口径一致），
         # 别名把短形态接上；不带别名时长的 kebab 形态仍然可用。
@@ -1081,7 +1085,7 @@ def _room_matches_members(
         ), exclude=("room_id", "name")),
         ConsoleCommand("room", "get", args=(
             Arg(Target("room_id", type=int), positional=True, required=True),
-        ), exclude=("name", "member_names", "member_ids", "match"), help=(
+        ), exclude=("name", "member_names", "member_ids", "match", "tag"), help=(
             "只接受正整数 <id>，不接受按名称定位（按名称查询请先用 `room ls` 取 ID）。",
         )),
     ),
@@ -1092,12 +1096,13 @@ async def get_room_info(
     member_names: Optional[list[str]] = None,
     member_ids: Optional[list[int]] = None,
     match: Literal["any", "all"] = "any",
+    tag: Optional[str] = None,
     _context: ToolCallContext = None,
 ) -> dict:
     """查询房间，返回房间名、类型、状态、成员与标签；详情另含当前轮次与消息数。
 
-    不传 `member_names` / `member_ids` 时列出团队全部房间（返回体与旧版逐字段一致）。
-    传入后按「房间里包含的人」过滤列表（详见各参数）。
+    不传任何过滤参数时列出团队全部房间（返回体与旧版逐字段一致）。
+    传入过滤参数后按「房间里包含的人 / 房间标签」过滤列表（详见各参数）。
 
     Args:
         room_id: 房间 ID；与 name 二选一，同时给出时以本参数为准。全部省略返回团队全部房间的列表。
@@ -1105,6 +1110,9 @@ async def get_room_info(
         member_names: 按成员过滤（仅列表生效）：成员名或显示名，多个取并集；重名请改用 member_ids。
         member_ids: 按成员 id 过滤（仅列表生效）：精确通道，绕过名称解析与歧义，多个取并集。
         match: 过滤组合方式：any（默认）= 含任一给定成员；all = 同时含全部给定成员。
+        tag: 按房间标签过滤（仅列表生效），取值见 `RoomTag`。**`tag="CONTROL"` 且未按成员过滤时，
+            自动锁定「当前 Agent 自己参与的控制房」**——这是「一步找到我自己的控制房」的用法，
+            不需要先列全部房间再自己筛。与 `member_names` / `member_ids` 同时给出时按「同时满足」处理。
     """
     ok, team_id = _require_team_context(_context)
     if not ok:
@@ -1122,6 +1130,12 @@ async def get_room_info(
             )
         # 空数组等同「没给过滤」（`member_names=[]` 是想过滤掉所有房间的误写，不该被静默
         # 当成「一个都不要求」）；非空但含空串会走解析并报 `not_found`，不静默丢弃。
+        normalized_tag: str | None = None if tag is None else tag.strip()
+        if normalized_tag is not None and normalized_tag not in _ROOM_TAG_VALUES:
+            return toolResult.failure(
+                f"tag 只接受 {' / '.join(_ROOM_TAG_VALUES)}；收到的值：{tag!r}",
+                toolResult.INVALID_TOOL_ARGS,
+            )
         filtering = bool(member_names) or bool(member_ids)
         requested: set[int] = set()
         if filtering:
@@ -1130,10 +1144,27 @@ async def get_room_info(
                 return error
             requested = resolved or set()
 
+        # #464：`tag=CONTROL` 且没按成员过滤 ⇒ 自动锁定「我自己参与的控制房」。
+        # 目的就是让 Agent 一步拿到，不必先全量列房间再自己筛；身份取调用上下文，
+        # 缺身份时显式报错而不是退化成「列出全部控制房」（那会把别人的控制房给出去）。
+        auto_owner_id: int | None = None
+        if normalized_tag == RoomTag.CONTROL.value and not filtering:
+            owner_id = getattr(_context, "agent_id", None)
+            if not isinstance(owner_id, int) or owner_id <= 0:
+                return toolResult.failure(
+                    "tag=CONTROL 需要可用的 Agent 身份（当前上下文没有 agent_id）。",
+                    toolResult.MISSING_CONTEXT,
+                )
+            auto_owner_id = owner_id
+            requested = {owner_id}
+            filtering = True
+
         room_configs = await gtRoomManager.get_rooms_by_team(team_id)
         rooms: list[dict[str, Any]] = []
         for room_config in room_configs:
             if filtering and not _room_matches_members(room_config, requested, match):
+                continue
+            if normalized_tag is not None and normalized_tag not in (room_config.tags or []):
                 continue
             rooms.append(await _room_view(room_config, id_to_name, detail=False))
         # 顶层键保持 `rooms`（数组）不变：`room ls` 的契约是列表，
@@ -1151,6 +1182,10 @@ async def get_room_info(
                 "member_ids": list(member_ids or []),
                 "match": match,
                 "resolved_member_ids": sorted(requested),
+                "tag": normalized_tag,
+                # 非空表示「调用方没指定成员，是按 tag=CONTROL 自动锁定到这些 Agent 的」，
+                # 回显出来才能核对「我拿到的到底是谁的控制房」。
+                "auto_member_ids": [auto_owner_id] if auto_owner_id is not None else [],
             },
         }
 
