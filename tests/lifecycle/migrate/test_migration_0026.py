@@ -12,7 +12,7 @@
 3. **幂等**：迁移记账后再跑 `applied == []`；**手工重跑同一条 SQL** 计数一个不变
    （本仓要求「脚本需自行保证幂等」，账本只是第一层）；
 4. **升级路径**：老库（迁移到 0025 为止、存量 `REVIEWING` 单）跑完整迁移后自动归位，
-   无人工步骤；
+   无人工步骤；期望的应用清单按当前迁移目录推导「0026 及其之后的迁移」（#469：不写死只有 0026）；
 5. **全新库**：空库一次迁完不报错（没有存量行时迁移是空操作，不能因此炸）。
 
 已知残余（与迁移文件头一致，这里用对照行钉住「不改」而不是「改错」）：
@@ -186,7 +186,19 @@ def test_0026_is_idempotent_even_when_replayed_manually(tmp_path: Path) -> None:
 
 
 def test_0026_applies_on_legacy_database_without_manual_steps(tmp_path: Path) -> None:
-    """升级路径：老库停在 0025、带存量 `REVIEWING` 单 ⇒ 跑一次完整迁移即归位。"""
+    """升级路径：老库停在 0025、带存量 `REVIEWING` 单 ⇒ 跑一次完整迁移即归位。
+
+    **断言口径（#469）**：不能写死 `applied == [MIGRATION_0026]` —— 迁移目录一旦新增更晚编号的
+    迁移（如实测到的 #465 `0027_add_room_pin.sql`），「老库跑到最新」必然把 0026 与 0027 一起应用，
+    写死就必红（`feat/room-pin-465` rebase 到含 0027 的基之后就是这样）。
+
+    但也不能退化成 `MIGRATION_0026 in applied`：那会丢掉「0025 及以前的迁移一条都不重放」这条保护，
+    等于把断言改成只查一件事。这里按**当前迁移目录里的真实文件名**推导期望：
+    「0026 及其之后编号的迁移，按文件名顺序各应用一次」。于是
+      - 0026 缺失 / 不被应用 ⇒ 红；
+      - 有更早编号的迁移被重放 ⇒ 红（`in` 写法抓不到）；
+      - 迁移目录新增 0027、0028… ⇒ 期望自动跟着走，不会因为「多了个更晚的迁移」假红。
+    """
     db_path = tmp_path / "test.db"
     _migrate_up_to_0025(db_path)
     _seed(db_path)
@@ -194,7 +206,16 @@ def test_0026_applies_on_legacy_database_without_manual_steps(tmp_path: Path) ->
 
     applied = db.migrate_database(db_path, migrations_dir=MIGRATIONS_DIR)
 
-    assert applied == [MIGRATION_0026]
+    expected = [
+        path.name
+        for path in db.list_migration_files(MIGRATIONS_DIR)
+        if path.name >= MIGRATION_0026
+    ]
+    # 自检：期望里必须有 0026 本身，否则这条判据会退化成「什么都不检查」
+    assert MIGRATION_0026 in expected, f"迁移目录里找不到 0026：{expected}"
+    assert applied == expected, (
+        f"老库跑到最新应当恰好应用「0026 及其之后的迁移」，实际 {applied}，期望 {expected}"
+    )
     assert _statuses(db_path)[1] == "WAIT_REVIEW"
     assert _statuses(db_path)[3] == "REVIEWING"
 
