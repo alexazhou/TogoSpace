@@ -20,6 +20,8 @@ const emit = defineEmits<{
   selectRoom: [roomId: number];
   createRoom: [];
   selectAgent: [agentId: number];
+  /** #465：置顶 / 取消置顶。由容器组件负责调接口并回写 store。 */
+  togglePin: [roomId: number, pinned: boolean];
 }>();
 
 const { t } = useI18n();
@@ -176,6 +178,15 @@ function handlePrivateAvatarClick(agent: AgentInfo): void {
     emit('selectAgent', agent.id);
   }
 }
+
+/**
+ * 切换置顶。卡片本身是 `<button>`，内部不能再嵌 `<button>`，
+ * 所以用 `role="button"` 的 span（与 `room-avatar-clickable` 同一套做法），
+ * 并 `@click.stop` 阻止冒泡到卡片的「选中房间」。
+ */
+function handleTogglePin(room: RoomState): void {
+  emit('togglePin', room.room_id, !room.pinned_at);
+}
 </script>
 
 <template>
@@ -282,7 +293,42 @@ function handlePrivateAvatarClick(agent: AgentInfo): void {
                     <span v-if="isDeptRoom(room)" class="room-tag room-tag-dept">
                       <span class="room-tag-dept__label">{{ t('room.deptGroup') }}</span>
                     </span>
+                    <!-- #465：置顶标记。只由 `pinned_at` 驱动 —— 取消置顶后自然消失。 -->
+                    <span
+                      v-if="room.pinned_at"
+                      class="room-pin-mark"
+                      :title="t('room.pinned')"
+                      :aria-label="t('room.pinned')"
+                      data-testid="room-pin-mark"
+                    >
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path
+                          fill="currentColor"
+                          d="M9 3h6v2h-1v5.6l3 3V15h-4v6h-2v-6H7v-1.4l3-3V5H9V3Z"
+                        />
+                      </svg>
+                    </span>
                   </div>
+                  <span
+                    class="room-pin-toggle"
+                    :class="{ 'is-pinned': !!room.pinned_at }"
+                    role="button"
+                    tabindex="0"
+                    :title="room.pinned_at ? t('room.unpinRoom') : t('room.pinRoom')"
+                    :aria-label="room.pinned_at ? t('room.unpinRoom') : t('room.pinRoom')"
+                    :aria-pressed="room.pinned_at ? 'true' : 'false'"
+                    data-testid="room-pin-toggle"
+                    @click.stop="handleTogglePin(room)"
+                    @keydown.enter.stop.prevent="handleTogglePin(room)"
+                    @keydown.space.stop.prevent="handleTogglePin(room)"
+                  >
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path
+                        fill="currentColor"
+                        d="M9 3h6v2h-1v5.6l3 3V15h-4v6h-2v-6H7v-1.4l3-3V5H9V3Z"
+                      />
+                    </svg>
+                  </span>
                   <div v-if="formatRoomListTime(room.last_message_time) || room.unread > 0" class="room-head-right">
                     <span v-if="formatRoomListTime(room.last_message_time)" class="room-time">
                       {{ formatRoomListTime(room.last_message_time) }}
@@ -737,6 +783,71 @@ function handlePrivateAvatarClick(agent: AgentInfo): void {
 .room-tag-dept__label {
   display: inline-block;
   line-height: normal;
+}
+
+/* #465 置顶标记：与 DEPT 标签同尺寸的图标徽标，颜色走 warning（「被钉住」的语义色）。
+   用图标而不是再加一个文字标签 —— 标题行已经可能同时出现状态点与 DEPT 标签，
+   再叠一个中文标签会把房间名挤没。 */
+.room-pin-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--state-warning) 26%, var(--border-default) 74%);
+  background: color-mix(in srgb, var(--state-warning) 14%, var(--surface-panel) 86%);
+  color: color-mix(in srgb, var(--state-warning) 86%, var(--text-primary) 14%);
+}
+
+.room-pin-mark svg {
+  width: 12px;
+  height: 12px;
+}
+
+/* #465 置顶入口：平时不占视觉、指针进入卡片（或键盘聚焦）时出现；
+   已置顶的房间常显且高亮，让「这个房间被钉住了」不必 hover 才能看见。 */
+.room-pin-toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 20px;
+  height: 20px;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  opacity: 0;
+  cursor: pointer;
+  transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
+}
+
+.room-pin-toggle svg {
+  width: 13px;
+  height: 13px;
+}
+
+.room-card:hover .room-pin-toggle,
+.room-card:focus-visible .room-pin-toggle,
+.room-pin-toggle:focus-visible {
+  opacity: 1;
+}
+
+.room-pin-toggle.is-pinned {
+  opacity: 1;
+  color: color-mix(in srgb, var(--state-warning) 86%, var(--text-primary) 14%);
+}
+
+.room-pin-toggle:hover,
+.room-pin-toggle:focus-visible {
+  background: color-mix(in srgb, var(--state-warning) 14%, transparent 86%);
+}
+
+/* 无障碍：动效敏感者不要过渡。 */
+@media (prefers-reduced-motion: reduce) {
+  .room-pin-toggle {
+    transition: none;
+  }
 }
 
 .room-meta {

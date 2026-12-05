@@ -347,6 +347,9 @@
     "private": "单",
     "group": "群",
     "deptGroup": "部门群",
+    "pinRoom": "置顶",
+    "unpinRoom": "取消置顶",
+    "pinned": "已置顶",
     "membersCount": "{count} 人"
   },
   "message": {

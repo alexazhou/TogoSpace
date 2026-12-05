@@ -347,6 +347,9 @@
     "private": "P",
     "group": "G",
     "deptGroup": "Dept Group",
+    "pinRoom": "Pin",
+    "unpinRoom": "Unpin",
+    "pinned": "Pinned",
     "membersCount": "{count} members"
   },
   "message": {
