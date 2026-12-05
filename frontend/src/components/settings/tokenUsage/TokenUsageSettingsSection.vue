@@ -167,12 +167,18 @@ const modelAttributionStat = computed(() => {
 });
 
 const skippedSummary = computed(() => {
-  const skipped = dimensionData.value?.skipped;
+  const data = dimensionData.value;
+  const skipped = data?.skipped;
   if (!skipped || skipped.rows === 0) {
     return '';
   }
+  // 文案是「扫描 {rows} 条记录，其中 …」⇒ 这里必须是**区间内扫描的总行数**（rows_scanned），
+  // 不能喂 skipped.rows：那会让「扫描 50 条，其中 50 条跳过、75 条计入」自相矛盾（50 < 75）。
+  // rows_scanned 缺失时按契约不变式 `rows_scanned == count + skipped.rows` 兜底，
+  // 而不是回落到 skipped.rows（那等于把 bug 藏起来）。
+  const scanned = data?.rows_scanned ?? (total.value.count + skipped.rows);
   return t('settings.tokenUsage.note.skippedRows', {
-    rows: formatExactCount(skipped.rows, currentLocale.value),
+    rows: formatExactCount(scanned, currentLocale.value),
     nullRows: formatExactCount(skipped.null_usage, currentLocale.value),
     invalidRows: formatExactCount(skipped.invalid_usage, currentLocale.value),
     partialRows: formatExactCount(skipped.no_token_fields, currentLocale.value),

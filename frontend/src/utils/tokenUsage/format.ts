@@ -101,31 +101,69 @@ export function formatExactCount(value: number, locale = 'zh-CN'): string {
  * 阈值取 10000（万）/ 1e8（亿）而不是 1000，是因为 token 量级天然在万级，
  * 用 K 缩写会让「1.2万」变成「12K」，中文语境下反而更难读。
  */
+/**
+ * 缩写档位。三件事必须分开写，否则进位系数会错：
+ * - `threshold`：进入这一档的下限（中文 1 万起用「万」，英文 1 万起才用 K）
+ * - `divisor`：换算除数（英文 K 的阈值是 1e4，但除数是 1e3）
+ * - `digits`：该档保留几位小数
+ */
+interface CompactUnit {
+  threshold: number;
+  divisor: number;
+  suffix: string;
+  digits: number;
+}
+
+const COMPACT_UNITS: Record<'zh-CN' | 'en', CompactUnit[]> = {
+  'zh-CN': [
+    { threshold: 1e8, divisor: 1e8, suffix: '亿', digits: 2 },
+    { threshold: 1e4, divisor: 1e4, suffix: '万', digits: 1 },
+  ],
+  en: [
+    { threshold: 1e9, divisor: 1e9, suffix: 'B', digits: 2 },
+    { threshold: 1e6, divisor: 1e6, suffix: 'M', digits: 1 },
+    // K 的**进入阈值**是 1 万（与中文「万」同档起步），但**除数**是 1e3：12,345 → 12.3K
+    { threshold: 1e4, divisor: 1e3, suffix: 'K', digits: 1 },
+  ],
+};
+
+/**
+ * 选档并处理**进位越界**：低档保留的小数位会把值四舍五入回上一档的阈值，
+ * 例如 99,999,999 在「万」档（1 位小数）算出来是 `10000.0万` —— 必须升成 `1亿`。
+ * 这不是极端个例：它落在「万→亿」的交界带（约 0.005% 的量级），一旦命中，
+ * 展示的是「比上一档还大却仍用下一档单位」的自相矛盾数字。
+ */
+function pickCompactUnitIndex(abs: number, units: CompactUnit[]): number {
+  let index = units.findIndex((unit) => abs >= unit.threshold);
+  if (index === -1) {
+    return -1;
+  }
+  while (index > 0) {
+    const unit = units[index];
+    const scaled = Number((abs / unit.divisor).toFixed(unit.digits));
+    if (scaled * unit.divisor >= units[index - 1].threshold) {
+      index -= 1;
+      continue;
+    }
+    break;
+  }
+  return index;
+}
+
 export function formatTokenCount(value: number, locale = 'zh-CN'): string {
   const safe = Number.isFinite(value) ? Math.round(value) : 0;
   const abs = Math.abs(safe);
   const sign = safe < 0 ? '-' : '';
+  const isZh = locale === 'zh-CN';
+  const units = COMPACT_UNITS[isZh ? 'zh-CN' : 'en'];
 
-  if (locale === 'zh-CN') {
-    if (abs >= 1e8) {
-      return `${sign}${trimTrailingZero((abs / 1e8).toFixed(2))}亿`;
-    }
-    if (abs >= 1e4) {
-      return `${sign}${trimTrailingZero((abs / 1e4).toFixed(1))}万`;
-    }
-    return `${sign}${abs.toLocaleString('zh-CN')}`;
+  const index = pickCompactUnitIndex(abs, units);
+  if (index === -1) {
+    return `${sign}${abs.toLocaleString(isZh ? 'zh-CN' : 'en-US')}`;
   }
 
-  if (abs >= 1e9) {
-    return `${sign}${trimTrailingZero((abs / 1e9).toFixed(2))}B`;
-  }
-  if (abs >= 1e6) {
-    return `${sign}${trimTrailingZero((abs / 1e6).toFixed(1))}M`;
-  }
-  if (abs >= 1e4) {
-    return `${sign}${trimTrailingZero((abs / 1e3).toFixed(1))}K`;
-  }
-  return `${sign}${abs.toLocaleString('en-US')}`;
+  const unit = units[index];
+  return `${sign}${trimTrailingZero((abs / unit.divisor).toFixed(unit.digits))}${unit.suffix}`;
 }
 
 const BUCKET_FIELDS = ['prompt_tokens', 'completion_tokens', 'total_tokens', 'count', 'legacy_count'] as const;

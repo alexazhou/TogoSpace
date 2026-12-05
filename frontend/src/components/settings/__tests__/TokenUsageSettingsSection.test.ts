@@ -474,6 +474,28 @@ describe('#481 空态与失败态', () => {
     expect(text(wrapper)).toContain('40 条没有可用的 Token 用量');
   });
 
+  it('#485 footnote 的「扫描 N 条」必须是 rows_scanned，不是 skipped.rows', async () => {
+    // #481 验收实测形态：125 行扫描、75 行计入、50 行跳过 → 旧实现显示「扫描 50 条」，
+    // 与同句里的「其中 50 条跳过」+ 合计卡「75 次调用」自相矛盾（50 < 75）。
+    const validDays = [dayItem('2026-03-01', 700, 300, 75)];
+    dispatchByGroupBy({
+      day: response({
+        group_by: 'day',
+        items: validDays,
+        skipped: { rows: 50, null_usage: 20, invalid_usage: 20, no_token_fields: 10 },
+        rows_scanned: 125,
+      }),
+    });
+
+    const wrapper = mountSection();
+    await flushPromises();
+
+    const footnote = wrapper.find('.tu-footnote').text();
+    expect(footnote).toContain('扫描 125 条记录');
+    expect(footnote).not.toContain('扫描 50 条记录');
+    expect(footnote).toContain('其中 20 条无用量数据、20 条格式非法、10 条缺少 token 字段');
+  });
+
   it('加载失败给出错误与重试；重试成功后恢复图表', async () => {
     getTokenUsageMock.mockRejectedValueOnce(new Error('网络不通'));
     const wrapper = mountSection();

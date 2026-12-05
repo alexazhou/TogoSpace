@@ -97,6 +97,20 @@ describe('#481 Token 数量格式化（千分位 / 万单位，精确值另给�
     expect(formatTokenCount(250000000, 'zh-CN')).toBe('2.5亿');
   });
 
+  it('#485 档位进位不得越界：四舍五入顶到上一档阈值时必须升档', () => {
+    // 「万」档只留 1 位小数，99,999,500 → 10000.0 万；显示「10000万」等于说它比 1 亿还大却仍用万
+    expect(formatTokenCount(99999500, 'zh-CN')).toBe('1亿');
+    expect(formatTokenCount(99999999, 'zh-CN')).toBe('1亿');
+    // 交界带下方仍留在万档，不能被误升
+    expect(formatTokenCount(94999999, 'zh-CN')).toBe('9500万');
+    expect(formatTokenCount(98000000, 'zh-CN')).toBe('9800万');
+    // 英文侧的同一个坑：M 档 1 位小数 → 999,999,999 会算出 1000.0M
+    expect(formatTokenCount(999999999, 'en')).toBe('1B');
+    expect(formatTokenCount(999999, 'en')).toBe('1M');
+    // 交界带下方不被误升
+    expect(formatTokenCount(949999999, 'en')).toBe('950M');
+  });
+
   it('英文用 K / M / B（同一份数据在本仓 en 界面下不能显示中文单位）', () => {
     expect(formatTokenCount(9999, 'en')).toBe('9,999');
     expect(formatTokenCount(12345, 'en')).toBe('12.3K');
