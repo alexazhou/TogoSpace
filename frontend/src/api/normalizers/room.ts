@@ -25,9 +25,13 @@ export function normalizeRoom(room: RawRoomInfo): RoomInfo {
       ? gtRoom.tags.filter((tag): tag is string => typeof tag === 'string')
       : [],
     biz_id: typeof gtRoom?.biz_id === 'string' && gtRoom.biz_id.trim() ? gtRoom.biz_id : null,
-    // #465：`pinned_at` 是后端 `datetime`，序列化成 ISO 串；空串/非字符串一律归为 null
-    // （`null` 与 `undefined` 对排序同义，但显式归 null 便于和「有值」二选一）。
-    pinned_at: typeof gtRoom?.pinned_at === 'string' && gtRoom.pinned_at.trim() ? gtRoom.pinned_at : null,
+    // #472：`pin_order` 是唯一的置顶真相源。非整数 / 负数一律归 null（= 未置顶），
+    // 别把脏数据（如字符串 "3"）当成「已置顶在第 3 位」——那会让列表顺序莫名变化。
+    pin_order: typeof gtRoom?.pin_order === 'number'
+      && Number.isInteger(gtRoom.pin_order)
+      && gtRoom.pin_order >= 0
+      ? gtRoom.pin_order
+      : null,
     current_turn_agent_id: Number.isFinite(currentTurnAgentId) && currentTurnAgentId > 0
       ? currentTurnAgentId
       : null,

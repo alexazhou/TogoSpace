@@ -96,9 +96,8 @@ async def save_room(room: GtRoom) -> GtRoom:
             biz_id=room.biz_id,
             tags=room.tags or [],
             i18n=room.i18n or {},
-            # #465：置顶两列。`save_room` 是显式字段白名单（不是整行 update），
-            # 新列不加进来就会被静默丢弃 —— 置顶/取消置顶走的正是这里。
-            pinned_at=room.pinned_at,
+            # #465/#472：置顶列。`save_room` 是显式字段白名单（不是整行 update），
+            # 新列不加进来就会被静默丢弃 —— 置顶/取消/移动走的正是这里。
             pin_order=room.pin_order,
         ).aio_execute()
         saved = await get_room_by_id(room_id)
@@ -117,8 +116,7 @@ async def save_room(room: GtRoom) -> GtRoom:
             biz_id=room.biz_id,
             tags=room.tags or [],
             i18n=room.i18n or {},
-            # #465：同上，置顶两列必须显式列出；`pin_order` 本期由调用方保持 None。
-            pinned_at=room.pinned_at,
+            # #465/#472：同上，置顶列必须显式列出（NULL 也要写，否则取消置顶清不掉）。
             pin_order=room.pin_order,
         )
         .where(GtRoom.id == room.id)

@@ -1,14 +1,18 @@
 /**
- * 会话列表的三段排序（#465）。
+ * 会话列表的三段排序（#465；段 1 口径 #472 改为手工序号）。
  *
  * Operator 2026-12-05 拍板的口径（不要自行改动）：
  *
  * ```
- * 段1  置顶房间（不分类型，pinned_at DESC）
+ * 段1  置顶房间（不分类型，pin_order ASC —— 就是用户手工排的顺序）
  * 段2  非置顶的控制房，且该 Agent 忙碌（last_message_time DESC）
  * 段3  其余全部：空闲控制房 + 群聊 + 部门房（last_message_time DESC）
  * 段内无消息的排段末，再按 id ASC 兜底
  * ```
+ *
+ * 段 1 的排序依据从「置顶时间倒序」改成「序号升序」是 #472 的核心：一旦允许手工上移/下移，
+ * 置顶时间就不再等于用户想要的顺序（后置顶的默认插最前，但用户可能立刻把它拖到末尾）。
+ * 段 2 / 段 3 的口径**一字未改**。
  *
  * 为什么排序在前端而不是后端：段 2 的「忙碌」要跟着 Agent 实时状态走
  * （任务开始时上浮、结束时回落段 3）。后端只在请求那一刻算一次，前端已经能收到
@@ -78,19 +82,58 @@ function compareByLastMessage<T extends RoomState>(a: T, b: T): number {
 }
 
 /**
- * 段 1：`pinned_at` 倒序 → 段内「有消息的在前、无消息的排末」→ `room_id` 升序兜底。
+ * 段 1：`pin_order` 升序 → `room_id` 升序兜底。
  *
- * 中间那层不是多余的：口径里「段内无消息的排段末」没有把段 1 排除在外。
- * 同一秒内置顶两间房时（或迁移/批量操作把 `pinned_at` 写成同一时刻），
- * 只按 `room_id` 排会让「有消息的」被「无消息的」压住 —— 那与口径不符。
- * 三层收出的才是**全序**，也避免 `Array.sort` 对相等元素依赖引擎实现。
+ * 为什么不再掺 `last_message_time`：段 1 的位置现在由用户手工决定（上移/下移会整段重编号），
+ * 再拿「有消息的在前」去插队会把用户刚排好的顺序打乱 —— 那与 #472 的口径直接冲突。
+ * 兜底只留 `room_id`，用于同序号脏数据（理论上不该出现），保证结果稳定、可复现。
  */
-function compareByPinnedAt<T extends RoomState>(a: T, b: T): number {
-  return (
-    compareTimeDesc(a.pinned_at, b.pinned_at)
-    || compareTimeDesc(a.last_message_time, b.last_message_time)
-    || (a.room_id - b.room_id)
-  );
+function compareByPinOrder<T extends RoomState>(a: T, b: T): number {
+  const leftOrder = typeof a.pin_order === 'number' ? a.pin_order : Number.POSITIVE_INFINITY;
+  const rightOrder = typeof b.pin_order === 'number' ? b.pin_order : Number.POSITIVE_INFINITY;
+  return (leftOrder - rightOrder) || (a.room_id - b.room_id);
+}
+
+/** 是否已置顶：唯一判据是 `pin_order` 非 null（后端约定 NULL = 未置顶）。 */
+export function isPinnedRoom(room: Pick<RoomState, 'pin_order'>): boolean {
+  return typeof room.pin_order === 'number' && Number.isFinite(room.pin_order);
+}
+
+/**
+ * 本地按**服务端同一条规则**重排置顶段（#472）：把 `roomId` 放到 `pinOrder` 位置，
+ * 其余置顶项整段重编号为 0..n-1；`pinOrder === null` 表示取消置顶。
+ *
+ * 为什么前端也要算一遍：置顶/取消/移动的接口只回显**被操作那间房**的序号，而整段重编号
+ * 会改动其余房间的值。重拉整张房间表会把 preview / 未读一起抖一次（#465 已定不这么做），
+ * 所以这里按同一规则就地重算 —— 服务端返回的权威值直接喂进 `pinOrder`，其余项由规则确定。
+ * 返回新数组，不修改入参。
+ */
+export function applyPinnedChange<T extends RoomState>(
+  rooms: readonly T[],
+  roomId: number,
+  pinOrder: number | null,
+): T[] {
+  const pinned = rooms.filter(isPinnedRoom).sort(compareByPinOrder);
+  const rest = pinned.filter((room) => room.room_id !== roomId);
+  const target = rooms.find((room) => room.room_id === roomId);
+
+  if (pinOrder === null || target === undefined) {
+    // 取消置顶：目标回 NULL，其余项按原顺序重编号（与后端 `set_room_pinned(pinned=False)` 一致）。
+    const nextOrder = new Map(rest.map((room, index) => [room.room_id, index]));
+    return rooms.map((room) => {
+      if (room.room_id === roomId) {
+        return { ...room, pin_order: null };
+      }
+      return nextOrder.has(room.room_id) ? { ...room, pin_order: nextOrder.get(room.room_id)! } : room;
+    });
+  }
+
+  const clamped = Math.max(0, Math.min(pinOrder, rest.length));
+  rest.splice(clamped, 0, target);
+  const nextOrder = new Map(rest.map((room, index) => [room.room_id, index]));
+  return rooms.map((room) => (
+    nextOrder.has(room.room_id) ? { ...room, pin_order: nextOrder.get(room.room_id)! } : room
+  ));
 }
 
 /**
@@ -113,7 +156,7 @@ export function sortRoomsForSidebar<T extends RoomState>(
   const otherRooms: T[] = [];
 
   for (const room of rooms) {
-    if (room.pinned_at) {
+    if (isPinnedRoom(room)) {
       pinnedRooms.push(room);
       continue;
     }
@@ -124,7 +167,7 @@ export function sortRoomsForSidebar<T extends RoomState>(
     otherRooms.push(room);
   }
 
-  pinnedRooms.sort(compareByPinnedAt);
+  pinnedRooms.sort(compareByPinOrder);
   busyControlRooms.sort(compareByLastMessage);
   otherRooms.sort(compareByLastMessage);
 

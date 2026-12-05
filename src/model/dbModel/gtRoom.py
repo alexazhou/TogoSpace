@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-from datetime import datetime
-
 import peewee
 
 from .base import DbModelBase, EnumField, JsonField
@@ -20,10 +18,10 @@ class GtRoom(DbModelBase):
     biz_id: str | None = peewee.CharField(null=True)  # 业务标识，如 "DEPT:123"
     tags: list[str] = JsonField(default=list)  # 标签列表
     i18n: dict = JsonField(default=dict)  # 多语言数据，含 display_name/initial_topic
-    # 置顶（#465）：`pinned_at` 非空 = 已置顶，本期排序只看它（后置顶的在前）；
-    # `pin_order` 是给后续「手工上移/下移」预留的显式序号，**本期恒为 NULL、没有任何代码读它**。
-    # 两者都允许 NULL：存量行天然是「未置顶」，不需要回填。
-    pinned_at: datetime | None = peewee.DateTimeField(null=True, default=None)
+    # 置顶（#465，单列口径见 #472）：`pin_order` 是**唯一**的置顶真相源。
+    # `NULL` = 未置顶；非 NULL = 已置顶，值即「置顶段内的位置」（0-based、升序即显示顺序）。
+    # 原方案的 `pinned_at` 因与它重复（段内顺序一旦可手工调整，置顶时间就不再决定顺序）已删除。
+    # 允许 NULL：存量行天然是「未置顶」，不需要回填。
     pin_order: int | None = peewee.IntegerField(null=True, default=None)
 
     # API 响应时排除的字段（内部状态和时间戳）

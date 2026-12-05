@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Dict, List, Sequence
 
 from dal.db import gtRoomManager, gtTeamManager, gtAgentManager, gtRoomMessageManager
@@ -10,6 +9,7 @@ from model.coreModel.serviceStatus import ServiceStatusInfo
 from service import messageBus, serviceUtil
 from util import configUtil, assertUtil, i18nUtil
 from exception import TogoException
+from model.dbModel.base import atomic
 from model.dbModel.gtDept import DeptRoomSpec
 from model.dbModel.gtRoom import GtRoom
 from model.dbModel.gtRoomMessage import GtRoomMessage
@@ -688,34 +688,112 @@ async def delete_managed_room(team_id: int, room_id: int, dry_run: bool = False)
     await gtRoomManager.delete_room(room_id)
 
 
+async def _pinned_room_ids_by_order(team_id: int, exclude_room_id: int | None = None) -> list[int]:
+    """按「置顶段内的真实顺序」返回该团队已置顶房间的 id（#472）。
+
+    顺序真值只有 `pin_order` 一个：升序即显示顺序；同值（理论上不该出现，脏数据兜底）
+    再按 `id` 升序，保证结果稳定、可复现。
+    """
+    rooms = await gtRoomManager.get_rooms_by_team(team_id)
+    pinned = [
+        room for room in rooms
+        if room.pin_order is not None and room.id != exclude_room_id
+    ]
+    pinned.sort(key=lambda room: (room.pin_order, room.id))
+    return [room.id for room in pinned]
+
+
+async def _apply_pin_order(team_id: int, ordered_room_ids: Sequence[int]) -> None:
+    """把 `ordered_room_ids` 的位置写回 `pin_order`（0..n-1 密集整数，#472）。
+
+    为什么每次整段重编号、不做间隙法：房间总量小（当前 82 间、置顶通常个位数），
+    整段重写最不容易算错；间隙法只会多出「间隙耗尽要重排」这条分支，代价大于收益。
+
+    只写真正变了的行（顺序未动时一次 DB 写都没有），但仍保证结果是密集连续整数 ——
+    取消置顶/移动后不会留下空洞。
+    """
+    for index, room_id in enumerate(ordered_room_ids):
+        room = await gtRoomManager.get_room_by_id(room_id)
+        if room is None or room.pin_order == index:
+            continue
+        room.pin_order = index
+        saved = await gtRoomManager.save_room(room)
+        # 运行时对象持有同一份 gt_room 引用：不回写的话，界面下一次拿到运行时快照会看到旧值。
+        runtime_room = get_room(room_id)
+        if runtime_room is not None:
+            runtime_room.gt_room.pin_order = saved.pin_order
+
+
 async def set_room_pinned(room_db: GtRoom, pinned: bool) -> GtRoom:
-    """置顶 / 取消置顶（#465）。**只由 Operator 的 HTTP 接口调用，不进 Agent 工具面。**
+    """置顶 / 取消置顶（#465；单列口径见 #472）。**只由 Operator 的 HTTP 接口调用，不进 Agent 工具面。**
 
     为什么独立成一个函数而不是加进 `update_room`：置顶是纯展示属性，且要求
     「只有 Operator 能置顶」——工具面（console `room update` / funcTool）一律不暴露它；
-    把它写在这里、只被 `TeamRoomPinHandler` 调用，能力边界就是代码结构本身。
+    把它写在这里、只被 `TeamRoomPinHandler` / `TeamRoomMovePinHandler` 调用，
+    能力边界就是代码结构本身。
 
-    语义：
-    - `pinned=True`：`pinned_at` **已有值就保持不动**（重复置顶不改时间，避免「多点一次就飘到最上」）；
-      为 NULL 时才写入当前时间。
-    - `pinned=False`：`pinned_at` 与 `pin_order` 都清回 NULL（预留字段不该在取消置顶后残留旧序号）。
-    - `pin_order` 本期恒为 NULL，这里只在取消置顶时保证它被清空。
+    语义（#472）：
+    - `pinned=True`：**新置顶项插到置顶段最前**（`pin_order=0`），其余项整体顺延，
+      整段重编号；已经置顶的房间重复点置顶**不动位置**（否则多点一次就会把用户刚拖好的顺序打乱）。
+    - `pinned=False`：`pin_order` 清回 NULL，其余项重编号成 0..n-1（不留空洞）；
+      未置顶的房间重复取消是幂等的空操作。
+
+    「目标行 + 整段重编号」必须同生共死，所以包在 `atomic()` 里：中途失败会整体回滚，
+    不会留下「一半新序号一半旧序号」的半成品（那种库里会出现两间房抢同一个位置，
+    而下次置顶又会把脏数据当合法顺序继续排）。
 
     不做 `hot_reload_team`：置顶不影响房间成员/轮次/调度，热重载代价与收益不匹配。
     """
     if pinned:
-        if room_db.pinned_at is None:
-            room_db.pinned_at = datetime.now()
+        if room_db.pin_order is None:
+            async with atomic():
+                # 先把自己落到 0，再按「自己 + 其余置顶项（按现顺序）」整段重编号。
+                room_db.pin_order = 0
+                await gtRoomManager.save_room(room_db)
+                rest = await _pinned_room_ids_by_order(room_db.team_id, exclude_room_id=room_db.id)
+                await _apply_pin_order(room_db.team_id, [room_db.id, *rest])
     else:
-        room_db.pinned_at = None
-        room_db.pin_order = None
-    saved = await gtRoomManager.save_room(room_db)
-    # 运行时对象持有的是同一份 gt_room 引用（`get_room_by_id` 每次都新建对象，
-    # 这里显式回写，避免界面下一次拿到运行时快照时看到旧值）。
-    runtime_room = get_room(room_db.id) if room_db.id is not None else None
+        if room_db.pin_order is not None:
+            async with atomic():
+                room_db.pin_order = None
+                await gtRoomManager.save_room(room_db)
+                remaining = await _pinned_room_ids_by_order(room_db.team_id)
+                await _apply_pin_order(room_db.team_id, remaining)
+
+    saved = await gtRoomManager.get_room_by_id(room_db.id)
+    assert saved is not None, f"room pin save failed: room_id={room_db.id}"
+    runtime_room = get_room(saved.id)
     if runtime_room is not None:
-        runtime_room.gt_room.pinned_at = saved.pinned_at
         runtime_room.gt_room.pin_order = saved.pin_order
+    return saved
+
+
+async def move_room_pin(room_db: GtRoom, to_index: int) -> GtRoom:
+    """把**已置顶**房间移动到置顶段内的 `to_index` 位置（0-based，#472）。
+
+    - `to_index` 指向置顶段内的目标位置，越界钳到首/尾（负数 → 0，超长 → 末位）；
+    - 服务端把该房间从段内取出 → 插入目标位置 → 整段重编号，全部写入在
+      同一个 `atomic()` 事务里提交（读到的段内顺序与写回的序号是同一个快照）；
+    - **未置顶的房间调用移动直接拒绝**（`TogoException: room_not_pinned`）——
+      「移动一个不在置顶段的房间」没有合法语义，静默成功会让前端以为操作生效。
+
+    同样不做 `hot_reload_team`（理由见 `set_room_pinned`）。
+    """
+    if room_db.pin_order is None:
+        raise TogoException(
+            "该房间未置顶，不能调整置顶顺序",
+            error_code="room_not_pinned",
+        )
+
+    async with atomic():
+        ordered = await _pinned_room_ids_by_order(room_db.team_id)
+        ordered = [room_id for room_id in ordered if room_id != room_db.id]
+        target = max(0, min(to_index, len(ordered)))
+        ordered.insert(target, room_db.id)
+        await _apply_pin_order(room_db.team_id, ordered)
+
+    saved = await gtRoomManager.get_room_by_id(room_db.id)
+    assert saved is not None, f"room pin move failed: room_id={room_db.id}"
     return saved
 
 

@@ -351,6 +351,8 @@
     "pinRoom": "Pin",
     "unpinRoom": "Unpin",
     "pinned": "Pinned",
+    "movePinUp": "Move up",
+    "movePinDown": "Move down",
     "membersCount": "{count} members"
   },
   "message": {

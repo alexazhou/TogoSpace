@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { controlRoomAgentId, sortRoomsForSidebar } from '../roomOrdering';
+import { applyPinnedChange, controlRoomAgentId, sortRoomsForSidebar } from '../roomOrdering';
 import type { AgentInfo, RoomState } from '../../types';
 
 type AgentStub = Pick<AgentInfo, 'id' | 'status'>;
@@ -32,15 +32,15 @@ function ids(rooms: RoomState[]): number[] {
 }
 
 describe('sortRoomsForSidebar 三段排序', () => {
-  it('段1 置顶房间在最上，且按 pinned_at 倒序（不限房间类型）', () => {
+  it('段1 置顶房间在最上，且按 pin_order 升序（不限房间类型）', () => {
     const rooms = [
-      room({ room_id: 1, pinned_at: '2025-12-01 10:00:00' }),
-      room({ room_id: 2, pinned_at: '2025-12-03 10:00:00' }),
-      controlRoom(3, 1, { pinned_at: '2025-12-02 10:00:00' }),
+      room({ room_id: 1, pin_order: 1 }),
+      room({ room_id: 2, pin_order: 0 }),
+      controlRoom(3, 1, { pin_order: 2 }),
       room({ room_id: 4, last_message_time: '2025-12-05 10:00:00' }),
     ];
 
-    expect(ids(sortRoomsForSidebar(rooms, [agent(1, 'idle')]))).toEqual([2, 3, 1, 4]);
+    expect(ids(sortRoomsForSidebar(rooms, [agent(1, 'idle')]))).toEqual([2, 1, 3, 4]);
   });
 
   it('段2 只有「非置顶的控制房 + 该 Agent 忙碌」，按 last_message_time 倒序', () => {
@@ -85,35 +85,45 @@ describe('sortRoomsForSidebar 三段排序', () => {
     expect(ids(sortRoomsForSidebar(rooms, []))).toEqual([1, 3, 5, 7, 9]);
   });
 
-  it('段1 内同样「有消息的在前、无消息排末」，再按 id 升序', () => {
-    // 数据刻意让「无消息的 id 更小」：这样「只按 id 排」会得到 [1,5,9]，
-    // 「有消息优先」会得到 [5,1,9] —— 两种实现结果不同，判据才有区分力。
+  it('段1 内按 pin_order 排，消息时间与新近度都不参与（手工顺序优先）', () => {
+    // 刻意让「序号靠前的那间房消息更旧、且无未读」：如果实现还在拿 last_message_time 排段 1，
+    // 结果会变成 [9, 5, 1]；只有真按 pin_order 升序才得到 [1, 5, 9]。
     const rooms = [
-      room({ room_id: 1, pinned_at: '2025-12-02 10:00:00' }),
-      room({ room_id: 5, pinned_at: '2025-12-02 10:00:00', last_message_time: '2025-12-01 10:00:00' }),
-      room({ room_id: 9, pinned_at: '2025-12-02 10:00:00' }),
+      room({ room_id: 1, pin_order: 2, last_message_time: '2025-12-01 10:00:00' }),
+      room({ room_id: 5, pin_order: 1, last_message_time: '2025-12-04 10:00:00' }),
+      room({ room_id: 9, pin_order: 0 }),
     ];
 
-    expect(ids(sortRoomsForSidebar(rooms, []))).toEqual([5, 1, 9]);
+    expect(ids(sortRoomsForSidebar(rooms, []))).toEqual([9, 5, 1]);
   });
 
-  it('段1 内多条消息时按最近消息倒序（置顶时刻相同的情况下）', () => {
+  it('段1 内 pin_order 相同（脏数据）时按 room_id 升序兜底，结果稳定', () => {
     const rooms = [
-      room({ room_id: 1, pinned_at: '2025-12-02 10:00:00', last_message_time: '2025-12-01 10:00:00' }),
-      room({ room_id: 2, pinned_at: '2025-12-02 10:00:00', last_message_time: '2025-12-03 10:00:00' }),
-      room({ room_id: 3, pinned_at: '2025-12-02 10:00:00', last_message_time: '2025-12-02 10:00:00' }),
+      room({ room_id: 9, pin_order: 0 }),
+      room({ room_id: 1, pin_order: 0 }),
+      room({ room_id: 5, pin_order: 0 }),
     ];
 
-    expect(ids(sortRoomsForSidebar(rooms, []))).toEqual([2, 3, 1]);
+    expect(ids(sortRoomsForSidebar(rooms, []))).toEqual([1, 5, 9]);
   });
 
-  it('取消置顶（pinned_at 变 null）后回落，不再占据段 1', () => {
-    const pinned = controlRoom(1, 11, { pinned_at: '2025-12-05 10:00:00', last_message_time: '2025-12-01 10:00:00' });
+  it('pin_order = 0 也算置顶（不能用真值判断，0 是合法序号）', () => {
+    // 这是 #472 最容易翻车的一处：`if (room.pin_order)` 会把段首那间房当未置顶漏掉。
+    const rooms = [
+      room({ room_id: 1, pin_order: 0 }),
+      room({ room_id: 2, last_message_time: '2025-12-05 10:00:00' }),
+    ];
+
+    expect(ids(sortRoomsForSidebar(rooms, []))).toEqual([1, 2]);
+  });
+
+  it('取消置顶（pin_order 变 null）后回落，不再占据段 1', () => {
+    const pinned = controlRoom(1, 11, { pin_order: 0, last_message_time: '2025-12-01 10:00:00' });
     const other = room({ room_id: 2, last_message_time: '2025-12-04 10:00:00' });
 
     expect(ids(sortRoomsForSidebar([pinned, other], []))).toEqual([1, 2]);
 
-    const unpinned = { ...pinned, pinned_at: null };
+    const unpinned = { ...pinned, pin_order: null };
     expect(ids(sortRoomsForSidebar([unpinned, other], []))).toEqual([2, 1]);
   });
 
@@ -160,6 +170,63 @@ describe('sortRoomsForSidebar 三段排序', () => {
 
   it('空列表返回空列表', () => {
     expect(sortRoomsForSidebar([], [])).toEqual([]);
+  });
+});
+
+describe('applyPinnedChange（本地按服务端同一规则重排置顶段）', () => {
+  function ordersById(rooms: RoomState[]): Record<number, number | null | undefined> {
+    return Object.fromEntries(rooms.map((room) => [room.room_id, room.pin_order ?? null]));
+  }
+
+  it('新置顶插到段首，其余项顺延（pin_order 0..n-1 密集）', () => {
+    const rooms = [
+      room({ room_id: 1, pin_order: 0 }),
+      room({ room_id: 2, pin_order: 1 }),
+      room({ room_id: 3 }),
+    ];
+
+    const next = applyPinnedChange(rooms, 3, 0);
+
+    expect(ordersById(next)).toEqual({ 1: 1, 2: 2, 3: 0 });
+    // 不修改入参
+    expect(ordersById(rooms)).toEqual({ 1: 0, 2: 1, 3: null });
+  });
+
+  it('移动：末位搬到首位，整段重编号且不留空洞', () => {
+    const rooms = [
+      room({ room_id: 1, pin_order: 0 }),
+      room({ room_id: 2, pin_order: 1 }),
+      room({ room_id: 3, pin_order: 2 }),
+    ];
+
+    const next = applyPinnedChange(rooms, 3, 0);
+
+    expect(ids(sortRoomsForSidebar(next, []))).toEqual([3, 1, 2]);
+    expect(ordersById(next)).toEqual({ 1: 1, 2: 2, 3: 0 });
+  });
+
+  it('移动越界：toIndex 超过段长时钳到末位', () => {
+    const rooms = [
+      room({ room_id: 1, pin_order: 0 }),
+      room({ room_id: 2, pin_order: 1 }),
+    ];
+
+    expect(ordersById(applyPinnedChange(rooms, 1, 99))).toEqual({ 1: 1, 2: 0 });
+  });
+
+  it('取消置顶：目标回 null，剩余项重编号成 0..n-1', () => {
+    const rooms = [
+      room({ room_id: 1, pin_order: 0 }),
+      room({ room_id: 2, pin_order: 1 }),
+      room({ room_id: 3, pin_order: 2 }),
+      room({ room_id: 4 }),
+    ];
+
+    const next = applyPinnedChange(rooms, 1, null);
+
+    expect(ordersById(next)).toEqual({ 1: null, 2: 0, 3: 1, 4: null });
+    // 取消置顶的 1 号房回落段 3（无消息 ⇒ 按 id 升序，排在同样无消息的 4 号之前）
+    expect(ids(sortRoomsForSidebar(next, []))).toEqual([2, 3, 1, 4]);
   });
 });
 

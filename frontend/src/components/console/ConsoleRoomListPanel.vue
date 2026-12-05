@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { setTeamRoomPinned } from '../../api/rooms';
-import { sortRoomsForSidebar } from '../../realtime/roomOrdering';
+import { moveTeamRoomPin, setTeamRoomPinned } from '../../api/rooms';
+import { applyPinnedChange, sortRoomsForSidebar } from '../../realtime/roomOrdering';
 import { seedTeamRooms } from '../../realtime/runtimeStore';
 import { useTeamAgents, useTeamRooms } from '../../realtime/selectors';
 import { i18nText } from '../../utils';
@@ -52,10 +52,11 @@ const filteredRooms = computed(() => {
 const sortedRooms = computed(() => sortRoomsForSidebar(filteredRooms.value, agents.value));
 
 /**
- * 置顶 / 取消置顶。
+ * 置顶 / 取消置顶（#465；#472 起序号是唯一真相源）。
  *
- * 接口返回**持久化后的真实值**，这里只回写这一间房的 `pinned_at` / `pin_order`，
- * 不重拉整张房间表（重拉会让 preview / 未读跟着抖一次）。
+ * 接口返回**持久化后的真实值**（`pin_order`，null = 未置顶）。整段重编号会改动其余置顶房的序号，
+ * 所以这里用 `applyPinnedChange` 按服务端同一规则就地重算，而不是重拉整张房间表
+ * （重拉会让 preview / 未读跟着抖一次）。
  * 失败时不再额外提示：`requestJson` 已统一弹全局错误，这里只需吞掉 rejection 防止控制台报错。
  */
 async function handleTogglePin(roomId: number, pinned: boolean): Promise<void> {
@@ -65,16 +66,28 @@ async function handleTogglePin(roomId: number, pinned: boolean): Promise<void> {
   }
   try {
     const result = await setTeamRoomPinned(teamId, roomId, pinned);
-    seedTeamRooms(
-      teamId,
-      rooms.value.map((room) => (
-        room.room_id === roomId
-          ? { ...room, pinned_at: result.pinned_at, pin_order: result.pin_order }
-          : room
-      )),
-    );
+    seedTeamRooms(teamId, applyPinnedChange(rooms.value, roomId, result.pin_order));
   } catch {
     // 全局错误提示由 requestJson 负责，这里保持列表原状即可。
+  }
+}
+
+/**
+ * 置顶段内上移 / 下移（#472）。
+ *
+ * `toIndex` 由展示组件按 `pin_order ± 1` 算出、并已在边界处禁用按钮；服务端仍会钳位兜底
+ * （并发下本地序号可能已过期 —— 那种情况下以服务端钳位后的结果为准）。
+ */
+async function handleMovePin(roomId: number, toIndex: number): Promise<void> {
+  const teamId = props.teamId;
+  if (teamId === null) {
+    return;
+  }
+  try {
+    const result = await moveTeamRoomPin(teamId, roomId, toIndex);
+    seedTeamRooms(teamId, applyPinnedChange(rooms.value, roomId, result.pin_order));
+  } catch {
+    // 同上：错误提示由 requestJson 统一处理，列表保持原状。
   }
 }
 
@@ -97,6 +110,7 @@ const emptyText = computed(() => (
       @create-room="emit('createRoom')"
       @select-agent="emit('selectAgent', $event)"
       @toggle-pin="handleTogglePin"
+      @move-pin="handleMovePin"
     />
   </div>
 </template>

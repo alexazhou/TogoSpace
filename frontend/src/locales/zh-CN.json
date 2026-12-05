@@ -351,6 +351,8 @@
     "pinRoom": "置顶",
     "unpinRoom": "取消置顶",
     "pinned": "已置顶",
+    "movePinUp": "上移",
+    "movePinDown": "下移",
     "membersCount": "{count} 人"
   },
   "message": {

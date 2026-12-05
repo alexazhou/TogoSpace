@@ -267,11 +267,11 @@ export interface RoomInfo {
   tags?: string[];
   biz_id?: string | null;
   /**
-   * #465：置顶时间（ISO 串）。null / undefined = 未置顶。
-   * 本期排序**只看它**（段 1 按它倒序 = 后置顶的在前）。
+   * #472：置顶序号，**唯一**的置顶真相源。
+   * null / undefined = 未置顶；非 null = 置顶段内的位置（0-based，升序即显示顺序）。
+   * 后端每次置顶 / 取消 / 移动后都把整段重编号成 0..n-1 的密集整数，不留空洞。
+   * 原 `pinned_at`（置顶时间）已随 #472 删除：段内顺序可手工调整后，置顶时间不再决定顺序。
    */
-  pinned_at?: string | null;
-  /** #465：为将来「手工上移/下移」预留的序号，本期后端恒为 null、前端不读。 */
   pin_order?: number | null;
   current_turn_agent_id: number | null;
   /** 各 Agent 的读游标：key 为 agent_id 字符串，value 为「下一条待读的 seq」。 */

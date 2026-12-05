@@ -3,6 +3,7 @@ import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { getAgentAvatarUrl } from '../../avatar';
 import { useResizeObserver } from '../../composables/useResizeObserver';
+import { isPinnedRoom } from '../../realtime/roomOrdering';
 import type { AgentInfo, RoomState } from '../../types';
 import { displayName, formatRoomListTime, i18nText } from '../../utils';
 
@@ -22,9 +23,32 @@ const emit = defineEmits<{
   selectAgent: [agentId: number];
   /** #465：置顶 / 取消置顶。由容器组件负责调接口并回写 store。 */
   togglePin: [roomId: number, pinned: boolean];
+  /** #472：置顶段内移动。`toIndex` 是置顶段内的目标位置（0-based）。 */
+  movePin: [roomId: number, toIndex: number];
 }>();
 
 const { t } = useI18n();
+
+/**
+ * #472：置顶段内的移动箭头。
+ *
+ * `pin_order` 是后端保证的 0..n-1 密集整数，所以它同时就是「段内第几位」：
+ * 上移 = 序号 - 1、下移 = 序号 + 1，边界由服务端钳位（这里只做按钮禁用，不自己算顺序）。
+ * 之所以还要 `pinnedCount`：最后一间房的「下移」没有意义，禁用比「点了没反应」清楚。
+ */
+const pinnedCount = computed(() => props.rooms.filter(isPinnedRoom).length);
+
+function isPinned(room: RoomState): boolean {
+  return isPinnedRoom(room);
+}
+
+function canMoveUp(room: RoomState): boolean {
+  return isPinned(room) && (room.pin_order ?? 0) > 0;
+}
+
+function canMoveDown(room: RoomState): boolean {
+  return isPinned(room) && (room.pin_order ?? 0) < pinnedCount.value - 1;
+}
 const scrollEl = ref<HTMLElement | null>(null);
 const isScrolling = ref(false);
 const isThumbHovered = ref(false);
@@ -185,7 +209,20 @@ function handlePrivateAvatarClick(agent: AgentInfo): void {
  * 并 `@click.stop` 阻止冒泡到卡片的「选中房间」。
  */
 function handleTogglePin(room: RoomState): void {
-  emit('togglePin', room.room_id, !room.pinned_at);
+  emit('togglePin', room.room_id, !isPinned(room));
+}
+
+/** #472：上移 / 下移一格。目标位置交给容器组件调接口，这里只算 `pin_order ± 1`。 */
+function handleMovePin(room: RoomState, delta: number): void {
+  if (!isPinned(room)) {
+    return;
+  }
+  const current = room.pin_order ?? 0;
+  const target = current + delta;
+  if (target < 0 || target > pinnedCount.value - 1) {
+    return;
+  }
+  emit('movePin', room.room_id, target);
 }
 </script>
 
@@ -293,9 +330,9 @@ function handleTogglePin(room: RoomState): void {
                     <span v-if="isDeptRoom(room)" class="room-tag room-tag-dept">
                       <span class="room-tag-dept__label">{{ t('room.deptGroup') }}</span>
                     </span>
-                    <!-- #465：置顶标记。只由 `pinned_at` 驱动 —— 取消置顶后自然消失。 -->
+                    <!-- #472：置顶标记。只由 `pin_order` 驱动 —— 取消置顶后自然消失。 -->
                     <span
-                      v-if="room.pinned_at"
+                      v-if="isPinned(room)"
                       class="room-pin-mark"
                       :title="t('room.pinned')"
                       :aria-label="t('room.pinned')"
@@ -309,14 +346,52 @@ function handleTogglePin(room: RoomState): void {
                       </svg>
                     </span>
                   </div>
+                  <!-- #472：置顶段内的上移 / 下移。只对已置顶房间出现（未置顶的房间没有段内位置），
+                       平时不占视觉、hover 或键盘聚焦时出现；到边界时禁用而不是「点了没反应」。 -->
+                  <div v-if="isPinned(room)" class="room-pin-move" data-testid="room-pin-move">
+                    <span
+                      class="room-pin-arrow"
+                      :class="{ 'is-disabled': !canMoveUp(room) }"
+                      role="button"
+                      :tabindex="canMoveUp(room) ? 0 : -1"
+                      :aria-disabled="canMoveUp(room) ? 'false' : 'true'"
+                      :title="t('room.movePinUp')"
+                      :aria-label="t('room.movePinUp')"
+                      data-testid="room-pin-move-up"
+                      @click.stop="canMoveUp(room) && handleMovePin(room, -1)"
+                      @keydown.enter.stop.prevent="canMoveUp(room) && handleMovePin(room, -1)"
+                      @keydown.space.stop.prevent="canMoveUp(room) && handleMovePin(room, -1)"
+                    >
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path fill="currentColor" d="M12 5l6 7h-4v7h-4v-7H6l6-7Z" />
+                      </svg>
+                    </span>
+                    <span
+                      class="room-pin-arrow"
+                      :class="{ 'is-disabled': !canMoveDown(room) }"
+                      role="button"
+                      :tabindex="canMoveDown(room) ? 0 : -1"
+                      :aria-disabled="canMoveDown(room) ? 'false' : 'true'"
+                      :title="t('room.movePinDown')"
+                      :aria-label="t('room.movePinDown')"
+                      data-testid="room-pin-move-down"
+                      @click.stop="canMoveDown(room) && handleMovePin(room, 1)"
+                      @keydown.enter.stop.prevent="canMoveDown(room) && handleMovePin(room, 1)"
+                      @keydown.space.stop.prevent="canMoveDown(room) && handleMovePin(room, 1)"
+                    >
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <path fill="currentColor" d="M12 19l-6-7h4V5h4v7h4l-6 7Z" />
+                      </svg>
+                    </span>
+                  </div>
                   <span
                     class="room-pin-toggle"
-                    :class="{ 'is-pinned': !!room.pinned_at }"
+                    :class="{ 'is-pinned': isPinned(room) }"
                     role="button"
                     tabindex="0"
-                    :title="room.pinned_at ? t('room.unpinRoom') : t('room.pinRoom')"
-                    :aria-label="room.pinned_at ? t('room.unpinRoom') : t('room.pinRoom')"
-                    :aria-pressed="room.pinned_at ? 'true' : 'false'"
+                    :title="isPinned(room) ? t('room.unpinRoom') : t('room.pinRoom')"
+                    :aria-label="isPinned(room) ? t('room.unpinRoom') : t('room.pinRoom')"
+                    :aria-pressed="isPinned(room) ? 'true' : 'false'"
                     data-testid="room-pin-toggle"
                     @click.stop="handleTogglePin(room)"
                     @keydown.enter.stop.prevent="handleTogglePin(room)"
@@ -843,9 +918,57 @@ function handleTogglePin(room: RoomState): void {
   background: color-mix(in srgb, var(--state-warning) 14%, transparent 86%);
 }
 
+/* #472 上移 / 下移：与置顶按钮同一套「hover 才出现」的显隐策略（避免列表常态变吵），
+   但只有已置顶房间渲染它。到达段首/段尾时置灰并禁用点击/键盘，而不是「点了没反应」。 */
+.room-pin-move {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: 0 0 auto;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.room-card:hover .room-pin-move,
+.room-card:focus-within .room-pin-move,
+.room-pin-move:focus-within {
+  opacity: 1;
+}
+
+.room-pin-arrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 20px;
+  border-radius: 6px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: color 120ms ease, background 120ms ease;
+}
+
+.room-pin-arrow svg {
+  width: 12px;
+  height: 12px;
+}
+
+.room-pin-arrow:hover,
+.room-pin-arrow:focus-visible {
+  background: color-mix(in srgb, var(--state-warning) 14%, transparent 86%);
+  color: color-mix(in srgb, var(--state-warning) 86%, var(--text-primary) 14%);
+}
+
+.room-pin-arrow.is-disabled {
+  cursor: default;
+  opacity: 0.35;
+  pointer-events: none;
+}
+
 /* 无障碍：动效敏感者不要过渡。 */
 @media (prefers-reduced-motion: reduce) {
-  .room-pin-toggle {
+  .room-pin-toggle,
+  .room-pin-move,
+  .room-pin-arrow {
     transition: none;
   }
 }

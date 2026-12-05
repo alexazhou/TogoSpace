@@ -39,18 +39,43 @@ export async function updateTeamRoom(teamId: number, roomId: number, payload: {
 export type RoomPinResult = {
   status: 'pinned' | 'unpinned';
   room_id: number;
-  pinned_at: string | null;
+  /** 持久化后的置顶序号；null = 未置顶（取消置顶后）。 */
   pin_order: number | null;
 };
 
 /**
- * 置顶 / 取消置顶（#465）。返回**持久化后的真实值**，调用方据此更新本地 store，
- * 不必重拉整张房间表（置顶是纯展示属性，重拉会连同预览/未读一起抖动）。
+ * 置顶 / 取消置顶（#465；#472 起回显只有 `pin_order` 一列）。返回**持久化后的真实值**，
+ * 调用方据此更新本地 store，不必重拉整张房间表（置顶是纯展示属性，重拉会连同预览/未读一起抖动）。
  */
 export async function setTeamRoomPinned(teamId: number, roomId: number, pinned: boolean): Promise<RoomPinResult> {
   return requestJson<RoomPinResult>(`/teams/${teamId}/rooms/${roomId}/pin.json`, {
     method: 'POST',
     body: JSON.stringify({ pinned }),
+  });
+}
+
+export type RoomPinMoveResult = {
+  status: 'moved';
+  room_id: number;
+  /** 移动后该房间在置顶段内的新位置（0-based，服务端已钳到 0..n-1）。 */
+  pin_order: number;
+};
+
+/**
+ * 调整置顶段内顺序（#472）。
+ *
+ * `toIndex` 指**置顶段内**的目标位置（0-based），越界由服务端钳到首/尾。
+ * 上移箭头 = 当前位置 - 1，下移 = 当前位置 + 1；用目标位置而不是「上移/下移」，
+ * 是为了让将来的拖拽（拖到第 n 位）复用同一个接口。
+ */
+export async function moveTeamRoomPin(
+  teamId: number,
+  roomId: number,
+  toIndex: number,
+): Promise<RoomPinMoveResult> {
+  return requestJson<RoomPinMoveResult>(`/teams/${teamId}/rooms/${roomId}/pin/move.json`, {
+    method: 'POST',
+    body: JSON.stringify({ to_index: toIndex }),
   });
 }
 

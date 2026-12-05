@@ -41,6 +41,12 @@ class PinRoomRequest(BaseModel):
     pinned: bool
 
 
+class MoveRoomPinRequest(BaseModel):
+    """调整置顶段内顺序（#472）：`to_index` 是**置顶段内**的 0-based 目标位置。"""
+
+    to_index: int
+
+
 class SendMessageRequest(BaseModel):
     content: str | None = None
     insert_immediately: bool = False
@@ -381,7 +387,7 @@ class TeamRoomPinHandler(BaseHandler):
 
     **为什么单独一个接口，而不是塞进 `modify.json`**：`TeamRoomModifyHandler` 末尾无条件调
     `teamService.hot_reload_team()`。置顶是纯展示属性（不影响成员、轮次、调度），
-    走那条路径会为一个布尔状态触发整团队热重载。这里只写 `pinned_at` / `pin_order`。
+    走那条路径会为一个布尔状态触发整团队热重载。这里只写 `pin_order` 一列。
 
     **为什么这是「只有 Operator 能置顶」的落点**：本接口只挂在 HTTP 路由上（Operator 通道，
     与其余管理接口同一套 token 鉴权）；Agent 侧的工具面（console `room update` / funcTool）
@@ -405,8 +411,41 @@ class TeamRoomPinHandler(BaseHandler):
         self.return_json({
             "status": "pinned" if request.pinned else "unpinned",
             # 回显持久化后的真实值：前端据此更新本地 store，不必重拉整表。
+            # #472 起只有 `pin_order` 一列（NULL = 未置顶，非 NULL = 置顶段内位置）。
             "room_id": saved.id,
-            "pinned_at": saved.pinned_at,
+            "pin_order": saved.pin_order,
+        })
+
+
+class TeamRoomMovePinHandler(BaseHandler):
+    """POST /teams/{team_id}/rooms/{room_id}/pin/move.json - 调整置顶段内顺序（#472）。
+
+    body: `{"to_index": <int>}`，0-based，指向**置顶段内**的目标位置；越界钳到首/尾。
+
+    为什么也单独一个接口：与 `pin.json` 同因——`TeamRoomModifyHandler` 末尾无条件调
+    `teamService.hot_reload_team()`，而调整顺序纯属展示属性，不该触发整团队热重载。
+
+    接口用 `to_index` 而不是「上移/下移」：目标位置语义与将来的拖拽（drag 到第 n 位）一致，
+    前端箭头只是 `to_index = 当前位置 ± 1` 的特例，不必为两种交互各留一个接口。
+    """
+
+    async def post(self, team_id_str: str, room_id_str: str) -> None:
+        request = self.parse_request(MoveRoomPinRequest)
+
+        team_id = int(team_id_str)
+        room_id = int(room_id_str)
+        assertUtil.assertNotNull(
+            await gtTeamManager.get_team_by_id(team_id),
+            error_message=f"Team ID '{team_id_str}' not found",
+            error_code="team_not_found",
+        )
+        room = await _get_team_room_or_404(team_id, room_id)
+
+        saved = await roomService.move_room_pin(room, request.to_index)
+
+        self.return_json({
+            "status": "moved",
+            "room_id": saved.id,
             "pin_order": saved.pin_order,
         })
 
