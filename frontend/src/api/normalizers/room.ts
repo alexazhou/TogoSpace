@@ -25,6 +25,9 @@ export function normalizeRoom(room: RawRoomInfo): RoomInfo {
       ? gtRoom.tags.filter((tag): tag is string => typeof tag === 'string')
       : [],
     biz_id: typeof gtRoom?.biz_id === 'string' && gtRoom.biz_id.trim() ? gtRoom.biz_id : null,
+    // #465：`pinned_at` 是后端 `datetime`，序列化成 ISO 串；空串/非字符串一律归为 null
+    // （`null` 与 `undefined` 对排序同义，但显式归 null 便于和「有值」二选一）。
+    pinned_at: typeof gtRoom?.pinned_at === 'string' && gtRoom.pinned_at.trim() ? gtRoom.pinned_at : null,
     current_turn_agent_id: Number.isFinite(currentTurnAgentId) && currentTurnAgentId > 0
       ? currentTurnAgentId
       : null,

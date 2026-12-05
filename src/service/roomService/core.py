@@ -688,6 +688,37 @@ async def delete_managed_room(team_id: int, room_id: int, dry_run: bool = False)
     await gtRoomManager.delete_room(room_id)
 
 
+async def set_room_pinned(room_db: GtRoom, pinned: bool) -> GtRoom:
+    """置顶 / 取消置顶（#465）。**只由 Operator 的 HTTP 接口调用，不进 Agent 工具面。**
+
+    为什么独立成一个函数而不是加进 `update_room`：置顶是纯展示属性，且要求
+    「只有 Operator 能置顶」——工具面（console `room update` / funcTool）一律不暴露它；
+    把它写在这里、只被 `TeamRoomPinHandler` 调用，能力边界就是代码结构本身。
+
+    语义：
+    - `pinned=True`：`pinned_at` **已有值就保持不动**（重复置顶不改时间，避免「多点一次就飘到最上」）；
+      为 NULL 时才写入当前时间。
+    - `pinned=False`：`pinned_at` 与 `pin_order` 都清回 NULL（预留字段不该在取消置顶后残留旧序号）。
+    - `pin_order` 本期恒为 NULL，这里只在取消置顶时保证它被清空。
+
+    不做 `hot_reload_team`：置顶不影响房间成员/轮次/调度，热重载代价与收益不匹配。
+    """
+    if pinned:
+        if room_db.pinned_at is None:
+            room_db.pinned_at = datetime.now()
+    else:
+        room_db.pinned_at = None
+        room_db.pin_order = None
+    saved = await gtRoomManager.save_room(room_db)
+    # 运行时对象持有的是同一份 gt_room 引用（`get_room_by_id` 每次都新建对象，
+    # 这里显式回写，避免界面下一次拿到运行时快照时看到旧值）。
+    runtime_room = get_room(room_db.id) if room_db.id is not None else None
+    if runtime_room is not None:
+        runtime_room.gt_room.pinned_at = saved.pinned_at
+        runtime_room.gt_room.pin_order = saved.pin_order
+    return saved
+
+
 async def activate_rooms(team_name: str | None = None) -> None:
     """统一激活入口：对目标房间调用 activate_scheduling（可按 team 过滤）。"""
     for room in _rooms.values():

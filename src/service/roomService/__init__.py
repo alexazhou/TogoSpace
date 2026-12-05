@@ -29,6 +29,7 @@ from .core import (
     upsert_room,
     delete_managed_room,
     create_room,
+    set_room_pinned,
     _rooms,
 )
 from constants import RoomType
@@ -65,5 +66,6 @@ __all__ = [
     "upsert_room",
     "delete_managed_room",
     "create_room",
+    "set_room_pinned",
     "_rooms",
 ]

@@ -266,6 +266,13 @@ export interface RoomInfo {
   agents: number[];
   tags?: string[];
   biz_id?: string | null;
+  /**
+   * #465：置顶时间（ISO 串）。null / undefined = 未置顶。
+   * 本期排序**只看它**（段 1 按它倒序 = 后置顶的在前）。
+   */
+  pinned_at?: string | null;
+  /** #465：为将来「手工上移/下移」预留的序号，本期后端恒为 null、前端不读。 */
+  pin_order?: number | null;
   current_turn_agent_id: number | null;
   /** 各 Agent 的读游标：key 为 agent_id 字符串，value 为「下一条待读的 seq」。 */
   agent_read_index?: Record<string, number>;

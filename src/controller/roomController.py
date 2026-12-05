@@ -35,6 +35,12 @@ class UpdateAgentsRequest(BaseModel):
     agent_ids: List[int] = Field(default_factory=list)
 
 
+class PinRoomRequest(BaseModel):
+    """置顶 / 取消置顶（#465）。`pinned=True` 置顶，`False` 取消。"""
+
+    pinned: bool
+
+
 class SendMessageRequest(BaseModel):
     content: str | None = None
     insert_immediately: bool = False
@@ -368,6 +374,41 @@ class TeamRoomModifyHandler(BaseHandler):
         await teamService.hot_reload_team(team_name)
 
         self.return_json({"status": "updated", "room_name": room.name})
+
+
+class TeamRoomPinHandler(BaseHandler):
+    """POST /teams/{team_id}/rooms/{room_id}/pin.json - 置顶 / 取消置顶（#465）。
+
+    **为什么单独一个接口，而不是塞进 `modify.json`**：`TeamRoomModifyHandler` 末尾无条件调
+    `teamService.hot_reload_team()`。置顶是纯展示属性（不影响成员、轮次、调度），
+    走那条路径会为一个布尔状态触发整团队热重载。这里只写 `pinned_at` / `pin_order`。
+
+    **为什么这是「只有 Operator 能置顶」的落点**：本接口只挂在 HTTP 路由上（Operator 通道，
+    与其余管理接口同一套 token 鉴权）；Agent 侧的工具面（console `room update` / funcTool）
+    **没有、也不会有**任何 pin 参数 —— 能力边界由「服务函数只被本 handler 调用」保证。
+    """
+
+    async def post(self, team_id_str: str, room_id_str: str) -> None:
+        request = self.parse_request(PinRoomRequest)
+
+        team_id = int(team_id_str)
+        room_id = int(room_id_str)
+        assertUtil.assertNotNull(
+            await gtTeamManager.get_team_by_id(team_id),
+            error_message=f"Team ID '{team_id_str}' not found",
+            error_code="team_not_found",
+        )
+        room = await _get_team_room_or_404(team_id, room_id)
+
+        saved = await roomService.set_room_pinned(room, request.pinned)
+
+        self.return_json({
+            "status": "pinned" if request.pinned else "unpinned",
+            # 回显持久化后的真实值：前端据此更新本地 store，不必重拉整表。
+            "room_id": saved.id,
+            "pinned_at": saved.pinned_at,
+            "pin_order": saved.pin_order,
+        })
 
 
 class TeamRoomDeleteHandler(BaseHandler):
