@@ -12,7 +12,9 @@ function removeCrossoriginPlugin() {
     name: 'remove-crossorigin',
     closeBundle() {
       const distDir = fileURLToPath(new URL('./dist', import.meta.url));
-      for (const file of ['index.html', 'splash.html']) {
+      // 每个入口都要处理：mobile.html 是 #479 新增的手机端入口，若漏掉它，
+      // 手机端在 Tauri 自定义协议下会因 crossorigin 拿不到脚本。
+      for (const file of ['index.html', 'splash.html', 'mobile.html']) {
         const path = resolve(distDir, file);
         try {
           const html = readFileSync(path, 'utf-8');
@@ -66,6 +68,9 @@ export default defineConfig({
       input: {
         main: fileURLToPath(new URL('./index.html', import.meta.url)),
         splash: fileURLToPath(new URL('./splash.html', import.meta.url)),
+        // #479：手机端独立入口。多入口构建后 dist/ 同时产出 index.html 与
+        // mobile.html，两者各自的 JS/CSS 由各自的启动链决定，互不引用。
+        mobile: fileURLToPath(new URL('./mobile.html', import.meta.url)),
       },
       output: {
         // 分包目的有两个，都不是「让数字好看」：

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <!--
+      手机端独立入口（#479）。
+      - viewport-fit=cover：把刘海 / 手势条区域交给 CSS env(safe-area-inset-*) 处理，
+        否则底部 tab 会被 iPhone 手势条压住。
+      - 与 PC 的 index.html 各自独立：两边共用 src/api、src/realtime 等底层模块，
+        但 UI 树、路由、样式都不共用（不走 src/responsive/breakpoints.ts）。
+    -->
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#16181d" />
+    <meta name="format-detection" content="telephone=no" />
+    <title>Togobot</title>
+  </head>
+  <body>
+    <div id="app"></div>
+    <script type="module" src="/src/mobile/main.ts"></script>
+  </body>
+</html>

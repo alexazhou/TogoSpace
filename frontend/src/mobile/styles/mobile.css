@@ -1,0 +1,144 @@
+/*
+ * 手机端全局样式（只被 src/mobile/main.ts 引入，PC 侧不引用）。
+ *
+ * 三条边界：
+ * 1) 只做「应用壳」级别的重置与布局类（.mx-*），页面内视觉一律写在各自 SFC 的
+ *    scoped style 里，避免和 PC 的 style.css / settings-shell.css 互相污染；
+ * 2) 颜色一律取 src/theme/tokens.css 的变量（该文件两端共用，主题切换因此一致）；
+ * 3) 交互按原生 App 的手感来：禁双击缩放延迟、禁 tap 高亮、overscroll 不外溢。
+ */
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  background: var(--surface-page);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC',
+    'Microsoft YaHei', sans-serif;
+  /* 手机端不做整页滚动：滚动只发生在 .mx-page__body / .mx-chat__stream 内部 */
+  overflow: hidden;
+  overscroll-behavior: none;
+  -webkit-text-size-adjust: 100%;
+  -webkit-tap-highlight-color: transparent;
+}
+
+#app {
+  height: 100%;
+}
+
+body {
+  /* 顶到刘海下沿：页面自身负责 padding，这里给出可用的安全区变量 */
+  --mx-safe-top: env(safe-area-inset-top, 0px);
+  --mx-safe-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+/* ---------- 页面骨架 ---------- */
+
+.mx-page {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-height: 0;
+  background: var(--surface-page);
+}
+
+.mx-page--detail {
+  /* 详情页从右侧推入的观感：只做位移动画，不做透明度淡入，避免「网页感」 */
+  animation: mx-page-enter 0.18s ease-out;
+}
+
+@keyframes mx-page-enter {
+  from {
+    transform: translateX(14px);
+    opacity: 0.6;
+  }
+
+  to {
+    transform: translateX(0);
+    opacity: 1;
+  }
+}
+
+.mx-page__header {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 10px;
+  padding: calc(12px + var(--mx-safe-top)) 16px 12px;
+  border-bottom: 1px solid var(--border-subtle);
+  background: var(--surface-page-top);
+}
+
+.mx-page__header--detail {
+  gap: 8px;
+}
+
+.mx-page__title-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mx-page__title {
+  margin: 0;
+  color: var(--text-primary);
+  font-size: 1.24rem;
+  font-weight: 700;
+  letter-spacing: 0.01em;
+}
+
+.mx-page__title--detail {
+  overflow: hidden;
+  font-size: 1.04rem;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mx-page__subtitle {
+  margin: 0;
+  color: var(--text-tertiary);
+  font-size: 0.76rem;
+}
+
+.mx-page__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 12px 12px calc(12px + var(--mx-safe-bottom));
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.mx-hint {
+  margin: 24px 0;
+  color: var(--text-tertiary);
+  font-size: 0.86rem;
+  text-align: center;
+}
+
+.mx-hint--error {
+  color: var(--state-danger);
+}
+
+/* 详情页返回按钮：44px 触摸目标，负边距抵消视觉留白 */
+.mx-back {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  margin-left: -8px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-secondary);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mx-back:active {
+  background: var(--surface-panel-muted);
+}
