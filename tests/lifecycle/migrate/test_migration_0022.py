@@ -393,7 +393,11 @@ def test_0022_ignorable_error_leaves_no_half_migration(tmp_path: Path) -> None:
     with sqlite3.connect(str(db_path)) as conn:
         conn.execute("ALTER TABLE agent_tasks ADD COLUMN current_stage INTEGER NOT NULL DEFAULT 0")
 
-    applied = db.migrate_database(db_path, migrations_dir=MIGRATIONS_DIR)
+    # 只跑到 0022 为止（前缀开区间，23 表示 < 0023）：本用例钉的是 0022 记账前的回滚，
+    # 而「0022 被当作可忽略错误」这一形态下节点表根本没建 —— 0023 之后的迁移若依赖
+    # 0022 的 schema（#466 的 `0026_split_review_statuses.sql` 要读 `agent_task_stages`）
+    # 就会在这里顺带报 `no such table`，把 0022 的结论搅成别人的红。
+    applied = db.migrate_database(db_path, migrations_dir=MIGRATIONS_DIR, up_to="23")
 
     assert MIGRATION_0022 in applied, "可忽略错误仍应记账（既有契约）"
     assert not _table_exists(db_path, "agent_task_stages"), (

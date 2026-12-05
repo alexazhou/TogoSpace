@@ -132,9 +132,9 @@ class TestC1MultiExecutionChain(_Case):
         )
         assert second["success"] is True, second
         task = await self._task(team_id, task_id)
-        # #459 口径变更：交到审核节点（READY、未认领）后顶层即 REVIEWING；
+        # #466：交到审核节点（READY、未认领）⇒ 顶层 WAIT_REVIEW（待验收）；
         # 中间段 EXECUTION 交棒仍派生 TODO（见本用例前半段）
-        assert _status_of(task) == "REVIEWING", task
+        assert _status_of(task) == "WAIT_REVIEW", task
         assert (task["current_stage"], task["current_owner_id"]) == (2, alice), task
 
         # 反向对照：此刻被命中的必须是终审 alice，而不是刚交棒的 carol。

@@ -245,7 +245,8 @@
       "TODO": "Todo",
       "PENDING": "Pending deps",
       "IN_PROGRESS": "In Progress",
-      "REVIEWING": "Reviewing",
+      "WAIT_REVIEW": "Awaiting review",
+      "REVIEWING": "In Review",
       "ON_HOLD": "Paused",
       "DONE": "Done",
       "CANCELLED": "Cancelled"

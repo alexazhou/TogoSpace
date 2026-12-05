@@ -570,10 +570,10 @@ async def test_update_task_advance_moves_cursor_to_review(task_manager_mock, eve
     """执行人 `action="advance"`：游标 0 → 1，**下一棒进入 READY（轮到、未认领）**。
 
     #444：`advance` 后节点是 `READY`（不是 `ACTIVE`）——「交棒 ≠ 审核人已开工」。
-    #459 口径变更（断言随新语义改写，不是放宽）：节点状态仍必须是 `READY`，但**顶层状态
-    改由「节点类型 + READY」派生为 `REVIEWING`**——棒已在审核人手上，状态就该显示在审核，
-    由展示层修饰「待开始」被 Operator 否决。两件事互不冲突：节点 `READY` 表达「未认领」，
-    顶层 `REVIEWING` 表达「在审核环节」。
+    #466 口径变更（断言随新语义改写，不是放宽）：节点 `READY` 表达「未认领」，顶层状态
+    按 #466 拆分为 **`WAIT_REVIEW`（待验收）**；审核人 `claim` 把节点 `READY → ACTIVE`
+    之后顶层才升到 `REVIEWING`（验收中）。#459 时期两态共用一个 `REVIEWING` 值，正是
+    「认领验收时时间线显示『待验收 → 待验收』」的根因。
     """
     task = _build_task(status=TaskStatus.IN_PROGRESS, assignee_id=11, creator_id=11, reviewer_id=20)
     task_manager_mock.get_task = AsyncMock(return_value=task)
@@ -582,16 +582,16 @@ async def test_update_task_advance_moves_cursor_to_review(task_manager_mock, eve
 
     assert result["success"] is True
     assert result["action"] == "advanced"
-    assert result["task"]["status"] == "REVIEWING"
+    assert result["task"]["status"] == "WAIT_REVIEW"
     assert result["task"]["current_stage"] == 1
     assert result["task"]["current_owner_id"] == 20
-    # 节点链：上一棒 APPROVED、下一棒 READY（未认领）——顶层 REVIEWING 不改变节点状态
+    # 节点链：上一棒 APPROVED、下一棒 READY（未认领）——顶层 WAIT_REVIEW 不改变节点状态
     stage_updates = stage_manager_mock.update_stage_statuses.await_args.args[1]
     assert stage_updates == {0: StageStatus.APPROVED, 1: StageStatus.READY}
     event_manager_mock.append_event.assert_awaited_once()
     event_kwargs = event_manager_mock.append_event.await_args.kwargs
     assert event_kwargs["from_status"] == TaskStatus.IN_PROGRESS
-    assert event_kwargs["to_status"] == TaskStatus.REVIEWING
+    assert event_kwargs["to_status"] == TaskStatus.WAIT_REVIEW
     assert event_kwargs["from_stage"] == 0
     assert event_kwargs["to_stage"] == 1
 
@@ -1597,9 +1597,8 @@ async def test_update_task_advance_goes_to_review_not_done(task_manager_mock):
     这条取代 v2 的 `review_required`：新模型里「跳过审核」在结构上就无法表达——
     交棒只走向下一节点，没有任何参数能让执行人指定终点。
 
-    #459：交棒到**审核节点**（`READY`、未认领）后顶层状态就是 `REVIEWING`——
-    「棒在审核人手上」必须由底层数据体现，前端不再修饰（口径变更，见交付报告 §口径变更）。
-    与 `EXECUTION` 节点交棒仍派生 `TODO` 形成对照。
+    #466：交棒到**审核节点**（`READY`、未认领）后顶层状态是 `WAIT_REVIEW`（待验收）；
+    审核人 `claim` 之后才变 `REVIEWING`（验收中）。与 `EXECUTION` 节点交棒派生 `TODO` 形成对照。
     """
     task = _build_task(status=TaskStatus.IN_PROGRESS, assignee_id=11, creator_id=11, reviewer_id=20)
     task_manager_mock.get_task = AsyncMock(return_value=task)
@@ -1607,7 +1606,7 @@ async def test_update_task_advance_goes_to_review_not_done(task_manager_mock):
     result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, action="advance")
 
     assert result["success"] is True
-    assert result["task"]["status"] == "REVIEWING"
+    assert result["task"]["status"] == "WAIT_REVIEW"
     assert result["task"]["current_stage"] == 1
 
 
@@ -1618,7 +1617,8 @@ async def test_update_task_advance_from_todo_hands_to_first_review(task_manager_
     v2 在这里报 `review_required`（不许 TODO→DONE）。新模型不允许「指定终点」，
     所以 TODO 起手只有一个可去的地方——下一节点；本条钉住这个唯一去向。
 
-    #459：交棒后顶层状态是 `REVIEWING`（下一棒是审核节点，`READY` 未认领也算「在审核」）。
+    #466：交棒后顶层状态是 `WAIT_REVIEW`（下一棒是审核节点、`READY` 未认领）；
+    审核人认领后才升到 `REVIEWING`。
     """
     task = _build_task(status=TaskStatus.TODO, assignee_id=11, creator_id=11, reviewer_id=20)
     task_manager_mock.get_task = AsyncMock(return_value=task)
@@ -1626,7 +1626,7 @@ async def test_update_task_advance_from_todo_hands_to_first_review(task_manager_
     result = await taskService.update_task(team_id=1, caller_id=11, task_id=1, action="advance")
 
     assert result["success"] is True
-    assert result["task"]["status"] == "REVIEWING"
+    assert result["task"]["status"] == "WAIT_REVIEW"
     assert result["task"]["current_stage"] == 1
 
 
@@ -2327,11 +2327,13 @@ async def test_claim_from_pending_with_unfinished_deps_is_still_rejected(task_ma
 
 
 # ---------------------------------------------------------------------------
-# #459 三处契约：`_status_from_stages` 的 REVIEW+READY 分支、`_is_claimed` 纯链、
-# `_claim` 只放行 READY 节点（缺链则显式 `task_stage_missing`）
+# #459 三处契约（`_status_from_stages` 的 REVIEW+READY 分支 / `_is_claimed` 纯链 /
+# `_claim` 只放行 READY 节点）——其中第一条的**取值**由 #466 改写：
+# `REVIEW + READY` 不再派生 `REVIEWING`，而是 `WAIT_REVIEW`（待验收）；`REVIEWING` 只由
+# `REVIEW + ACTIVE`（审核人已认领）派生。
 #
 # 三条都是「底层真值」的契约，所以每条都要有**正向对照**：
-# 只钉「REVIEW+READY ⇒ REVIEWING」的话，把 `_status_from_stages` 写成一律 REVIEWING
+# 只钉「REVIEW+READY ⇒ WAIT_REVIEW」的话，把 `_status_from_stages` 写成一律 WAIT_REVIEW
 # 也能绿；只钉「ACTIVE 不能认领」的话，把认领写成一律拒绝也能绿。
 # ---------------------------------------------------------------------------
 
@@ -2339,11 +2341,12 @@ async def test_claim_from_pending_with_unfinished_deps_is_still_rejected(task_ma
 @pytest.mark.parametrize(
     ("statuses", "expected"),
     [
-        # 本单新增分支：审核节点「轮到但未认领」⇒ 顶层就是在审核
-        ((StageStatus.APPROVED, StageStatus.READY), TaskStatus.REVIEWING),
-        # 正向对照：执行节点同样 READY，顶层仍是待办（不能一起翻成 REVIEWING）
+        # #466：审核节点「轮到但未认领」⇒ 待验收（不是 REVIEWING，后者=验收中）
+        ((StageStatus.APPROVED, StageStatus.READY), TaskStatus.WAIT_REVIEW),
+        # 正向对照：执行节点同样 READY，顶层仍是待办（不能一起翻成待验收）
         ((StageStatus.READY, StageStatus.WAITING), TaskStatus.TODO),
         # 与既有两个分支对照，确认新分支没有覆盖「已认领」「已通过」
+        # （已认领的审核节点 = 验收中 ⇒ 仍是 REVIEWING，与上面的待验收对照）
         ((StageStatus.APPROVED, StageStatus.ACTIVE), TaskStatus.REVIEWING),
         ((StageStatus.ACTIVE, StageStatus.WAITING), TaskStatus.IN_PROGRESS),
         ((StageStatus.APPROVED, StageStatus.APPROVED), TaskStatus.DONE),
@@ -2351,10 +2354,10 @@ async def test_claim_from_pending_with_unfinished_deps_is_still_rejected(task_ma
         ((StageStatus.APPROVED, StageStatus.WAITING), TaskStatus.TODO),
     ],
 )
-def test_status_from_stages_ready_review_is_reviewing_only_for_review_nodes(
+def test_status_from_stages_ready_review_is_wait_review_only_for_review_nodes(
     statuses, expected
 ):
-    """`REVIEW + READY ⇒ REVIEWING`，且 `EXECUTION + READY ⇒ TODO` 必须对照成立。"""
+    """`REVIEW + READY ⇒ WAIT_REVIEW`、`REVIEW + ACTIVE ⇒ REVIEWING`，且 `EXECUTION + READY ⇒ TODO` 必须对照成立。"""
     assert taskService._status_from_stages(_chain(*statuses)) == expected
 
 

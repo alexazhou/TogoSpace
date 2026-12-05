@@ -59,8 +59,9 @@ async def _is_claimed(task: GtAgentTask, stages: list) -> bool:
       `READY` 这个「轮到但未开工」态，近似就失真——交棒未认领期间创建人会失去取消权
       （权限漂到审核人），而任务单要求的是「创建人保权」。
 
-    为什么必须删掉 status 分支：`REVIEWING` 在 #459 之后有**两种**来源——审核节点
-    `ACTIVE`（审核人已接手）与审核节点 `READY`（刚交棒、未认领）。用状态反推必然混为一谈。
+    为什么必须删掉 status 分支：审核节点「轮到但未认领」（`READY`）与「已认领」（`ACTIVE`）
+    在 #466 之后虽已有两个顶层状态（`WAIT_REVIEW` / `REVIEWING`）可区分，但状态列是**物化
+    缓存**、可能落后于节点表；权限判定必须读真值来源（节点状态），不能反推。
 
     顶层状态仍是闸门语义（`CANCELLED` / `ON_HOLD`）的唯一载体——那两个推不出来，由调用方
     先用 `task.status` 各自挡掉（`can_cancel` / `_apply_task_action` 都是这么做的）。
@@ -98,9 +99,10 @@ async def can_cancel(task: GtAgentTask, caller_id: int) -> bool:
 # ---------------------------------------------------------------------------
 
 def _resolve_status_for_stage(node_type: StageNodeType) -> TaskStatus:
-    """节点类型 → 顶层状态（step2 §4.1，**唯一映射口径**）。
+    """**已认领**（节点 `ACTIVE`）时：节点类型 → 顶层状态。
 
-    `EXECUTION → IN_PROGRESS`、`REVIEW → REVIEWING`。
+    `EXECUTION → IN_PROGRESS`、`REVIEW → REVIEWING`（验收中）。
+    未认领的 `REVIEW` 节点（`READY`）**不走这里**，见 `_status_from_stages`（#466）。
     """
     return TaskStatus.REVIEWING if node_type == StageNodeType.REVIEW else TaskStatus.IN_PROGRESS
 
@@ -168,8 +170,8 @@ def _effective_cursor(task: GtAgentTask, stages: list) -> int:
     """有效游标：主表 `current_stage` 为主，**并用顶层状态纠偏**。
 
     为什么要纠偏：`current_stage` 是 v3 新增列，迁移会把存量 `REVIEWING` 行回填成
-    1，但「直接用 SQL 插入的测试夹具 / 手工修过的行」可能状态已是 `REVIEWING`
-    而游标仍是 0。这种行若按游标推进，会在末节点判定上误判「后面还有节点」
+    1，但「直接用 SQL 插入的测试夹具 / 手工修过的行」可能状态已是 `REVIEWING` /
+    `WAIT_REVIEW` 而游标仍是 0。这种行若按游标推进，会在末节点判定上误判「后面还有节点」
     （明明只有 1 个审核节点却说过不去）。
     纠偏只在「状态与当前节点类型明显矛盾」时生效，正常路径一律以游标为准。
     """
@@ -177,7 +179,7 @@ def _effective_cursor(task: GtAgentTask, stages: list) -> int:
         return 0
     cursor = max(0, min(task.current_stage or 0, len(stages) - 1))
     node_type = _stage_field(stages[cursor], "node_type")
-    if task.status == TaskStatus.REVIEWING and node_type != StageNodeType.REVIEW:
+    if task.status in (TaskStatus.WAIT_REVIEW, TaskStatus.REVIEWING) and node_type != StageNodeType.REVIEW:
         review_indexes = [
             index for index, stage in enumerate(stages)
             if _stage_field(stage, "node_type") == StageNodeType.REVIEW
@@ -209,10 +211,10 @@ def _status_from_stages(stages: list) -> TaskStatus:
     """只看节点链得出「完成 / 链位置」这一段的状态（`cancelled` / `hold` / 依赖由调用方先判）。
 
     - 全链 `APPROVED` ⇒ `DONE`；
-    - 当前节点 `ACTIVE`（已认领）⇒ 按节点类型 `IN_PROGRESS` / `REVIEWING`；
-    - 当前节点 `READY` 且是 **REVIEW** ⇒ `REVIEWING`：棒已经交到审核人手上，
-      即使他还没认领，顶层状态也该体现「在审核」（#459：展示层不再靠前端修饰；
-      `EXECUTION` 的 `READY` 仍为 `TODO`，二者必须对照）；
+    - 当前节点 `ACTIVE`（已认领）⇒ 按节点类型 `IN_PROGRESS` / `REVIEWING`（验收中）；
+    - 当前节点 `READY` 且是 **REVIEW** ⇒ `WAIT_REVIEW`（**待验收**：棒已交到审核人手上、
+      但还没认领；#466 拆分后不再与「验收中」共用一个值——那正是「认领验收时时间线显示
+      『待验收 → 待验收』」的根因）；`EXECUTION` 的 `READY` 仍为 `TODO`，二者必须对照；
     - 当前节点 `READY`(EXECUTION) / `WAITING`（轮到未开工 / 还没轮到）⇒ `TODO`。
     """
     if not stages:
@@ -225,7 +227,7 @@ def _status_from_stages(stages: list) -> TaskStatus:
     if stage_status == StageStatus.ACTIVE:
         return _resolve_status_for_stage(node_type)
     if stage_status == StageStatus.READY and node_type == StageNodeType.REVIEW:
-        return TaskStatus.REVIEWING
+        return TaskStatus.WAIT_REVIEW
     return TaskStatus.TODO
 
 
@@ -706,7 +708,7 @@ async def _handle_depends_on_change(
 
     `None` 是不改、`[]` 是清空、`[1, 2]` 是整体替换——把 `depends_on=[]` 当成「没提供」，清空依赖就失效。只有任务创建人能改：允许执行人改，他就能自己拆掉「依赖未满足不能开工」这道闸门。校验全部在写库前做完，任一失败原列表一字未动，不留半改。
 
-    错误码统一 `task_depends_on_*`（not_creator / invalid_input / invalid_target / cycle / terminal），自依赖按长度 1 的环处理；`TODO` 任务加上未完成依赖要回退 `PENDING`，`IN_PROGRESS` / `REVIEWING` 只记事件不改状态。
+    错误码统一 `task_depends_on_*`（not_creator / invalid_input / invalid_target / cycle / terminal），自依赖按长度 1 的环处理；`TODO` 任务加上未完成依赖要回退 `PENDING`，`IN_PROGRESS` / `WAIT_REVIEW` / `REVIEWING` 只记事件不改状态。
     """
     old_status = task.status
     reason = (note or '').strip()
@@ -821,7 +823,9 @@ async def _handle_depends_on_change(
     content = f"依赖变更：{old_label} → {new_label}"
     if reason:
         content += f"（原由：{reason}）"
-    if unfinished and old_status in (TaskStatus.IN_PROGRESS, TaskStatus.REVIEWING):
+    if unfinished and old_status in (
+        TaskStatus.IN_PROGRESS, TaskStatus.WAIT_REVIEW, TaskStatus.REVIEWING,
+    ):
         content += f"（当前存在未完成依赖：{unfinished}，状态保持 {old_status.value}）"
 
     stages = await _load_stages(task)
@@ -1359,7 +1363,10 @@ async def _apply_task_action(
                 "message": "任务处于搁置（ON_HOLD），请先 action=\"resume\" 再交棒",
                 "error_code": "task_on_hold",
             }
-        if old_status not in (TaskStatus.TODO, TaskStatus.PENDING, TaskStatus.IN_PROGRESS, TaskStatus.REVIEWING):
+        if old_status not in (
+            TaskStatus.TODO, TaskStatus.PENDING, TaskStatus.IN_PROGRESS,
+            TaskStatus.WAIT_REVIEW, TaskStatus.REVIEWING,
+        ):
             return {
                 "success": False,
                 "message": f"任务当前状态（{old_status.value}）不能交棒",
@@ -1403,8 +1410,8 @@ async def _apply_task_action(
                 "from_stage": cursor,
                 "to_stage": next_index,
                 # 交棒后下一棒是「轮到、未认领」⇒ READY；顶层状态由派生给出：
-                # REVIEW 节点派生 REVIEWING（棒在审核人手上，未认领也是 REVIEWING），
-                # EXECUTION 节点派生 TODO（#459）。
+                # REVIEW 节点派生 WAIT_REVIEW（待验收），EXECUTION 节点派生 TODO；
+                # 审核人认领后节点转 ACTIVE，顶层状态才升到 REVIEWING（验收中，#466）。
                 "stage_updates": {cursor: StageStatus.APPROVED, next_index: StageStatus.READY},
                 "current_stage": next_index,
                 "current_owner_id": _stage_field(stages[next_index], "owner_id"),
@@ -1419,10 +1426,16 @@ async def _apply_task_action(
                 "message": "任务处于搁置（ON_HOLD），请先 action=\"resume\" 再打回",
                 "error_code": "task_on_hold",
             }
-        if old_status not in (TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REVIEWING):
+        if old_status not in (
+            TaskStatus.TODO, TaskStatus.IN_PROGRESS,
+            TaskStatus.WAIT_REVIEW, TaskStatus.REVIEWING,
+        ):
             return {
                 "success": False,
-                "message": f"任务当前状态（{old_status.value}）不能打回：只有在途（IN_PROGRESS / REVIEWING）或刚交到手上（TODO）才能打回",
+                "message": (
+                    f"任务当前状态（{old_status.value}）不能打回：只有在途"
+                    "（IN_PROGRESS / WAIT_REVIEW / REVIEWING）或刚交到手上（TODO）才能打回"
+                ),
                 "error_code": "invalid_task_action",
             }
         if caller_id != holder:
@@ -1894,8 +1907,8 @@ async def _apply_stage_update(
             "error_code": "cannot_reassign_past_stage",
         }
     # 「在途」必须看**当前节点自身**是否已认领（`ACTIVE`），不能用 `claimed` 代理：
-    # `_is_claimed` 答的是「任务开工过没有」（游标 > 0 即为真），而 #459 之后交棒后
-    # 顶层状态就是 `REVIEWING`、当前节点仍是 `READY`（未认领）——用 claimed 会把这个
+    # `_is_claimed` 答的是「任务开工过没有」（游标 > 0 即为真），而 #466 之后交棒到审核
+    # 节点时顶层状态是 `WAIT_REVIEW`、当前节点仍是 `READY`（未认领）——用 claimed 会把这个
     # 「轮到但未开工」的可编排窗口一并挡掉（见 `_apply_stage_update` docstring
     # 「未认领时的游标节点 READY 可动」）。判据：`test_444_ready_window_reassign_*`。
     current_stage_status = _stage_field(stages[cursor], "stage_status")

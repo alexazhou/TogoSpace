@@ -417,3 +417,99 @@ describe('AgentTaskDetailModal 多节点流转图', () => {
     expect(passedNodes[3].attributes('data-state')).toBe('active');
   });
 });
+
+// #466：任务状态拆出 `WAIT_REVIEW`（待验收，交棒未认领）与 `REVIEWING`（验收中，审核人已认领）。
+// 这两态在详情里必须肉眼可分：徽章文案 + 流转图节点状态词/配色都要跟着走，
+// 否则「拆分」只在数据库里成立，界面上仍然是同一个「待验收」。
+describe('AgentTaskDetailModal 待验收 / 验收中两态（#466）', () => {
+  beforeEach(() => {
+    getTaskDetailMock.mockReset();
+    getTaskEventsPageMock.mockReset();
+  });
+
+  it('WAIT_REVIEW：徽章与审核节点都为「待验收」，不出现「验收中」', async () => {
+    const wrapper = await mountModal(baseTask({
+      status: 'WAIT_REVIEW',
+      current_stage: 1,
+      stages: [
+        {
+          stage_index: 0,
+          node_type: 'EXECUTION',
+          name: '二部开发',
+          owner_id: 2,
+          owner_name: '二部开发',
+          stage_status: 'APPROVED',
+        },
+        {
+          stage_index: 1,
+          node_type: 'REVIEW',
+          name: '阿张验收',
+          owner_id: 7,
+          owner_name: '阿张',
+          // 后端 `StageStatus.READY`（轮到未认领）在前端归一化后落成 `WAITING`（前端枚举只有三态），
+          // 两种都走同一条「待验收」渲染分支。
+          stage_status: 'WAITING',
+        },
+      ],
+    }));
+
+    const badge = wrapper.find('.task-detail-modal__badge[data-status]');
+    expect(badge.attributes('data-status')).toBe('WAIT_REVIEW');
+    expect(badge.text()).toBe('待验收');
+
+    const stageNodes = wrapper.findAll('.task-workflow-graph__node[data-kind="stage"]');
+    expect(stageNodes[0].attributes('data-state')).toBe('approved');
+    // 未认领：审核节点是「等待」态，状态词是「待验收」（改前这里会是 active + 「验收中」）
+    expect(stageNodes[1].attributes('data-state')).toBe('waiting');
+    expect(stageNodes[1].attributes('title')).toContain('待验收');
+    expect(wrapper.find('.task-workflow-graph').text()).not.toContain('验收中');
+  });
+
+  it('REVIEWING：徽章与审核节点都为「验收中」', async () => {
+    const wrapper = await mountModal(baseTask({
+      status: 'REVIEWING',
+      current_stage: 1,
+      stages: [
+        {
+          stage_index: 0,
+          node_type: 'EXECUTION',
+          name: '二部开发',
+          owner_id: 2,
+          owner_name: '二部开发',
+          stage_status: 'APPROVED',
+        },
+        {
+          stage_index: 1,
+          node_type: 'REVIEW',
+          name: '阿张验收',
+          owner_id: 7,
+          owner_name: '阿张',
+          stage_status: 'ACTIVE',
+        },
+      ],
+    }));
+
+    const badge = wrapper.find('.task-detail-modal__badge[data-status]');
+    expect(badge.attributes('data-status')).toBe('REVIEWING');
+    expect(badge.text()).toBe('验收中');
+
+    const stageNodes = wrapper.findAll('.task-workflow-graph__node[data-kind="stage"]');
+    expect(stageNodes[1].attributes('data-state')).toBe('active');
+    expect(stageNodes[1].attributes('title')).toContain('验收中');
+  });
+
+  it('没有节点明细时（fallbackStages）同样按任务状态区分两态', async () => {
+    const waiting = await mountModal(baseTask({ status: 'WAIT_REVIEW', reviewer_id: 7 }));
+    const waitingNodes = waiting.findAll('.task-workflow-graph__node[data-kind="stage"]');
+    // 已交棒：执行节点必须显示「已通过」，而不是看起来还在干活（改前会是 active）
+    expect(waitingNodes[0].attributes('data-state')).toBe('approved');
+    expect(waitingNodes[1].attributes('data-state')).toBe('waiting');
+    expect(waitingNodes[1].attributes('title')).toContain('待验收');
+
+    const reviewing = await mountModal(baseTask({ id: 156, status: 'REVIEWING', reviewer_id: 7 }));
+    const reviewingNodes = reviewing.findAll('.task-workflow-graph__node[data-kind="stage"]');
+    expect(reviewingNodes[0].attributes('data-state')).toBe('approved');
+    expect(reviewingNodes[1].attributes('data-state')).toBe('active');
+    expect(reviewingNodes[1].attributes('title')).toContain('验收中');
+  });
+});

@@ -330,7 +330,7 @@ class AgentTurnRunner:
     def _needs_task_attention(self, agent_task: GtAgentTask) -> bool:
         """门禁：接力棒此刻是否停在本人手上、且任务未进入终态/未搁置。
 
-        唯一真值 = `current_owner_id == 本人` **且** 状态在 `TODO / IN_PROGRESS / REVIEWING`。
+        唯一真值 = `current_owner_id == 本人` **且** 状态在 `TODO / IN_PROGRESS / WAIT_REVIEW / REVIEWING`。
         - `assignee_id`（首棒负责人）与 `reviewer_id`（兼容快照列）**都不再参与判断**：
           多段执行/多级审核链上它们只代表首棒与某个审核节点，用它们放行会让
           「棒已交出去的人」被唤醒并重复处理，也可能漏掉中间棒次。
@@ -339,7 +339,10 @@ class AgentTurnRunner:
         """
         return (
             agent_task.current_owner_id == self.gt_agent.id
-            and agent_task.status in (TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REVIEWING)
+            and agent_task.status in (
+                TaskStatus.TODO, TaskStatus.IN_PROGRESS,
+                TaskStatus.WAIT_REVIEW, TaskStatus.REVIEWING,
+            )
         )
 
     async def _build_task_stage_context(self, agent_task: GtAgentTask) -> dict:

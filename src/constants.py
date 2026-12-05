@@ -291,10 +291,17 @@ class LlmErrorCategory(EnhanceEnum):
 
 
 class TaskStatus(EnhanceEnum):
-    """协作任务状态枚举。"""
+    """协作任务状态枚举。
+
+    `WAIT_REVIEW` / `REVIEWING` 是一对**同阶段两态**（#466）：棒交到审核节点 `READY`
+    ⇒ `WAIT_REVIEW`（待验收，尚未认领）；审核人认领、节点转 `ACTIVE` ⇒ `REVIEWING`
+    （验收中）。`REVIEWING` 的值不变，但语义从「待验收」收窄为「验收中」——这也是
+    修「认领验收时时间线显示『待验收 → 待验收』」的根因（原实现两态共用一个值）。
+    """
     TODO        = "TODO"
     PENDING     = "PENDING"
     IN_PROGRESS = "IN_PROGRESS"
+    WAIT_REVIEW = "WAIT_REVIEW"
     ON_HOLD     = "ON_HOLD"
     REVIEWING   = "REVIEWING"
     DONE        = "DONE"
@@ -315,12 +322,13 @@ class TaskPriority(EnhanceEnum):
 class StageNodeType(EnhanceEnum):
     """工作流节点类型（v3）。
 
-    顶层 `TaskStatus` 枚举**不变**，只由「棒落在哪类节点」映射得出：
-    `EXECUTION → IN_PROGRESS`、`REVIEW → REVIEWING`。见
+    顶层 `TaskStatus` 由「棒落在哪类节点 + 该节点的局部状态」映射得出（#466）：
+    `EXECUTION → IN_PROGRESS`；`REVIEW` + `READY` → `WAIT_REVIEW`（待验收）、
+    `REVIEW` + `ACTIVE` → `REVIEWING`（验收中）。见
     `docs/design/2026-11-14-agent-task-system-v3/step2_technical.md` §4.1。
     """
     EXECUTION = "EXECUTION"   # 执行节点（映射 IN_PROGRESS）
-    REVIEW    = "REVIEW"      # 审核节点（映射 REVIEWING；认领后任何人均不可删除）
+    REVIEW    = "REVIEW"      # 审核节点（READY→WAIT_REVIEW / ACTIVE→REVIEWING；认领后任何人均不可删除）
 
 
 class StageStatus(EnhanceEnum):

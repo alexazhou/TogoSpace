@@ -31,7 +31,10 @@ const { t } = useI18n();
 function fallbackStages(task: AgentTask): AgentTaskStage[] {
   const isDone = task.status === 'DONE';
   const hasReviewer = typeof task.reviewer_id === 'number' && task.reviewer_id > 0;
-  const isReviewing = task.status === 'REVIEWING' && hasReviewer;
+  // #466：交棒到审核节点后即进入「待验收/验收中」，两步都算「棒已在审核节」，
+  // 否则未认领时执行节点会被误标成 ACTIVE（看起来还在干活）。
+  const isReviewing =
+    (task.status === 'WAIT_REVIEW' || task.status === 'REVIEWING') && hasReviewer;
 
   const executionStatus: AgentTaskStageStatus = isDone || isReviewing ? 'APPROVED' : 'ACTIVE';
   const stages: AgentTaskStage[] = [
@@ -89,6 +92,16 @@ function resolveStagePresentation(
         stage.node_type === 'REVIEW'
           ? t('agent.taskStageStatusApproved')
           : t('agent.taskStageStatusCompleted'),
+      isCurrentHolder: false,
+    };
+  }
+
+  // #466：待验收 = 审核节点已就绪、但审核人还没认领。状态词必须用「待验收」而不是「待开始」
+  // /「验收中」，配色归到「等待」类（与卡片、详情里 WAIT_REVIEW 徽章同色系）。
+  if (stage.node_type === 'REVIEW' && taskStatus === 'WAIT_REVIEW') {
+    return {
+      visualState: 'waiting',
+      statusText: t('agent.taskStatus.WAIT_REVIEW'),
       isCurrentHolder: false,
     };
   }

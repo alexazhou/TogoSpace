@@ -966,13 +966,14 @@
         }
       },
       "status": {
-        "description": "按状态过滤，传状态数组（如 [\"TODO\",\"DONE\"]）。有效值（大写）TODO / PENDING / IN_PROGRESS / ON_HOLD / REVIEWING / DONE / CANCELLED；数组含非法值时整单报错并列出非法项（不静默丢弃）；指定时 open_only 不生效",
+        "description": "按状态过滤，传状态数组（如 [\"TODO\",\"DONE\"]）。有效值（大写）TODO / PENDING / IN_PROGRESS / WAIT_REVIEW / ON_HOLD / REVIEWING / DONE / CANCELLED；数组含非法值时整单报错并列出非法项（不静默丢弃）；指定时 open_only 不生效",
         "schema": {
           "items": {
             "enum": [
               "TODO",
               "PENDING",
               "IN_PROGRESS",
+              "WAIT_REVIEW",
               "ON_HOLD",
               "REVIEWING",
               "DONE",
@@ -1742,7 +1743,7 @@
         }
       },
       "depends_on": {
-        "description": "修改任务依赖（**三态，务必区分**）：①**省略本参数 = 不改依赖**；②**显式传 [] = 清空依赖**；③传 [1, 2] = 整体替换为新依赖列表（不是增量追加）。只有**任务创建人**能改。拒绝条件（错误码全部 `task_depends_on_*` 前缀）：目标任务不存在/不属于本团队（task_depends_on_invalid_target）、成环（task_depends_on_cycle）、任务已 DONE/CANCELLED（task_depends_on_terminal）、非创建人（task_depends_on_not_creator）、形态非法（task_depends_on_invalid_input）。状态联动：依赖全部完成或已清空且任务为 PENDING ⇒ 自动转 TODO；给 TODO 任务加未完成依赖 ⇒ 回到 PENDING；已 IN_PROGRESS/REVIEWING 的任务状态不变。",
+        "description": "修改任务依赖（**三态，务必区分**）：①**省略本参数 = 不改依赖**；②**显式传 [] = 清空依赖**；③传 [1, 2] = 整体替换为新依赖列表（不是增量追加）。只有**任务创建人**能改。拒绝条件（错误码全部 `task_depends_on_*` 前缀）：目标任务不存在/不属于本团队（task_depends_on_invalid_target）、成环（task_depends_on_cycle）、任务已 DONE/CANCELLED（task_depends_on_terminal）、非创建人（task_depends_on_not_creator）、形态非法（task_depends_on_invalid_input）。状态联动：依赖全部完成或已清空且任务为 PENDING ⇒ 自动转 TODO；给 TODO 任务加未完成依赖 ⇒ 回到 PENDING；已 IN_PROGRESS/WAIT_REVIEW/REVIEWING 的任务状态不变。",
         "schema": {
           "items": {
             "type": "integer"

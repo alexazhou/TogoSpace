@@ -170,6 +170,8 @@ export type AgentTaskStatus =
   | 'TODO'
   | 'PENDING'
   | 'IN_PROGRESS'
+  // #466：`WAIT_REVIEW` = 待验收（交棒未认领）；`REVIEWING` = 验收中（审核人已认领）
+  | 'WAIT_REVIEW'
   | 'REVIEWING'
   | 'ON_HOLD'
   | 'DONE'

@@ -2976,7 +2976,10 @@ async def finish_action(_context: ToolCallContext = None, confirm_no_need_talk: 
             # 认不出 B，在交棒后又会把 A 认成还要干活的人。
             still_holding = (
                 agent_task.current_owner_id == _context.agent_id
-                and agent_task.status in (TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REVIEWING)
+                and agent_task.status in (
+                    TaskStatus.TODO, TaskStatus.IN_PROGRESS,
+                    TaskStatus.WAIT_REVIEW, TaskStatus.REVIEWING,
+                )
             )
             if still_holding:
                 logger.warning(
@@ -3147,7 +3150,7 @@ async def update_task(
         append_stages: 后置加签：在节点链末尾追加节点，格式同 create_task 的 stages（整数简写默认审核节点）。创建人随时可加，当前持棒人也能加（只能加在自己之后 = 链尾）；其他成员不可。非创建人不能把审核节点加到自己或首棒负责人名下（防自审）。
         remove_stage_index: 删除尚未开始的节点序号（**仅创建人**：减人 = 撤销已指派出去的活）。节点 0、在途节点与已过节点不可删；认领后 REVIEW 节点一律不可删（防绕过审批）。
         reassign_stage: 节点换人：{"stage_index": 1, "owner_id": 9}（**仅创建人**，且只能换尚未开始的节点）。首棒新负责人须是自己或下属；非创建人不能改后续审核节点的负责人。
-        depends_on: 修改任务依赖（**三态，务必区分**）：①**省略本参数 = 不改依赖**；②**显式传 [] = 清空依赖**；③传 [1, 2] = 整体替换为新依赖列表（不是增量追加）。只有**任务创建人**能改。拒绝条件（错误码全部 `task_depends_on_*` 前缀）：目标任务不存在/不属于本团队（task_depends_on_invalid_target）、成环（task_depends_on_cycle）、任务已 DONE/CANCELLED（task_depends_on_terminal）、非创建人（task_depends_on_not_creator）、形态非法（task_depends_on_invalid_input）。状态联动：依赖全部完成或已清空且任务为 PENDING ⇒ 自动转 TODO；给 TODO 任务加未完成依赖 ⇒ 回到 PENDING；已 IN_PROGRESS/REVIEWING 的任务状态不变。
+        depends_on: 修改任务依赖（**三态，务必区分**）：①**省略本参数 = 不改依赖**；②**显式传 [] = 清空依赖**；③传 [1, 2] = 整体替换为新依赖列表（不是增量追加）。只有**任务创建人**能改。拒绝条件（错误码全部 `task_depends_on_*` 前缀）：目标任务不存在/不属于本团队（task_depends_on_invalid_target）、成环（task_depends_on_cycle）、任务已 DONE/CANCELLED（task_depends_on_terminal）、非创建人（task_depends_on_not_creator）、形态非法（task_depends_on_invalid_input）。状态联动：依赖全部完成或已清空且任务为 PENDING ⇒ 自动转 TODO；给 TODO 任务加未完成依赖 ⇒ 回到 PENDING；已 IN_PROGRESS/WAIT_REVIEW/REVIEWING 的任务状态不变。
     """
     import service.taskService as taskService
 
@@ -3270,7 +3273,7 @@ async def list_tasks(
     view: Optional[Literal["holding", "upcoming", "participated", "team"]] = None,
     owner_id: Optional[int] = None,
     status: Optional[
-        list[Literal["TODO", "PENDING", "IN_PROGRESS", "ON_HOLD", "REVIEWING", "DONE", "CANCELLED"]]
+        list[Literal["TODO", "PENDING", "IN_PROGRESS", "WAIT_REVIEW", "ON_HOLD", "REVIEWING", "DONE", "CANCELLED"]]
     ] = None,
     title_keyword: Optional[str] = None,
     open_only: bool = True,
@@ -3282,7 +3285,7 @@ async def list_tasks(
     Args:
         view: 视角（省略时：无 owner_id 且给了 title_keyword ⇒ team，其余 ⇒ holding）：holding=此刻接力棒在我手上的任务；upcoming=我的待办 + 后续节点即将轮到我；participated=我参与过的（创建 / 当前持棒 / 任意节点负责人）；team=我管理范围内的任务（Root Leader 看全团队）。
         owner_id: 查看指定成员的任务（默认调用者本人）；与 view 组合使用。
-        status: 按状态过滤，传状态数组（如 ["TODO","DONE"]）。有效值（大写）TODO / PENDING / IN_PROGRESS / ON_HOLD / REVIEWING / DONE / CANCELLED；数组含非法值时整单报错并列出非法项（不静默丢弃）；指定时 open_only 不生效
+        status: 按状态过滤，传状态数组（如 ["TODO","DONE"]）。有效值（大写）TODO / PENDING / IN_PROGRESS / WAIT_REVIEW / ON_HOLD / REVIEWING / DONE / CANCELLED；数组含非法值时整单报错并列出非法项（不静默丢弃）；指定时 open_only 不生效
         title_keyword: 按任务标题搜（子串匹配）：如 "登录" 能命中标题含「登录」的任务；大小写不敏感，匹配不到时返回空列表
         open_only: 只返回未完结任务（排除 DONE / CANCELLED），默认 True
         limit: 本次返回条数，默认 20，取值 1-50，超出范围按边界收敛（实际生效值在返回体 limit 字段回显）

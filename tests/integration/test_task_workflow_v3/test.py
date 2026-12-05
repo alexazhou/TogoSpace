@@ -170,7 +170,12 @@ class TestFullChain(_WorkflowCase):
         assert [s["name"] for s in task["stages"]] == ["", "组长初审", "总监终审"]
 
     async def test_full_advance_chain_reaches_done(self):
-        """三步交棒：TODO →(认领) IN_PROGRESS →(交棒) REVIEWING → REVIEWING → DONE。"""
+        """三步交棒 + 两次审核认领：TODO →(认领) IN_PROGRESS →(交棒) WAIT_REVIEW →(认领) REVIEWING →(交棒) WAIT_REVIEW →(认领) REVIEWING → DONE。
+
+        #466：交棒只把节点写成 `READY`（未认领）⇒ 顶层是 `WAIT_REVIEW`（待验收）；审核人
+        `claim` 把节点 `READY → ACTIVE` ⇒ 顶层升到 `REVIEWING`（验收中）。这条同时覆盖
+        交付项 A（认领后变验收中）与 B（未认领时是待验收）。
+        """
         task_id, team_id, alice, bob = await self._create_chain(title="v3-链-走通")
 
         claimed = await taskService.update_task(
@@ -192,15 +197,26 @@ class TestFullChain(_WorkflowCase):
         assert first["action"] == "advanced"
         task = await self._task(team_id, task_id)
         # #444：交棒 ≠ 审核人已开工（节点 1 仍是 READY，不是 ACTIVE）
-        # #459 口径变更：审核节点 READY ⇒ 顶层 REVIEWING（棒已在审核人手上，状态就该显示在审核）
+        # #466：节点 READY（未认领）⇒ 顶层 WAIT_REVIEW（待验收），与「验收中」可区分
         assert (_status_of(task), task["current_stage"], task["current_owner_id"]) == (
-            "REVIEWING", 1, alice,
+            "WAIT_REVIEW", 1, alice,
         )
         assert await self._stages(task_id) == [
             (0, "EXECUTION", bob, "APPROVED"),
             (1, "REVIEW", alice, "READY"),
             (2, "REVIEW", bob, "WAITING"),
         ]
+
+        # A 项：审核人认领验收 ⇒ 顶层变「验收中」
+        claimed_review = await taskService.update_task(
+            team_id=team_id,
+            caller_id=alice,
+            task_id=task_id,
+            action="claim",
+        )
+        assert claimed_review["success"] is True, claimed_review
+        task = await self._task(team_id, task_id)
+        assert (_status_of(task), task["current_stage"]) == ("REVIEWING", 1), task
 
         second = await taskService.update_task(
             team_id=team_id,
@@ -211,10 +227,19 @@ class TestFullChain(_WorkflowCase):
         )
         assert second["success"] is True, second
         task = await self._task(team_id, task_id)
-        # #459：交到下一个审核节点（READY、未认领）同样是 REVIEWING
+        # 交到下一个审核节点（READY、未认领）⇒ 又是待验收
         assert (_status_of(task), task["current_stage"], task["current_owner_id"]) == (
-            "REVIEWING", 2, bob,
+            "WAIT_REVIEW", 2, bob,
         )
+
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=bob,
+            task_id=task_id,
+            action="claim",
+        )
+        task = await self._task(team_id, task_id)
+        assert (_status_of(task), task["current_stage"]) == ("REVIEWING", 2), task
 
         third = await taskService.update_task(
             team_id=team_id,
@@ -240,6 +265,18 @@ class TestFullChain(_WorkflowCase):
             key=lambda e: e["id"],
         )
         assert [(e["from_stage"], e["to_stage"]) for e in advanced] == [(0, 1), (1, 2), (2, 2)]
+
+        # A 项（事件形态）：审核人认领验收的那条事件必须是 `待验收 → 验收中`，
+        # 而不是改造前的 `待验收 → 待验收`（同态）——这正是 Operator 报的那个错句。
+        claims = sorted(
+            (e for e in events["events"]
+             if e["action_type"] == TaskEventAction.CLAIM.value and e["from_stage"] in (1, 2)),
+            key=lambda e: e["id"],
+        )
+        assert [(e["from_status"], e["to_status"]) for e in claims] == [
+            ("WAIT_REVIEW", "REVIEWING"),
+            ("WAIT_REVIEW", "REVIEWING"),
+        ], claims
 
 
 class TestReject(_WorkflowCase):
@@ -409,6 +446,140 @@ class TestReject(_WorkflowCase):
         )
         assert result["success"] is False
         assert result["error_code"] == "invalid_reject_target"
+
+
+class TestWaitReviewWindow466(_WorkflowCase):
+    """#466 判据 C：新状态 `WAIT_REVIEW`（待验收窗口）下，既有能力一个都不能丢。
+
+    改造前这一窗口的顶层值是 `REVIEWING`（与「验收中」共用一个值），而权限判定本身读的是
+    节点真值（`_is_claimed`），所以「创建人可打回 / 可取消、持棒人可直接推进」这些能力
+    与新状态词无关——本类就是钉「换的是词汇，不是能力」：
+      · 打回 / 推进：允许状态集合里必须**同时**含 `WAIT_REVIEW` 与 `REVIEWING`
+        （漏掉前者，未认领窗口里谁也不能动这根棒）；
+      · 取消：创建人可取消的判定走 `_is_claimed`，未认领窗口必须放行。
+    """
+
+    async def _create_chain_with_third_reviewer(self, *, title: str) -> tuple[int, int, int, int, int]:
+        """建 2 节点链 `[bob(EXEC), carol(REVIEW)]`：创建人 alice 与持棒人 carol **不是同一人**，
+        这样才能证明「未认领窗口里创建人可操作」不是靠持棒人身份混过去的。"""
+        team_id, alice, bob = await self._agents()
+        carol = await self._third_agent(team_id)
+        result = await taskService.create_task(
+            team_id=team_id,
+            creator_id=alice,
+            title=title,
+            stages=[bob, {"owner_id": carol, "node_type": "REVIEW", "name": "第三方验收"}],
+        )
+        assert result["success"] is True, result
+        return result["task_id"], team_id, alice, bob, carol
+
+    async def _hand_to_review(self, task_id: int, team_id: int, bob: int) -> None:
+        """bob 认领并交棒 ⇒ 任务进入「审核节点 READY、审核人未认领」的待验收窗口。"""
+        await taskService.update_task(team_id=team_id, caller_id=bob, task_id=task_id, action="claim")
+        first = await taskService.update_task(
+            team_id=team_id, caller_id=bob, task_id=task_id, action="advance", note="开发完成，交验收",
+        )
+        assert first["success"] is True, first
+        task = await self._task(team_id, task_id)
+        assert (_status_of(task), task["current_stage"]) == ("WAIT_REVIEW", 1), task
+
+    async def test_holder_can_reject_in_wait_review_window(self):
+        """待验收窗口里**持棒人**可打回（打回权一直只给持棒人，与是否认领无关）；
+        事件词汇是 `WAIT_REVIEW → IN_PROGRESS`。"""
+        task_id, team_id, alice, bob, carol = await self._create_chain_with_third_reviewer(
+            title="v3-待验收窗口打回",
+        )
+        await self._hand_to_review(task_id, team_id, bob)
+
+        rejected = await taskService.update_task(
+            team_id=team_id,
+            caller_id=carol,
+            task_id=task_id,
+            action="reject",
+            note="验收口径要改，退回重做",
+            target_stage=0,
+        )
+        assert rejected["success"] is True, rejected
+        assert rejected["action"] == "rejected"
+        task = await self._task(team_id, task_id)
+        assert (_status_of(task), task["current_stage"], task["current_owner_id"]) == (
+            "IN_PROGRESS", 0, bob,
+        )
+        assert await self._stages(task_id) == [
+            (0, "EXECUTION", bob, "ACTIVE"),
+            (1, "REVIEW", carol, "WAITING"),
+        ]
+
+        # 事件词汇：打回的前一状态是新值 `WAIT_REVIEW`（改造前同一时刻是 `REVIEWING`）
+        events = await taskService.list_task_events(team_id=team_id, task_id=task_id)
+        reject_events = [
+            e for e in events["events"] if e["action_type"] == TaskEventAction.REJECT.value
+        ]
+        assert [(e["from_status"], e["to_status"]) for e in reject_events] == [
+            ("WAIT_REVIEW", "IN_PROGRESS"),
+        ], reject_events
+
+    async def test_non_holder_creator_cannot_reject_in_wait_review_window(self):
+        """反向也钉住：待验收窗口里创建人（非持棒人）打回必须被拒——改造前同样被拒
+        （`reject` 的权限只看持棒人，与认领无关）。这条防「拆状态时顺手放宽了打回权」。"""
+        task_id, team_id, alice, bob, carol = await self._create_chain_with_third_reviewer(
+            title="v3-待验收窗口越权打回",
+        )
+        await self._hand_to_review(task_id, team_id, bob)
+
+        denied = await taskService.update_task(
+            team_id=team_id,
+            caller_id=alice,
+            task_id=task_id,
+            action="reject",
+            note="x",
+            target_stage=0,
+        )
+        assert denied["success"] is False, denied
+        assert denied["error_code"] == "not_current_stage_owner"
+        # 被拒后状态与节点都没动
+        task = await self._task(team_id, task_id)
+        assert (_status_of(task), task["current_stage"]) == ("WAIT_REVIEW", 1)
+
+    async def test_holder_can_advance_in_wait_review_window_without_claim(self):
+        """待验收窗口里持棒人可直接推进（不必先认领，v2/v3 既有行为）；回执词汇跟新命名。"""
+        task_id, team_id, alice, bob, carol = await self._create_chain_with_third_reviewer(
+            title="v3-待验收窗口直接推进",
+        )
+        await self._hand_to_review(task_id, team_id, bob)
+
+        advanced = await taskService.update_task(
+            team_id=team_id,
+            caller_id=carol,
+            task_id=task_id,
+            action="advance",
+            note="验收通过",
+        )
+        assert advanced["success"] is True, advanced
+        assert advanced["action"] == "advanced"
+        # E 项：动作回执里直接给出新词汇，不存在「工具说 REVIEWING、库里写 WAIT_REVIEW」的新旧混用
+        assert "WAIT_REVIEW" in advanced["message"], advanced["message"]
+        assert _status_of(await self._task(team_id, task_id)) == "DONE"
+
+        events = await taskService.list_task_events(team_id=team_id, task_id=task_id)
+        final = [
+            e for e in events["events"]
+            if e["action_type"] == TaskEventAction.ADVANCE.value and e["to_status"] == "DONE"
+        ]
+        assert [(e["from_status"], e["to_status"]) for e in final] == [("WAIT_REVIEW", "DONE")], final
+
+    async def test_creator_can_cancel_in_wait_review_window(self):
+        """待验收窗口里创建人可取消（未认领 ⇒ 取消权仍在创建人手上）。"""
+        task_id, team_id, alice, bob, carol = await self._create_chain_with_third_reviewer(
+            title="v3-待验收窗口取消",
+        )
+        await self._hand_to_review(task_id, team_id, bob)
+
+        cancelled = await taskService.update_task(
+            team_id=team_id, caller_id=alice, task_id=task_id, action="cancel", note="需求作废",
+        )
+        assert cancelled["success"] is True, cancelled
+        assert _status_of(await self._task(team_id, task_id)) == "CANCELLED"
 
 
 class TestStageProtection(_WorkflowCase):
@@ -599,7 +770,7 @@ class TestSingleNodeAndSingleReview(_WorkflowCase):
         assert [s[3] for s in await self._stages(task_id)] == ["APPROVED"]
 
     async def test_single_review_chain_reaches_done(self):
-        """`stages=[bob, alice]`（1 个审核节点）：claim → advance → REVIEWING → advance → DONE。"""
+        """`stages=[bob, alice]`（1 个审核节点）：claim → advance → WAIT_REVIEW →（认领）REVIEWING → advance → DONE。"""
         team_id, alice, bob = await self._agents()
         created = await taskService.create_task(
             team_id=team_id,
@@ -630,9 +801,20 @@ class TestSingleNodeAndSingleReview(_WorkflowCase):
         )
         assert submit["success"] is True, submit
         assert submit["action"] == "advanced"
-        # #459 口径变更：交到审核节点（READY、未认领）后顶层就是 REVIEWING；
-        # 节点仍必须是 READY（#444 的「交棒 ≠ 审核人已开工」不受影响）
+        # #466：交到审核节点（READY、未认领）⇒ 待验收；节点仍必须是 READY
+        # （#444 的「交棒 ≠ 审核人已开工」不受影响）
+        assert _status_of(await self._task(team_id, task_id)) == "WAIT_REVIEW"
+        assert (await self._stages(task_id))[1][3] == "READY"
+
+        # A 项：审核人认领验收 ⇒ 验收中
+        await taskService.update_task(
+            team_id=team_id,
+            caller_id=alice,
+            task_id=task_id,
+            action="claim",
+        )
         assert _status_of(await self._task(team_id, task_id)) == "REVIEWING"
+        assert (await self._stages(task_id))[1][3] == "ACTIVE"
 
         approve = await taskService.update_task(
             team_id=team_id,
@@ -886,10 +1068,10 @@ class TestJudgeDebt(_WorkflowCase):
         )
         assert first["success"] is True, first
         task = await self._task(team_id, task_id)
-        # #459：交棒到审核节点（READY）顶层即 REVIEWING；下面的 claim 只把节点 READY→ACTIVE
-        # （顶层仍是 REVIEWING），所以这里同时钉住「游标没被改坏」
+        # #466：交棒到审核节点（READY）⇒ 顶层 WAIT_REVIEW；下面的 claim 把节点 READY→ACTIVE
+        # 后才升到 REVIEWING，所以这里同时钉住「游标没被改坏」
         assert (_status_of(task), task["current_stage"], task["current_owner_id"]) == (
-            "REVIEWING", 1, alice,
+            "WAIT_REVIEW", 1, alice,
         ), "正常推进的游标被改坏了"
         await taskService.update_task(
             team_id=team_id, caller_id=alice, task_id=task_id, action="claim",
@@ -906,14 +1088,15 @@ class TestJudgeDebt(_WorkflowCase):
         )
         assert second["success"] is True, second
         task = await self._task(team_id, task_id)
+        # #466：节点 2 刚交棒（READY、未认领）⇒ 待验收
         assert (_status_of(task), task["current_stage"], task["current_owner_id"]) == (
-            "REVIEWING", 2, bob,
+            "WAIT_REVIEW", 2, bob,
         ), "正常推进到节点 2 的游标被改坏了"
         await taskService.update_task(
             team_id=team_id, caller_id=bob, task_id=task_id, action="claim",
         )
 
-        # 节点 2 是 REVIEW 节点（不是首个 REVIEW）且状态是 REVIEWING：
+        # 节点 2 是 REVIEW 节点（不是首个 REVIEW）且已认领（顶层 REVIEWING）：
         # 这里交棒必须是「末节点 ⇒整单 DONE」，不能被纠偏拉回节点 1 再交一次
         third = await taskService.update_task(
             team_id=team_id,
@@ -1245,7 +1428,7 @@ class TestReviewFix253(_WorkflowCase):
         assert _status_of(await self._task(team_id, task_id)) == "DONE"
 
     async def test_s1_append_review_stage_then_submit(self):
-        """给单节点任务后置加签一个 REVIEW 节点，之后执行人交棒即进入 REVIEWING。
+        """给单节点任务后置加签一个 REVIEW 节点，之后执行人交棒即进入 **WAIT_REVIEW（待验收）**。
 
         #417：加签 = `append_stages`，并且**认领后只有当前持棒人可加**（bob 自己加），
         非创建人的持棒人不能把审核节点加给自己或 `stages[0].owner_id` ⇒ owner 用 alice。
@@ -1281,8 +1464,8 @@ class TestReviewFix253(_WorkflowCase):
             note="提交审核",
         )
         assert submitted["success"] is True, f"加签后仍不能提交审核：{submitted}"
-        # #459 口径变更：提交到审核节点（READY、未认领）后顶层即 REVIEWING
-        assert _status_of(await self._task(team_id, task_id)) == "REVIEWING"
+        # #466：提交到审核节点（READY、未认领）⇒ 顶层是 WAIT_REVIEW（待验收）
+        assert _status_of(await self._task(team_id, task_id)) == "WAIT_REVIEW"
 
     # ---------------- S-4：节点链调整后同步 v2 兼容列 ----------------
 
@@ -2163,8 +2346,8 @@ class TestOrchestrationPermission443(_WorkflowCase):
         await self._claim_and_advance(task_id=task_id, team_id=team_id, caller_id=bob)
         task = await self._task(team_id, task_id)
         assert (task["current_stage"], task["current_owner_id"]) == (1, carol), task
-        # #459：审核节点 READY（未认领）⇒ 顶层 REVIEWING
-        assert task["status"] == TaskStatus.REVIEWING, task
+        # #466：审核节点 READY（未认领）⇒ 顶层 WAIT_REVIEW（待验收）
+        assert task["status"] == TaskStatus.WAIT_REVIEW, task
         node_status = (await self._stages(task_id))[1][3]
         assert node_status == "READY", f"交棒后审核节点应为 READY（轮到未认领），实为 {node_status}"
 

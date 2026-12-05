@@ -341,6 +341,46 @@ describe('getTeamTasks', () => {
     expect(task.events?.[0]?.to_status).toBe('TODO');
   });
 
+  // #466：新状态 WAIT_REVIEW（待验收）必须原样透出，不能被白名单静默降级成 TODO（任务列表/详情
+  // 若拿不到真状态，前端就无法区分「待验收」与「验收中」，整个拆分在前端侧等于没做）。
+  it('#466 keeps WAIT_REVIEW in both task status and event status whitelists', async () => {
+    const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
+      task: {
+        id: 9,
+        team_id: 2,
+        title: '待验收任务',
+        description: '',
+        assignee_id: 3,
+        creator_id: 1,
+        reviewer_id: 2,
+        status: 'WAIT_REVIEW',
+        priority: 'NORMAL',
+        parent_id: null,
+        depends_on: [],
+        room_id: null,
+        created_at: '2026-05-29T12:00:00',
+        updated_at: '2026-05-29T12:00:00',
+        events_total: 1,
+        last_note: '提交验收',
+        current_block_reason: null,
+        depends_on_details: [],
+        events: [
+          { id: 1, task_id: 9, actor_id: 3, from_status: 'IN_PROGRESS', to_status: 'WAIT_REVIEW', content: '提交验收', created_at: '2026-05-29T12:00:00' },
+        ],
+      },
+    }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const task = await getTaskDetail(9);
+
+    expect(task.status).toBe('WAIT_REVIEW');
+    expect(task.events?.[0]?.to_status).toBe('WAIT_REVIEW');
+    expect(task.events?.[0]?.from_status).toBe('IN_PROGRESS');
+  });
+
   it('normalizes task event pages with cursor and total', async () => {
     const fetchMock = vi.fn().mockResolvedValue(new Response(JSON.stringify({
       events: [

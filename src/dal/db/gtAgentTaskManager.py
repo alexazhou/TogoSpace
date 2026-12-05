@@ -248,7 +248,7 @@ async def get_first_active_task(agent_id: int) -> GtAgentTask | None:
     """获取 Agent 当前持棒的最早任务（按 ID 升序）；没有则 None。
 
     唯一真值（设计 §4.1）：`current_owner_id == agent_id AND status IN (TODO, IN_PROGRESS,
-    REVIEWING)`。**不再**把 v2 的 `assignee_id` 并进来——多段执行链 `[EXEC(A), EXEC(B)]`
+    WAIT_REVIEW` / `REVIEWING)`。**不再**把 v2 的 `assignee_id` 并进来——多段执行链 `[EXEC(A), EXEC(B)]`
     棒已交到 B 时，A 的 `assignee_id` 仍等于自己，旧 `OR` 写法会给 A 造出一个「幽灵待办」
     并被调度唤醒（这正是多执行节点跳过回合 Bug 的一半成因）。
     """
@@ -259,7 +259,10 @@ async def get_first_active_task(agent_id: int) -> GtAgentTask | None:
             (GtAgentTask.current_owner_id == agent_id)
             & (
                 GtAgentTask.status.in_(  # type: ignore[attr-defined]
-                    [TaskStatus.TODO, TaskStatus.IN_PROGRESS, TaskStatus.REVIEWING]
+                    [
+                        TaskStatus.TODO, TaskStatus.IN_PROGRESS,
+                        TaskStatus.WAIT_REVIEW, TaskStatus.REVIEWING,
+                    ]
                 )
             )
         )

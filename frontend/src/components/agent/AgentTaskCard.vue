@@ -291,6 +291,7 @@ const isCancelled = computed(() => props.task.status === 'CANCELLED');
 }
 
 .agent-task-card__badge[data-status='PENDING'],
+.agent-task-card__badge[data-status='WAIT_REVIEW'],
 .agent-task-card__badge[data-status='ON_HOLD'] {
   border-color: color-mix(in srgb, var(--warn) 24%, var(--panel-border) 76%);
   background: color-mix(in srgb, var(--warn) 10%, var(--surface-pill) 90%);

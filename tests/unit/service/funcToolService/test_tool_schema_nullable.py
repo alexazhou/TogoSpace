@@ -960,7 +960,15 @@ async def test_optional_enum_param_keeps_null_accepted() -> None:
 #: 两侧 flatten 后逐键比对 = 新增 `['get_room_info.tag']` / 删除 `[]` / 内容变更 `[]`。
 #: 工具数与 `required` 仍未变（`tag` 不是必填）。这句说明就是模型据以判断
 #: 「tag=CONTROL 能一步拿到自己的控制房」的唯一依据，属于「接口说明确实该变」。
-BASELINE_TEXT_DIGEST = "befde32fa803758e29e666ec4006816f1cce20439fbd0f256be4cc51719d99fd"
+#: #466：digest 变更（`befde32f…` → `54d775b1…`）—— 任务状态拆分 `WAIT_REVIEW`，
+#: 两处参数说明必须跟着变（否则模型不知道新状态存在 / 不知道它在依赖联动里也算「未完成」）：
+#:   1. `list_tasks.status` —— 有效值枚举 7 → 8（插入 `WAIT_REVIEW`）；
+#:   2. `update_task.depends_on` —— 「保持状态」集合补上 `WAIT_REVIEW`。
+#: **增量已实测为恰好 2 项**：基线树（`b48d0027`）跑同一套 `_text_digest` 口径得 `befde32f…`
+#: （与上一条常量逐字相同，探针可复现基点），交付树得 `54d775b1…`，两侧 flatten 后逐键比对 =
+#: 内容变更 2 项（上述两处）/ 新增 `[]` / 删除 `[]`。工具数 54、参数数 173、`required` 全部不变。
+#: 结构化快照 diff 同样只有这两个工具（`list_tasks.status.enum` 的插入位移算同一处变更）。
+BASELINE_TEXT_DIGEST = "54d775b13ad85614a510998e6c7b36eb1a3792bd129479a4f0f2b2fc68960ae2"
 
 
 def _text_digest() -> tuple[str, int, int]:

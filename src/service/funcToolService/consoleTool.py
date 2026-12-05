@@ -147,7 +147,7 @@ _HELP_OVERLAY: dict[str, tuple[str, ...]] = {
     "role rm": ("只能删除 USER 类型且当前未被任何成员使用的模板。",),
     "task ls": (
         "只列未完结任务（要含已完结请用 --status 显式列出，如 --status DONE,CANCELLED）。",
-        "状态：TODO / PENDING / IN_PROGRESS / ON_HOLD / REVIEWING / DONE / CANCELLED",
+        "状态：TODO / PENDING / IN_PROGRESS / WAIT_REVIEW / ON_HOLD / REVIEWING / DONE / CANCELLED",
         "省略 --view 时默认 holding（只看此刻接力棒在我手上的任务）；给了 --kw 且没给 --owner-id"
         "时默认 team；要显式指定用 --view holding / upcoming / participated / team。",
     ),

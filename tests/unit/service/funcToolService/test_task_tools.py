@@ -325,7 +325,8 @@ async def test_list_tasks_echoes_effective_limit_in_result(monkeypatch):
     assert res["limit"] == 50
 
 
-_ALL_STATES = ["TODO", "PENDING", "IN_PROGRESS", "ON_HOLD", "REVIEWING", "DONE", "CANCELLED"]
+# #466：`WAIT_REVIEW`（待验收）插在 `IN_PROGRESS` 之后、`ON_HOLD` 之前，与枚举声明顺序一致。
+_ALL_STATES = ["TODO", "PENDING", "IN_PROGRESS", "WAIT_REVIEW", "ON_HOLD", "REVIEWING", "DONE", "CANCELLED"]
 
 
 def _status_declared_types(schema: dict) -> set[str]:
@@ -341,8 +342,8 @@ def _status_declared_types(schema: dict) -> set[str]:
     return {item for item in declared or [] if isinstance(item, str)}
 
 
-def test_list_tasks_status_schema_is_array_with_seven_item_enum():
-    """`status` 导出 schema **必须带 enum**：`items.enum` 是 7 项、`type` 含 array。
+def test_list_tasks_status_schema_is_array_with_eight_item_enum():
+    """`status` 导出 schema **必须带 enum**：`items.enum` 是 8 项（#466 起 +`WAIT_REVIEW`）、`type` 含 array。
 
     ## 旧裁定的作废依据（必须写明，否则下一个人会把这次改动当成违规回潮）
 
@@ -352,7 +353,7 @@ def test_list_tasks_status_schema_is_array_with_seven_item_enum():
     变成什么由注解 + TypeAdapter 决定，所以断言改成**正面钉形态**。
 
     只断言 `type == array` 是不够的——`list[str]` 也能过，那样模型拿到的是
-    「任意字符串数组」，7 个合法值一个都没告诉它，等于本单要根治的问题没治。
+    「任意字符串数组」，8 个合法值一个都没告诉它，等于本单要根治的问题没治。
     所以这里**逐项断言 enum 的内容与顺序**（#222 硬检查项），并额外断言
     「`type` 声明里含 `array`」而不是恰等于某个字符串（`Optional[...]` 会多出 `null`）。
     """
