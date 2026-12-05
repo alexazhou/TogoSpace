@@ -51,32 +51,46 @@ function parseTime(value: string | null | undefined): number | null {
   return Number.isNaN(parsed) ? null : parsed;
 }
 
-/**
- * 段内比较：先按时间字段倒序（无值排末），再按 `room_id` 升序兜底。
- *
- * `field` 取 `last_message_time`（段 2/段 3）或 `pinned_at`（段 1）。
- * 段 1 的口径只写了 `pinned_at DESC`，同一时刻再用「最近消息」与 id 收出一个**全序**——
- * 否则 `Array.sort` 对相等元素的结果依赖引擎实现，界面顺序会随数据量抖动。
- */
-function compareInGroup<T extends RoomState>(a: T, b: T, field: 'pinned_at' | 'last_message_time'): number {
-  const left = parseTime(a[field]);
-  const right = parseTime(b[field]);
-  if (left !== right) {
-    if (left === null) return 1;
-    if (right === null) return -1;
-    return right - left;
+/** 时间字段倒序：有值在前、无值（null / undefined / 解析不出来）排末；两者同等时返回 0，交给上层兜底。 */
+function compareTimeDesc(
+  left: string | null | undefined,
+  right: string | null | undefined,
+): number {
+  const leftTime = parseTime(left);
+  const rightTime = parseTime(right);
+  if (leftTime === rightTime) {
+    return 0;
   }
-  return a.room_id - b.room_id;
+  if (leftTime === null) {
+    return 1;
+  }
+  if (rightTime === null) {
+    return -1;
+  }
+  return rightTime - leftTime;
 }
 
-/** 按「最近消息时间」倒序的段内比较（段 2 / 段 3）。 */
+/**
+ * 段 2 / 段 3：`last_message_time` 倒序 → `room_id` 升序兜底。
+ */
 function compareByLastMessage<T extends RoomState>(a: T, b: T): number {
-  return compareInGroup(a, b, 'last_message_time');
+  return compareTimeDesc(a.last_message_time, b.last_message_time) || (a.room_id - b.room_id);
 }
 
-/** 按「置顶时间」倒序的段内比较（段 1）。 */
+/**
+ * 段 1：`pinned_at` 倒序 → 段内「有消息的在前、无消息的排末」→ `room_id` 升序兜底。
+ *
+ * 中间那层不是多余的：口径里「段内无消息的排段末」没有把段 1 排除在外。
+ * 同一秒内置顶两间房时（或迁移/批量操作把 `pinned_at` 写成同一时刻），
+ * 只按 `room_id` 排会让「有消息的」被「无消息的」压住 —— 那与口径不符。
+ * 三层收出的才是**全序**，也避免 `Array.sort` 对相等元素依赖引擎实现。
+ */
 function compareByPinnedAt<T extends RoomState>(a: T, b: T): number {
-  return compareInGroup(a, b, 'pinned_at');
+  return (
+    compareTimeDesc(a.pinned_at, b.pinned_at)
+    || compareTimeDesc(a.last_message_time, b.last_message_time)
+    || (a.room_id - b.room_id)
+  );
 }
 
 /**

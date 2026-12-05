@@ -76,21 +76,35 @@ describe('sortRoomsForSidebar 三段排序', () => {
       room({ room_id: 3, last_message_time: '2025-12-01 10:00:00' }),
       room({ room_id: 9 }),
       room({ room_id: 1, last_message_time: '2025-12-02 10:00:00' }),
-      room({ room_id: 7, last_message_time: null }),
+      // 运行时可能收到 null（后端 `last_message_time` 是「该房最后一条消息的时间」，
+      // 没有消息时可以是 null）；公共类型当前声明为 `string | undefined`，这里刻意注入
+      // null 验证排序对「无值」的容错。不改公共类型：那会扩散到所有消费方，影响面大于收益。
+      room({ room_id: 7, last_message_time: null as unknown as string }),
     ];
 
     expect(ids(sortRoomsForSidebar(rooms, []))).toEqual([1, 3, 5, 7, 9]);
   });
 
-  it('置顶段内同样「无消息排末、再按 id 升序」', () => {
+  it('段1 内同样「有消息的在前、无消息排末」，再按 id 升序', () => {
+    // 数据刻意让「无消息的 id 更小」：这样「只按 id 排」会得到 [1,5,9]，
+    // 「有消息优先」会得到 [5,1,9] —— 两种实现结果不同，判据才有区分力。
     const rooms = [
-      room({ room_id: 4, pinned_at: '2025-12-02 10:00:00' }),
-      room({ room_id: 2, pinned_at: '2025-12-02 10:00:00', last_message_time: '2025-12-01 10:00:00' }),
-      room({ room_id: 6, pinned_at: '2025-12-02 10:00:00' }),
+      room({ room_id: 1, pinned_at: '2025-12-02 10:00:00' }),
+      room({ room_id: 5, pinned_at: '2025-12-02 10:00:00', last_message_time: '2025-12-01 10:00:00' }),
+      room({ room_id: 9, pinned_at: '2025-12-02 10:00:00' }),
     ];
 
-    // 三条同一置顶时刻：2 有消息排最前，4/6 无消息按 id 升序
-    expect(ids(sortRoomsForSidebar(rooms, []))).toEqual([2, 4, 6]);
+    expect(ids(sortRoomsForSidebar(rooms, []))).toEqual([5, 1, 9]);
+  });
+
+  it('段1 内多条消息时按最近消息倒序（置顶时刻相同的情况下）', () => {
+    const rooms = [
+      room({ room_id: 1, pinned_at: '2025-12-02 10:00:00', last_message_time: '2025-12-01 10:00:00' }),
+      room({ room_id: 2, pinned_at: '2025-12-02 10:00:00', last_message_time: '2025-12-03 10:00:00' }),
+      room({ room_id: 3, pinned_at: '2025-12-02 10:00:00', last_message_time: '2025-12-02 10:00:00' }),
+    ];
+
+    expect(ids(sortRoomsForSidebar(rooms, []))).toEqual([2, 3, 1]);
   });
 
   it('取消置顶（pinned_at 变 null）后回落，不再占据段 1', () => {
