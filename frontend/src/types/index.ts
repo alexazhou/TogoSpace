@@ -11,6 +11,19 @@ export type AgentActivityType =
   | 'unknown';
 export type AgentActivityStatus = 'started' | 'succeeded' | 'failed' | 'cancelled';
 export type RoomType = 'private' | 'group';
+
+/**
+ * 房间 `tags` 字段的取值（与 `RoomType` 正交：tags 是字符串数组，不是房间类型）。
+ *
+ * 注意：新增此常量时既有代码仍使用字面量（如 `'DEPT'`），取值与后端
+ * `constants.RoomTag` 保持一致；后续改动按需逐步改为引用本常量。
+ */
+export const ROOM_TAG = {
+  DEPT: 'DEPT',
+  CONTROL: 'CONTROL',
+} as const;
+
+export type RoomTag = (typeof ROOM_TAG)[keyof typeof ROOM_TAG];
 export type I18nText = Record<string, string>;
 export type EntityI18n = Record<string, I18nText>;
 

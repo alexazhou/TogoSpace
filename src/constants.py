@@ -130,6 +130,17 @@ class RoomType(EnhanceEnum):
     GROUP = auto()    # 多 Agent 自治群聊模式
 
 
+class RoomTag(EnhanceEnum):
+    """房间 `tags` 字段的取值（与 `RoomType` 正交：tags 是字符串数组，不是房间类型）。
+
+    注意：新增此枚举时既有代码仍使用字符串字面量（如 `"DEPT"`），口径与枚举值一致；
+    后续改动按需逐步改为引用枚举，不在此次范围内。
+    """
+
+    DEPT = "DEPT"        # 部门公共房间：由部门树管理，禁止重命名/删除
+    CONTROL = "CONTROL"  # Operator 与某个 Agent 的私聊控制房
+
+
 class SpecialAgent(EnhanceEnum):
     SYSTEM = -2    # 系统消息发送者
     OPERATOR = -1  # 人类操作者虚拟身份
