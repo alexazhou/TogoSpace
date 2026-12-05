@@ -376,3 +376,33 @@ textarea {
   background: var(--settings-table-row-hover);
 }
 
+/* ==== 可点击 Agent 头像的 hover「浮起」（会话列表 / 消息流共用） ==== */
+/* 头像本身是独立热区（点它去 Agent 状态页，点所在的行去对话），所以 hover 时让它
+   从行里浮起来：描边 + 上浮 + 投影，而不是跟着行一起改底色。
+   两处用同一套反馈，避免各写一份后慢慢走形。
+
+   描边为什么用 outline 且往里收：头像是 PNG，画面自己就带了一圈 ~1px 的半透明描边
+   （生成素材时烤进像素里的，不是 CSS 边框）。用 `box-shadow: 0 0 0 2px` 画外圈的话，
+   高亮圈在盒子外面，盒子边缘那 1px 像素描边就露在外面，看起来像「圈和头像之间有空隙」。
+   改成 outline + 负 offset 后，2px 高亮正好压在盒子最外侧 2px 上，把素材自带的描边盖住，
+   圈直接贴着画面里的底色。 */
+.avatar-lift {
+  cursor: pointer;
+  transition: transform 120ms ease, box-shadow 120ms ease;
+}
+
+.avatar-lift:hover,
+.avatar-lift:focus-visible {
+  z-index: 1;
+  transform: translateY(-2px) scale(1.06);
+  outline: 2px solid var(--interactive-focus-border);
+  outline-offset: -1px;
+  box-shadow: 0 4px 12px color-mix(in srgb, var(--text-primary) 20%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .avatar-lift {
+    transition: none;
+  }
+}
+

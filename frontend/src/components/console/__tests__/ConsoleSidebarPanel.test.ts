@@ -151,7 +151,7 @@ describe('ConsoleSidebarPanel', () => {
     expect(aliceCarolCard.find('.room-meta').exists()).toBe(true);
 
     // 点击单聊头像只打开 Agent 详情，不触发切房间
-    await bobCard.find('.room-avatar-clickable').trigger('click');
+    await bobCard.find('[data-testid="room-agent-avatar"]').trigger('click');
     expect(wrapper.emitted('selectAgent')).toEqual([[2]]);
     expect(wrapper.emitted('selectRoom')).toBeUndefined();
 

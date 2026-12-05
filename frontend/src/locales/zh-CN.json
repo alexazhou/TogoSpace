@@ -39,7 +39,8 @@
     "fullscreen": "全屏",
     "exitFullscreen": "退出全屏",
     "on": "开启",
-    "off": "关闭"
+    "off": "关闭",
+    "viewAgentStatus": "查看 {name} 的状态"
   },
   "language": {
     "switcher": "切换语言",
@@ -353,8 +354,7 @@
     "pinned": "已置顶",
     "movePinUp": "上移",
     "movePinDown": "下移",
-    "membersCount": "{count} 人",
-    "viewAgentStatus": "查看 {name} 的状态"
+    "membersCount": "{count} 人"
   },
   "message": {
     "noMessage": "暂无消息"

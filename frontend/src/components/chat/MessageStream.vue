@@ -119,6 +119,18 @@ function resolveSenderAgentId(senderId: number): number | null {
   return resolveSenderProfile(senderId) ? senderId : null;
 }
 
+/** 头像只有指向 Agent 时才可点：点它去 Agent 状态页，点消息本身才是别的去处。 */
+function senderAvatarClickable(senderId: number): boolean {
+  return resolveSenderAgentId(senderId) !== null;
+}
+
+/** 可点击头像的悬停提示：说清「点它会去哪儿」，而不是只重复名字。 */
+function senderAvatarHint(senderId: number): string | undefined {
+  return senderAvatarClickable(senderId)
+    ? t('common.viewAgentStatus', { name: resolveSenderDisplayName(senderId) })
+    : undefined;
+}
+
 function handleSenderAvatarClick(senderId: number): void {
   const agentId = resolveSenderAgentId(senderId);
   if (agentId === null) {
@@ -405,9 +417,10 @@ onBeforeUnmount(() => {
           <template v-if="bubbleSide(message.sender_id) === 'left'">
             <img
               class="sender-avatar"
-              :class="{ 'sender-avatar--clickable': resolveSenderAgentId(message.sender_id) !== null }"
+              :class="{ 'avatar-lift': senderAvatarClickable(message.sender_id) }"
               :src="getAgentAvatarUrl(resolveSenderStableName(message.sender_id))"
               :alt="`${resolveSenderDisplayName(message.sender_id)} avatar`"
+              :title="senderAvatarHint(message.sender_id)"
               @click="handleSenderAvatarClick(message.sender_id)"
             />
             <span class="sender" :style="{ color: senderColor(resolveSenderStableName(message.sender_id)) }">
@@ -436,9 +449,10 @@ onBeforeUnmount(() => {
             </span>
             <img
               class="sender-avatar"
-              :class="{ 'sender-avatar--clickable': resolveSenderAgentId(message.sender_id) !== null }"
+              :class="{ 'avatar-lift': senderAvatarClickable(message.sender_id) }"
               :src="getAgentAvatarUrl(resolveSenderStableName(message.sender_id))"
               :alt="`${resolveSenderDisplayName(message.sender_id)} avatar`"
+              :title="senderAvatarHint(message.sender_id)"
               @click="handleSenderAvatarClick(message.sender_id)"
             />
           </template>
@@ -570,8 +584,12 @@ onBeforeUnmount(() => {
   background: color-mix(in srgb, var(--surface-elevated) 84%, var(--border-default) 16%);
 }
 
-.sender-avatar--clickable {
-  cursor: pointer;
+/* 可点击头像的 hover「浮起」走全局 `.avatar-lift`（与会话列表共用同一套）。
+   这里只把高亮圈再往里收 1px：消息流头像是 `<img>` 且自带 1px CSS 边框，全局的 -1px
+   刚够盖住这层边框，素材自带的 1px 画面描边还会露在圈和画面之间；收到 -2px 才贴得住。 */
+.sender-avatar.avatar-lift:hover,
+.sender-avatar.avatar-lift:focus-visible {
+  outline-offset: -2px;
 }
 
 .time {

@@ -39,7 +39,8 @@
     "fullscreen": "Fullscreen",
     "exitFullscreen": "Exit fullscreen",
     "on": "On",
-    "off": "Off"
+    "off": "Off",
+    "viewAgentStatus": "View {name} status"
   },
   "language": {
     "switcher": "Switch language",
@@ -353,8 +354,7 @@
     "pinned": "Pinned",
     "movePinUp": "Move up",
     "movePinDown": "Move down",
-    "membersCount": "{count} members",
-    "viewAgentStatus": "View {name} status"
+    "membersCount": "{count} members"
   },
   "message": {
     "noMessage": "No messages"

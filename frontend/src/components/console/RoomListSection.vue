@@ -205,7 +205,7 @@ function handlePrivateAvatarClick(agent: AgentInfo): void {
 
 /**
  * 切换置顶。卡片本身是 `<button>`，内部不能再嵌 `<button>`，
- * 所以用 `role="button"` 的 span（与 `room-avatar-clickable` 同一套做法），
+ * 所以用 `role="button"` 的 span（与可点击头像 `.avatar-lift` 同一套做法），
  * 并 `@click.stop` 阻止冒泡到卡片的「选中房间」。
  */
 function handleTogglePin(room: RoomState): void {
@@ -266,11 +266,11 @@ function handleMovePin(room: RoomState, delta: number): void {
               <div class="room-avatar-slot">
                 <span
                   v-if="privateRoomAgent(room)"
-                  class="room-avatar-wrap room-avatar-clickable"
+                  class="room-avatar-wrap avatar-lift"
                   role="button"
                   tabindex="0"
-                  :title="t('room.viewAgentStatus', { name: displayName(privateRoomAgent(room)!) })"
-                  :aria-label="t('room.viewAgentStatus', { name: displayName(privateRoomAgent(room)!) })"
+                  :title="t('common.viewAgentStatus', { name: displayName(privateRoomAgent(room)!) })"
+                  :aria-label="t('common.viewAgentStatus', { name: displayName(privateRoomAgent(room)!) })"
                   data-testid="room-agent-avatar"
                   @click.stop="handlePrivateAvatarClick(privateRoomAgent(room)!)"
                   @keydown.enter.stop.prevent="handlePrivateAvatarClick(privateRoomAgent(room)!)"
@@ -612,30 +612,13 @@ function handleMovePin(room: RoomState, delta: number): void {
   pointer-events: none;
 }
 
-.room-avatar-clickable {
-  cursor: pointer;
-  transition: transform 120ms ease, box-shadow 120ms ease;
-}
-
-/* 私聊行里，头像和卡片是两个不同的去处：头像 → Agent 状态页，卡片 → 进入对话。
-   所以头像 hover 要「浮出卡片」而不是跟着卡片一起亮：上浮 + 外描边 + 投影，
-   看上去像一个独立的按钮，而不是卡片的装饰。 */
-.room-avatar-clickable:hover,
-.room-avatar-clickable:focus-visible {
-  outline: none;
-  z-index: 1;
-  transform: translateY(-2px) scale(1.06);
-  box-shadow:
-    inset 0 0 0 1px color-mix(in srgb, var(--border-strong) 28%, transparent),
-    0 0 0 2px var(--interactive-focus-border),
-    0 4px 12px color-mix(in srgb, var(--text-primary) 20%, transparent);
-}
+/* 私聊行的头像 hover「浮起」走全局 `.avatar-lift`（见 src/style.css，消息流共用同一套）。 */
 
 /* 指针落到头像上时整张卡片不再点亮：否则头像看起来就是卡片的一部分，
    两个热区在视觉上是同一块，用户根本不会意识到点哪里去往不同地方。
    选中态不受影响 —— 选中的是房间，不该随悬停变化。 */
-.room-card:has(.room-avatar-clickable:hover):not(.selected),
-.room-card:has(.room-avatar-clickable:focus-visible):not(.selected) {
+.room-card:has(.avatar-lift:hover):not(.selected),
+.room-card:has(.avatar-lift:focus-visible):not(.selected) {
   background: transparent;
   box-shadow: none;
 }
@@ -1049,8 +1032,7 @@ function handleMovePin(room: RoomState, delta: number): void {
 @media (prefers-reduced-motion: reduce) {
   .room-pin-toggle,
   .room-pin-mark,
-  .room-pin-action,
-  .room-avatar-clickable {
+  .room-pin-action {
     transition: none;
   }
 }
