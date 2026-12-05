@@ -353,7 +353,7 @@ function handleMovePin(room: RoomState, delta: number): void {
                       <svg viewBox="0 0 24 24" aria-hidden="true">
                         <path
                           fill="currentColor"
-                          d="M9 3h6v2h-1v5.6l3 3V15h-4v6h-2v-6H7v-1.4l3-3V5H9V3Z"
+                          d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3Z"
                         />
                       </svg>
                     </span>
@@ -375,7 +375,7 @@ function handleMovePin(room: RoomState, delta: number): void {
                         <svg viewBox="0 0 24 24" aria-hidden="true">
                           <path
                             fill="currentColor"
-                            d="M9 3h6v2h-1v5.6l3 3V15h-4v6h-2v-6H7v-1.4l3-3V5H9V3Z"
+                            d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3Z"
                           />
                         </svg>
                       </span>
@@ -395,7 +395,7 @@ function handleMovePin(room: RoomState, delta: number): void {
                           <svg viewBox="0 0 24 24" aria-hidden="true">
                             <path
                               fill="currentColor"
-                              d="M9 3h6v2h-1v5.6l3 3V15h-4v6h-2v-6H7v-1.4l3-3V5H9V3Z"
+                              d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3Z"
                             />
                             <path
                               d="M4 3.6L20.4 20"
@@ -775,11 +775,16 @@ function handleMovePin(room: RoomState, delta: number): void {
   box-shadow: inset 0 0 0 1px var(--room-card-border-active);
 }
 
+/* 表头一行三块：标题 / 置顶图钉 / 时间戳。
+   不能用 baseline：图钉是 20px 的方形热区、内部只有 svg 没有文字，baseline 会退回成
+   「盒子底边」，于是整枚图钉被挂到文字基线之上（比时间高半格），行高也被它从 ~16px 撑到 ~23px。
+   改成 center 后，20px 的图钉热区与 `.room-head-right`（内部同样是 center）的中心对齐，
+   图钉的视觉中心与时间文本中心落在同一条横轴上。 */
 .room-head {
   display: flex;
   justify-content: space-between;
   gap: 8px;
-  align-items: baseline;
+  align-items: center;
   min-width: 0;
 }
 
@@ -899,8 +904,9 @@ function handleMovePin(room: RoomState, delta: number): void {
 }
 
 /* #475 置顶标记：一枚**无边框、无底色**的图钉（原来带圆角方框 + 底色的那个已被 Operator 否掉）。
-   颜色仍走 warning（「被钉住」的语义色），但视觉重量与同行的状态圆点、时间戳相当 ——
-   不再为「可点」造一个框：可点区域由外层的 cluster 承担。 */
+   颜色走中性灰（`--text-secondary`，与时间戳、未置顶时的置顶入口同一级），
+   整条置顶区不出现任何彩色 —— 「已置顶」靠图钉本身表意，不靠颜色强调。
+   视觉重量与同行的状态圆点、时间戳相当，不再为「可点」造一个框：可点区域由外层的 cluster 承担。 */
 .room-pin-mark {
   display: inline-flex;
   align-items: center;
@@ -908,7 +914,7 @@ function handleMovePin(room: RoomState, delta: number): void {
   flex: 0 0 auto;
   width: 18px;
   height: 18px;
-  color: color-mix(in srgb, var(--state-warning) 86%, var(--text-primary) 14%);
+  color: var(--text-secondary);
   transition: opacity 120ms ease;
 }
 
@@ -931,7 +937,7 @@ function handleMovePin(room: RoomState, delta: number): void {
 }
 
 .room-pin-cluster:focus-visible {
-  box-shadow: 0 0 0 2px color-mix(in srgb, var(--state-warning) 45%, transparent 55%);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--text-secondary) 45%, transparent 55%);
 }
 
 /* 展开态默认不占位：收起时宽度就是一枚图钉，列表常态不变吵。 */
@@ -951,7 +957,8 @@ function handleMovePin(room: RoomState, delta: number): void {
   display: inline-flex;
 }
 
-/* 三个操作同一套尺寸与色板：不再「灰色细箭头 + 金色图钉」混搭（Operator 明确点名观感割裂）。 */
+/* 三个操作同一套尺寸与色板：不再「灰色细箭头 + 金色图钉」混搭（Operator 明确点名观感割裂）。
+   现在整组一律中性灰，hover / 聚焦只提亮不染色。 */
 .room-pin-action {
   display: inline-flex;
   align-items: center;
@@ -971,12 +978,12 @@ function handleMovePin(room: RoomState, delta: number): void {
 
 .room-pin-action:hover,
 .room-pin-action:focus-visible {
-  background: color-mix(in srgb, var(--state-warning) 14%, transparent 86%);
-  color: color-mix(in srgb, var(--state-warning) 86%, var(--text-primary) 14%);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent 92%);
+  color: var(--text-primary);
 }
 
 .room-pin-action:focus-visible {
-  outline: 2px solid color-mix(in srgb, var(--state-warning) 60%, transparent 40%);
+  outline: 2px solid color-mix(in srgb, var(--text-secondary) 70%, transparent 30%);
   outline-offset: -1px;
 }
 
@@ -1015,8 +1022,8 @@ function handleMovePin(room: RoomState, delta: number): void {
 
 .room-pin-toggle:hover,
 .room-pin-toggle:focus-visible {
-  background: color-mix(in srgb, var(--state-warning) 14%, transparent 86%);
-  color: color-mix(in srgb, var(--state-warning) 86%, var(--text-primary) 14%);
+  background: color-mix(in srgb, var(--text-primary) 8%, transparent 92%);
+  color: var(--text-primary);
 }
 
 /* 无障碍：动效敏感者不要过渡。 */
