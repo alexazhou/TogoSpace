@@ -52,10 +52,17 @@ v3 将每个任务抽象为一条**有序节点链** `[节点 0, 节点 1, ..., 
 | `PENDING` | 前置依赖任务（`depends_on`）尚未全部 `DONE`，接力棒尚未发出（依赖满足后系统自动转为 `TODO`） |
 | `TODO` | 任务就绪，等待节点 `0` 负责人认领接棒（**认领前创建人可取消或自由编排**） |
 | `IN_PROGRESS` | 接力棒当前停留在 **`EXECUTION` 类型节点**且已开工 |
-| `REVIEWING` | 接力棒当前停留在 **`REVIEW` 类型节点** |
+| `WAIT_REVIEW` | 接力棒已交到 **`REVIEW` 类型节点**、但审核人**尚未认领**（待验收）｜#466 |
+| `REVIEWING` | 接力棒停留在 **`REVIEW` 类型节点**且审核人**已认领**（验收中）｜#466 后语义收窄 |
 | `ON_HOLD` | 当前持棒人因外部阻塞暂停接力（恢复后回到原节点原状态） |
 | `DONE` | 最后一个节点交棒完成，工作流结束（终态） |
 | `CANCELLED` | 任务被取消，工作流终止（终态） |
+
+> **#466 订正（2026-12-05，Operator 定案）**：原表只有 `REVIEWING` 一个值，同时承担「待验收（交棒未认领）」
+> 与「验收中（已认领）」，导致「认领验收」在时间线上渲染成 `待验收 → 待验收`。现拆成
+> `WAIT_REVIEW`（待验收）与 `REVIEWING`（验收中）：**`REVIEWING` 的值不变、语义收窄**，
+> 新增 `WAIT_REVIEW`。`PENDING` / `ON_HOLD` / `CANCELLED` 的判定规则不变。
+> 存量数据由迁移 `0026_split_review_statuses.sql` 按当前节点真值分流回填。
 
 #### 状态判定规则（顶层 `status` 与节点 `stage_status`）
 
@@ -66,7 +73,10 @@ v3 将每个任务抽象为一条**有序节点链** `[节点 0, 节点 1, ..., 
    - **取消**：$\rightarrow$ `CANCELLED`。
    - **前进（`advance`）/ 打回（`reject`）/ 从搁置恢复**：
      - 若从最后一个节点完成 `advance` $\rightarrow$ `DONE`；
-     - 否则看**接力棒最终落脚的那个节点类型**：落到 `EXECUTION` 节点 $\rightarrow$ `IN_PROGRESS`；落到 `REVIEW` 节点 $\rightarrow$ `REVIEWING`。
+     - 否则看**接力棒最终落脚的那个节点**（类型 + 是否已认领，见 `_status_from_stages`）：
+       落到 `EXECUTION` 节点 $\rightarrow$ `IN_PROGRESS`（未认领为 `TODO`）；
+       落到 `REVIEW` 节点且**审核人已认领**（节点 `ACTIVE`）$\rightarrow$ `REVIEWING`；
+       落到 `REVIEW` 节点但**尚未认领**（节点 `READY`）$\rightarrow$ `WAIT_REVIEW`（待验收，｜#466）。
 2. **节点局部 `stage_status` 如何联动**：
    - 处于当前游标之前的节点（`< current_stage`）：`APPROVED`
    - 当前持棒节点（`== current_stage`）：`ACTIVE`（当任务流转至 `DONE` 时，所有节点均变为 `APPROVED`）
@@ -112,7 +122,8 @@ flowchart LR
    - **搁置（`ON_HOLD`）**：当前持棒人遇到外部阻塞时可暂停；恢复时仍由该节点继续。
    - **取消（`CANCELLED`）**：
      - **任务被认领之前**（`PENDING` / `TODO`）：仅**创建人**有权取消。
-     - **任务被认领之后**（`IN_PROGRESS` / `REVIEWING` / `ON_HOLD`）：创建人不可再直接取消，仅**当前持棒人**有权取消。
+     - **任务被认领之后**（`IN_PROGRESS` / `WAIT_REVIEW` / `REVIEWING` / `ON_HOLD`）：创建人不可再直接取消，仅**当前持棒人**有权取消
+       （#466 后 `WAIT_REVIEW` 也属于「已认领过」的在途态；该判定读的是节点真值 `_is_claimed`，与顶层状态值无关）。
 5. **节点动态调整规则（基于 `node_type` 防作弊）**：
    - **认领之前（`PENDING` / `TODO`）**：创建人可自由增、删、改未开始的节点。
    - **认领之后**：
@@ -294,7 +305,7 @@ flowchart LR
 
 > 现状（2026-11-16）：下列 5 条**均已落地**（清单保持原样未勾选，它是当时的验收约定）—— ①状态映射：`constants.py:304-319` + `taskService._resolve_status_for_stage`；②打回/防跳过：`invalid_reject_target`(`taskService.py:412`)、`reject_note_required`(`:1176`)；③`REVIEW` 不可删：`cannot_remove_review_stage`(`:1343`)；④权限：`not_current_stage_owner`(`:1143`)、`creator_cannot_cancel_after_claim`(`:1730`)；⑤待办无噪音：`gtAgentTaskManager.get_first_active_task` 已按 `current_owner_id` 收紧（review_notes S-5）。逐条依据见 `shared/docs-align/report.md` §3（V1-V6）。
 
-- [ ] **单棒推进与状态映射**：处于 `EXECUTION` 节点时状态为 `IN_PROGRESS`（未认领为 `TODO`/`PENDING`），处于 `REVIEW` 节点时为 `REVIEWING`；末节点 `advance` 进入 `DONE`。
+- [ ] **单棒推进与状态映射**：处于 `EXECUTION` 节点时状态为 `IN_PROGRESS`（未认领为 `TODO`/`PENDING`），处于 `REVIEW` 节点时为 `REVIEWING`（#466 后：未认领为 `WAIT_REVIEW`、已认领为 `REVIEWING`）；末节点 `advance` 进入 `DONE`。
 - [ ] **任意节点打回与防跳过**：节点 $k$ 可成功打回至 $0 \dots k-1$ 任意节点，打回至 $\ge k$ 或在节点 `0` 打回必须被拒绝；返工后必须逐级 `advance`，不可跳过中间节点。
 - [ ] **节点类型保护**：认领后删除未开始的 `EXECUTION` 节点成功；删除任何 `REVIEW` 节点必须被拒绝。
 - [ ] **极简权限隔离**：非当前持棒人调用 `advance` / `reject` / `ON_HOLD` 必须被拒绝；创建人仅在 `PENDING` / `TODO` 状态可取消，认领后取消必须被拒绝。

@@ -21,6 +21,8 @@
 1. **四层架构边界**：严格遵循 `controller -> service -> dal -> model -> util`，所有工作流校验、权限判定与状态计算全部收口在 `taskService`（单一口径）。
 2. **关系表承载节点 + 主表冗余游标**：节点链采用独立表 `agent_task_stages` 存储以支持 SQL 索引查询与结构化调整；主表 `agent_tasks` 冗余 `current_stage` 与 `current_owner_id`，确保列表检索无须多表复杂计算即可走索引。
 3. **不可变事件流（Append-Only）**：`agent_task_events` 仅追加不修改，新增 `action_type`、`from_stage`、`to_stage` 字段以消除同态流转（如 `REVIEWING → REVIEWING`）的语义歧义。
+   #466 后同态流转的范围进一步收窄：顶层拆出 `WAIT_REVIEW`（待验收）后，`REVIEWING → REVIEWING` 只可能是
+   「审核节点之间自环」（棒回到原审核人、节点仍 `ACTIVE`）⇒ 保持 `REVIEWING` 是对的；`WAIT_REVIEW` **不会**出现在自环里。
 4. **事务原子性与事件总线后置**：状态变更、节点局部状态更新、事件写入必须在同一数据库事务内完成；WebSocket 广播（`TASK_EVENT_APPENDED`、`TASK_CHANGED`）必须在事务提交后发布。
 
 ---
@@ -84,11 +86,16 @@ erDiagram
 
 顶层 `TaskStatus` 保持不变，新增以下 3 个枚举（继承 `EnhanceEnum`）：
 
+> **#466 订正（2026-12-05）**：上面的「顶层 `TaskStatus` 保持不变」**只在 v3 引入时成立**。此后顶层状态新增
+> 一个值 `WAIT_REVIEW`（`TaskStatus.WAIT_REVIEW = "WAIT_REVIEW"`，待验收：棒交到 `REVIEW` 节点、审核人未认领），
+> 同时 `REVIEWING` 的值不变、语义收窄为「验收中（已认领）」。加值不改旧值 —— `TaskStatus` 是字符串值枚举、
+> DB 无 `status` CHECK 约束，故不需要做值映射。
+
 ```python
 class StageNodeType(EnhanceEnum):
     """工作流节点类型。"""
     EXECUTION = "EXECUTION"  # 执行节点（映射状态 IN_PROGRESS）
-    REVIEW    = "REVIEW"     # 审核节点（映射状态 REVIEWING，认领后不可删）
+    REVIEW    = "REVIEW"     # 审核节点（READY→WAIT_REVIEW / ACTIVE→REVIEWING，认领后不可删）
 
 
 class StageStatus(EnhanceEnum):
@@ -180,6 +187,15 @@ class TaskEventAction(EnhanceEnum):
 引入纯函数 `_resolve_status_for_stage(node_type: StageNodeType) -> TaskStatus`：
 - `StageNodeType.EXECUTION` $\rightarrow$ `TaskStatus.IN_PROGRESS`
 - `StageNodeType.REVIEW` $\rightarrow$ `TaskStatus.REVIEWING`
+
+> **#466 订正（2026-12-05）**：该函数只管**已认领**（当前节点 `ACTIVE`）的情形 —— 它的两个入参里没有
+> 「认领与否」，所以不能单独承担派生。完整派生在 `_status_from_stages(stages)`：
+> `全链 APPROVED ⇒ DONE`；`当前节点 ACTIVE ⇒ _resolve_status_for_stage(node_type)`；
+> `当前节点 READY 且是 REVIEW ⇒ WAIT_REVIEW`（待验收）；其余（`READY` 的 EXECUTION / `WAITING`）⇒ `TODO`。
+> `_resolve_status_for_stage` 里 `REVIEW → REVIEWING` 这行**不因 #466 改动**（它说的就是「已认领的审核节点」），
+> 但任何新增派生入口都必须走 `_status_from_stages`，否则两处口径会分裂。
+> 另：`_effective_cursor` 的「顶层状态与节点类型不符 ⇒ 当脏数据纠偏」条件已放宽为
+> `status in (WAIT_REVIEW, REVIEWING)`，否则 `WAIT_REVIEW` 会被当成异常纠掉。
 
 ### 4.2 `update_task` 统一调度管线
 
@@ -288,11 +304,16 @@ flowchart TD
 ## 7. 测试策略
 
 1. **单元测试（`tests/unit/`）**：
-   - `taskService` 状态机全路径覆盖：`TODO → IN_PROGRESS → REVIEWING(1) → REVIEWING(2) → DONE`；
+   - `taskService` 状态机全路径覆盖：`TODO → IN_PROGRESS → REVIEWING(1) → REVIEWING(2) → DONE`
+     （#466 后为 `TODO →(认领) IN_PROGRESS →(交棒) WAIT_REVIEW →(认领) REVIEWING →(交棒) WAIT_REVIEW →(认领) REVIEWING → DONE`，
+     见 `tests/integration/test_task_workflow_v3/test.py::TestFullChain::test_full_advance_chain_reaches_done`）；
    - `reject` 边界测试：打回到 `0`（变 `IN_PROGRESS`）、打回到 `1..k-1`（保持 `REVIEWING`）、打回至 `>= k` 报错、节点 `0` 打回报错、打回后尝试跳过中间节点验证；
    - 权限矩阵测试：认领前/后创建人取消权限差异、非持棒人越权拒绝、删除 `EXECUTION` 节点成功 vs 删除 `REVIEW` 节点被拒；
    - v2 兼容参数映射测试（`new_status="REVIEWING"` / `"DONE"` / `"IN_PROGRESS"`、`reviewer_id`）。
 2. **集成与迁移测试（`tests/integration/` & `tests/lifecycle/`）**：
    - `0022` 迁移脚本对存量 `TODO`/`IN_PROGRESS`/`REVIEWING`/`DONE` 任务的幂等回填验证；
+   - `0026` 迁移脚本（#466）把存量 `REVIEWING` 按当前节点真值分流（`ACTIVE` 保持、`READY`/`WAITING` 翻 `WAIT_REVIEW`）
+     与事件时间线语义订正（`to_status` 除 `CLAIM` 外全翻、`from_status` 只翻 `CLAIM`）的幂等验证，
+     见 `tests/lifecycle/migrate/test_migration_0026.py`；
    - `list_tasks` 默认精准过滤 vs `include_upcoming=True` 联合查询验证；
    - 依赖任务 `depends_on` 在多级工作流末节点 `advance` 至 `DONE` 后的自动推进验证。
