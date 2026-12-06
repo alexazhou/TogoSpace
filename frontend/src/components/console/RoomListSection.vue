@@ -381,33 +381,10 @@ function handleMovePin(room: RoomState, delta: number): void {
                           />
                         </svg>
                       </span>
-                      <!-- 展开态：取消置顶 / 上移 / 下移。三者同一套尺寸与色板，不再「灰箭头 + 金图钉」混搭。 -->
+                      <!-- 展开态：上移 / 下移 / 取消置顶。三者同一套尺寸与色板，不再「灰箭头 + 金图钉」混搭。
+                           顺序按使用频率和代价排：先调顺序（可逆、hover 过来多半是想挪位置），
+                           把「取消置顶」这种一次性、会丢状态的动作用放最右，避免误触。 -->
                       <span class="room-pin-actions" data-testid="room-pin-actions">
-                        <span
-                          class="room-pin-action"
-                          role="button"
-                          tabindex="0"
-                          :title="t('room.unpinRoom')"
-                          :aria-label="t('room.unpinRoom')"
-                          data-testid="room-pin-unpin"
-                          @click.stop="handleTogglePin(room)"
-                          @keydown.enter.stop.prevent="handleTogglePin(room)"
-                          @keydown.space.stop.prevent="handleTogglePin(room)"
-                        >
-                          <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <path
-                              fill="currentColor"
-                              d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3Z"
-                            />
-                            <path
-                              d="M4 3.6L20.4 20"
-                              fill="none"
-                              stroke="currentColor"
-                              stroke-width="2"
-                              stroke-linecap="round"
-                            />
-                          </svg>
-                        </span>
                         <span
                           class="room-pin-action"
                           :class="{ 'is-disabled': !canMoveUp(room) }"
@@ -440,6 +417,31 @@ function handleMovePin(room: RoomState, delta: number): void {
                         >
                           <svg viewBox="0 0 24 24" aria-hidden="true">
                             <path fill="currentColor" d="M12 20l-7-8.5h4.4V4h5.2v7.5H19L12 20Z" />
+                          </svg>
+                        </span>
+                        <span
+                          class="room-pin-action"
+                          role="button"
+                          tabindex="0"
+                          :title="t('room.unpinRoom')"
+                          :aria-label="t('room.unpinRoom')"
+                          data-testid="room-pin-unpin"
+                          @click.stop="handleTogglePin(room)"
+                          @keydown.enter.stop.prevent="handleTogglePin(room)"
+                          @keydown.space.stop.prevent="handleTogglePin(room)"
+                        >
+                          <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path
+                              fill="currentColor"
+                              d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3Z"
+                            />
+                            <path
+                              d="M4 3.6L20.4 20"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="2"
+                              stroke-linecap="round"
+                            />
                           </svg>
                         </span>
                       </span>
