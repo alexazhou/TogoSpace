@@ -304,54 +304,61 @@ function selectFilter(filter: TaskFilter): void {
       <p v-else-if="filteredTasks.length === 0" class="mx-hint">{{ t('agent.taskFilterEmpty') }}</p>
 
       <template v-else>
-        <section v-if="openTasks.length > 0" class="mx-tasks__group">
-          <h2 class="mx-tasks__group-title">{{ t('agent.taskListActiveCount', { count: openTasks.length }) }}</h2>
-          <ul class="mx-tasks">
-            <li v-for="task in visibleOpen" :key="task.id">
-              <MobileTaskRow
-                :task="task"
-                :owner="ownerLabel(task)"
-                :avatar-url="avatarOf(task)"
-                @open="openTask(task)"
-              />
-            </li>
-          </ul>
-          <button
-            v-if="openRemaining > 0"
-            type="button"
-            class="mx-tasks__more"
-            @click="showMoreOpen"
-          >
-            {{ t('agent.taskListShowMore', { count: openRemaining }) }}
-          </button>
+        <!-- 两个分组都渲染：某组为空时在**该组内**说「暂无」，不在两组之间说一句会与另一组行数矛盾的话 -->
+        <section class="mx-tasks__group">
+          <h2 class="mx-tasks__group-title">{{ t('agent.taskListOpenCount', { count: openTasks.length }) }}</h2>
+          <p v-if="openTasks.length === 0" class="mx-tasks__group-empty">
+            {{ t('agent.taskListActiveEmpty') }}
+          </p>
+          <template v-else>
+            <ul class="mx-tasks">
+              <li v-for="task in visibleOpen" :key="task.id">
+                <MobileTaskRow
+                  :task="task"
+                  :owner="ownerLabel(task)"
+                  :avatar-url="avatarOf(task)"
+                  @open="openTask(task)"
+                />
+              </li>
+            </ul>
+            <button
+              v-if="openRemaining > 0"
+              type="button"
+              class="mx-tasks__more"
+              @click="showMoreOpen"
+            >
+              {{ t('agent.taskListShowMore', { count: openRemaining }) }}
+            </button>
+          </template>
         </section>
 
-        <p v-if="openTasks.length === 0" class="mx-tasks__all-done">
-          {{ t('agent.taskFilterNoTasksDone') }}
-        </p>
-
-        <section v-if="closedTasks.length > 0" class="mx-tasks__group">
+        <section class="mx-tasks__group">
           <h2 class="mx-tasks__group-title">
             {{ t('agent.taskListClosedCount', { count: closedTasks.length }) }}
           </h2>
-          <ul class="mx-tasks">
-            <li v-for="task in visibleClosed" :key="task.id">
-              <MobileTaskRow
-                :task="task"
-                :owner="ownerLabel(task)"
-                :avatar-url="avatarOf(task)"
-                @open="openTask(task)"
-              />
-            </li>
-          </ul>
-          <button
-            v-if="closedRemaining > 0"
-            type="button"
-            class="mx-tasks__more"
-            @click="showMoreClosed"
-          >
-            {{ t('agent.taskListShowMore', { count: closedRemaining }) }}
-          </button>
+          <p v-if="closedTasks.length === 0" class="mx-tasks__group-empty">
+            {{ t('agent.taskListClosedEmpty') }}
+          </p>
+          <template v-else>
+            <ul class="mx-tasks">
+              <li v-for="task in visibleClosed" :key="task.id">
+                <MobileTaskRow
+                  :task="task"
+                  :owner="ownerLabel(task)"
+                  :avatar-url="avatarOf(task)"
+                  @open="openTask(task)"
+                />
+              </li>
+            </ul>
+            <button
+              v-if="closedRemaining > 0"
+              type="button"
+              class="mx-tasks__more"
+              @click="showMoreClosed"
+            >
+              {{ t('agent.taskListShowMore', { count: closedRemaining }) }}
+            </button>
+          </template>
         </section>
 
         <p v-if="truncated" class="mx-tasks__truncated">
@@ -444,8 +451,10 @@ function selectFilter(filter: TaskFilter): void {
   background: var(--surface-panel-muted);
 }
 
-.mx-tasks__all-done {
-  margin: 12px 16px 18px;
+/* 组内空态：只在该组自己的标题下面说「暂无」，与另一组的行数不冲突 */
+.mx-tasks__group-empty {
+  margin: 0;
+  padding: 10px 16px 14px;
   color: var(--text-tertiary);
   font-size: 0.84rem;
 }
