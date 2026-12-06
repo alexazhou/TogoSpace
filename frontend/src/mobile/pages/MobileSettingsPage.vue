@@ -7,37 +7,71 @@ import { getToken } from '../../authStore';
 import { teams } from '../../teamStore';
 import { displayName } from '../../utils';
 import { getAgentAvatarUrl } from '../../avatar';
+import { connectionState } from '../../appUiState';
+import { isRealtimeConnected } from '../../realtime/wsClient';
 import { useMobileRuntime } from '../composables/useMobileRuntime';
 import { useMobileAuth } from '../composables/useMobileAuth';
-import { useMobileTheme, type MobileThemeMode } from '../composables/useMobileTheme';
+import { useMobileTheme, type MobileThemeMode, type ResolvedThemeMode } from '../composables/useMobileTheme';
 import SettingsSection from '../components/settings/SettingsSection.vue';
+import SettingsRow from '../components/settings/SettingsRow.vue';
+import SettingsTeamCard from '../components/settings/SettingsTeamCard.vue';
+import SettingsThemeShortcut from '../components/settings/SettingsThemeShortcut.vue';
 import SettingsOptionGroup, { type SettingsOption } from '../components/settings/SettingsOptionGroup.vue';
 import SettingsTeamList from '../components/settings/SettingsTeamList.vue';
 import SettingsAccountCard from '../components/settings/SettingsAccountCard.vue';
 import SettingsToast from '../components/settings/SettingsToast.vue';
 
 /**
- * 手机端「设置」tab（#503）。
+ * 手机端「设置」tab。
  *
- * 四组设置全部接的是**既有机制**，没有为设置页另造一套：
- * - 语言：`api/config.ts: setLanguage()` → `POST /config/language.json`（后端 `configUtil.set_language`
- *   写进 setting.json）+ 本地 `i18n.global.locale`。刷新后 `main.ts` 的 `syncLanguageFromBackend()`
- *   从同一个 setting.json 读回，所以「切完立即变 + 刷新不丢」是同一条链的两个端点。
- * - 主题：`useMobileTheme()`，存储键与 PC 共用 `theme-mode`，只切 `data-theme`（tokens.css 靠它选调色板）。
- * - 团队：`useMobileRuntime().switchTeam()`，写偏好 + 拉新团队的成员与房间，不重连 WS。
- * - 账号：`useMobileAuth()`，退出即清 token（`authStore`）→ `MobileApp` 自动回登录页。
+ * #503 建立能力（语言 / 主题 / 团队 / 账号 / 版本），#507 按参考设计图改**承载形态**：
+ * 顶部团队卡片 + 3 个分组标头 + 行式入口（图标 + 名称 + 当前值 + 箭头），语言与主题
+ * 从「分段选择器铺在首页」改成「点行进入页内二级选择层」。能力一条没变，也没有新增后端。
  *
- * 不做的事：PC/Tauri 专属项（预设色板、窗口控制、模型服务管理）一律不列——那些在本单边界外，
- * 列出来就是「改了也不生效」的装饰控件。
+ * 三件事的机制来源（与 #503 相同，未另造一套）：
+ * - 语言：`api/config.ts: setLanguage()` → `POST /config/language.json`（后端写 setting.json）+ 本地 locale；
+ *   刷新后由 `main.ts` 的 `syncLanguageFromBackend()` 读回。
+ * - 主题：`useMobileTheme()`，手机独立键 `mobile-theme-mode`（三态），只切 `data-theme`。
+ * - 团队：`useMobileRuntime().switchTeam()`，写偏好 + 重拉该团队数据，不重连 WS。
+ * - 账号：`useMobileAuth()`，退出 = 清 token + 整页重载（理由见 `logout()` 注释）。
+ *
+ * 二级层**不新增路由**（`router.ts` 冻结）：用页内 `panel` 状态切换，返回按钮回到首页。
  */
 const { t, locale } = useI18n();
 const { teamId, switchTeam } = useMobileRuntime();
 const { authRequired, signOut } = useMobileAuth();
-const { mode: themeMode, setMode: setThemeMode } = useMobileTheme();
+const { mode: themeMode, isDark, setMode: setThemeMode } = useMobileTheme();
 
 const operatorAvatar = getAgentAvatarUrl('operator');
 
-// ── 反馈（标准 6）：每次操作给一句可见结果，失败给可读原因，不静默 ──
+// ── 页内二级层（不新增路由）──
+type Panel = 'root' | 'theme' | 'language' | 'team' | 'account';
+const panel = ref<Panel>('root');
+
+const panelTitle = computed(() => {
+  switch (panel.value) {
+    case 'theme':
+      return t('settings.theme.title');
+    case 'language':
+      return t('settings.language.title');
+    case 'team':
+      return t('settings.team.title');
+    case 'account':
+      return t('settings.account.title');
+    default:
+      return '';
+  }
+});
+
+function openPanel(next: Exclude<Panel, 'root'>): void {
+  panel.value = next;
+}
+
+function closePanel(): void {
+  panel.value = 'root';
+}
+
+// ── 反馈（#503 标准 6 沿用）：每次操作给一句可见结果，失败给可读原因，不静默 ──
 const notice = ref<{ message: string; tone: 'info' | 'success' | 'error' } | null>(null);
 let noticeTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -63,12 +97,16 @@ function reasonOf(error: unknown): string {
   return error instanceof Error && error.message ? error.message : String(error);
 }
 
-// ── 语言（标准 1）──
+// ── 语言 ──
 const languageOptions = computed<SettingsOption[]>(() => [
   { value: 'zh-CN', label: t('language.zhCN') },
   { value: 'en', label: 'English' },
 ]);
 const languageBusy = ref(false);
+
+const languageValue = computed(() => (
+  locale.value === 'en' ? 'English' : t('language.zhCN')
+));
 
 async function chooseLanguage(value: string): Promise<void> {
   if (!isAppLocale(value) || value === locale.value || languageBusy.value) {
@@ -81,6 +119,7 @@ async function chooseLanguage(value: string): Promise<void> {
     await setLanguage(value);
     locale.value = value;
     showNotice(t('settings.feedback.language', { name: label }));
+    closePanel();
   } catch (error) {
     console.error('[mobile][settings] set language failed', error);
     showNotice(t('settings.feedback.languageFailed', { reason: reasonOf(error) }), 'error');
@@ -89,28 +128,65 @@ async function chooseLanguage(value: string): Promise<void> {
   }
 }
 
-// ── 主题（标准 2）──
+// ── 主题 ──
 const themeOptions = computed<SettingsOption[]>(() => [
   { value: 'light', label: t('settings.theme.light') },
   { value: 'dark', label: t('settings.theme.dark') },
   { value: 'system', label: t('settings.theme.system') },
 ]);
 
-function chooseTheme(value: string): void {
-  if (value !== 'light' && value !== 'dark' && value !== 'system') {
-    return;
-  }
-  const next = value as MobileThemeMode;
+/** 当前实际生效的两态（`system` 模式下由 OS 决定）——快捷按钮用它标出「实际是哪一档」。 */
+const resolvedTheme = computed<ResolvedThemeMode>(() => (isDark.value ? 'dark' : 'light'));
+
+const themeValue = computed(() => (
+  themeMode.value === 'light'
+    ? t('settings.theme.light')
+    : themeMode.value === 'dark'
+      ? t('settings.theme.dark')
+      : t('settings.theme.system')
+));
+
+const themeShortcutLabel = computed(() => t('settings.theme.shortcut', { name: themeValue.value }));
+
+function themeLabelOf(mode: MobileThemeMode): string {
+  return themeOptions.value.find((option) => option.value === mode)?.label ?? mode;
+}
+
+function applyTheme(next: MobileThemeMode): void {
   if (next === themeMode.value) {
     return;
   }
   setThemeMode(next);
-  const label = themeOptions.value.find((option) => option.value === value)?.label ?? value;
-  showNotice(t('settings.feedback.theme', { name: label }));
+  showNotice(t('settings.feedback.theme', { name: themeLabelOf(next) }));
 }
 
-// ── 团队（标准 3）──
+function chooseTheme(value: string): void {
+  if (value !== 'light' && value !== 'dark' && value !== 'system') {
+    return;
+  }
+  applyTheme(value as MobileThemeMode);
+  closePanel();
+}
+
+/**
+ * 快捷按钮的循环顺序：明 → 暗 → 跟随系统 → 明。
+ * 三态都走到，用户点两下就能看出「跟随系统」存在，不用进二级层才知道有这一档。
+ */
+const THEME_CYCLE: MobileThemeMode[] = ['light', 'dark', 'system'];
+
+function toggleThemeShortcut(): void {
+  const index = THEME_CYCLE.indexOf(themeMode.value);
+  const next = THEME_CYCLE[(index + 1) % THEME_CYCLE.length] ?? 'light';
+  applyTheme(next);
+}
+
+// ── 团队 ──
 const teamBusyId = ref<number | null>(null);
+
+const activeTeamName = computed(() => {
+  const team = teams.value.find((item) => item.id === teamId.value) ?? null;
+  return team ? displayName(team) : '';
+});
 
 async function chooseTeam(nextTeamId: number): Promise<void> {
   if (nextTeamId === teamId.value || teamBusyId.value !== null) {
@@ -122,6 +198,7 @@ async function chooseTeam(nextTeamId: number): Promise<void> {
   try {
     await switchTeam(nextTeamId);
     showNotice(t('settings.feedback.team', { name: label }));
+    closePanel();
   } catch (error) {
     console.error('[mobile][settings] switch team failed', error);
     showNotice(t('settings.feedback.teamFailed', { reason: reasonOf(error) }), 'error');
@@ -130,14 +207,47 @@ async function chooseTeam(nextTeamId: number): Promise<void> {
   }
 }
 
-const activeTeamName = computed(() => {
-  const team = teams.value.find((item) => item.id === teamId.value) ?? null;
-  return team ? displayName(team) : '';
+// ── 团队卡片：主机 + 真实连接状态 ──
+/**
+ * 主机与端口取自 `location.host`：就是浏览器当前实际访问的地址（生产/局域网/反代后各是各的），
+ * 不是写死的常量。
+ */
+const hostLabel = computed(() => (typeof window === 'undefined' ? '' : window.location.host));
+
+/**
+ * 连接状态映射（**不使用任何默认"已连接"**）：
+ * - `connected` 仅当 `isRealtimeConnected()` 为真（socket 已 open 且已收到鉴权确认）；
+ * - `offline` 仅当 `connectionState === 'disconnected'`（连接已断且不在重连中）；
+ * - 其余（`connecting` / `reconnecting` / `waiting_reconnect`，以及尚未建立连接的初始态）算 `connecting`。
+ *
+ * 注意 `appUiState.connectionState` 的初值是 `'connected'`（PC 侧的历史默认），所以**不能**直接拿它
+ * 当「已连接」用；这里以 `isRealtimeConnected()` 为准，正是为了不把初始态误报成绿点。
+ */
+const connectionStatus = computed<'connected' | 'connecting' | 'offline'>(() => {
+  if (isRealtimeConnected()) {
+    return 'connected';
+  }
+  return connectionState.value === 'disconnected' ? 'offline' : 'connecting';
 });
 
-// ── 账号（标准 4）──
+const connectionText = computed(() => {
+  switch (connectionStatus.value) {
+    case 'connected':
+      return t('settings.connection.connected');
+    case 'offline':
+      return t('settings.connection.offline');
+    default:
+      return t('settings.connection.connecting');
+  }
+});
+
+// ── 账号 ──
 const identityTitle = computed(() => (
   authRequired.value ? t('settings.account.tokenAuth') : t('settings.account.noAuth')
+));
+
+const accountValue = computed(() => (
+  authRequired.value ? t('settings.account.signedIn') : t('settings.account.noAuth')
 ));
 
 const tokenMask = computed(() => {
@@ -171,78 +281,172 @@ function logout(): void {
   }
 }
 
-// ── 版本（标准 5）──
+// ── 版本 & 模型服务状态（同一份 `/system/status.json`）──
 const appVersion = ref('');
 const versionFailed = ref(false);
+const modelConfigured = ref<boolean | null>(null);
+const defaultModelName = ref('');
+
+const modelValue = computed(() => {
+  if (modelConfigured.value === null) {
+    return '';
+  }
+  if (!modelConfigured.value) {
+    return t('settings.modelStatus.notConfigured');
+  }
+  return defaultModelName.value
+    ? t('settings.modelStatus.configured', { model: defaultModelName.value })
+    : t('settings.modelStatus.configured', { model: '-' });
+});
 
 onMounted(async () => {
   try {
     const status = await getSystemStatus();
     appVersion.value = status.version ?? '';
     versionFailed.value = !appVersion.value;
+    // `initialized` 是后端「是否已配置可用 LLM 服务」的权威布尔量
+    // （`configUtil.is_initialized()`），不是从提示文案里猜的。
+    modelConfigured.value = status.initialized === true;
+    defaultModelName.value = status.default_llm_server ?? '';
   } catch (error) {
     console.error('[mobile][settings] load system status failed', error);
     versionFailed.value = true;
+    modelConfigured.value = null;
   }
 });
 </script>
 
 <template>
-  <section class="mx-page">
-    <header class="mx-page__header">
+  <section class="mx-page" :class="{ 'mx-page--detail': panel !== 'root' }">
+    <!-- 二级层：返回按钮 + 该面板标题 -->
+    <header v-if="panel !== 'root'" class="mx-page__header mx-page__header--detail">
+      <button type="button" class="mx-back" :aria-label="t('common.back')" @click="closePanel">
+        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
+          <path d="M14.5 5.5 8 12l6.5 6.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+      </button>
+      <h1 class="mx-page__title mx-page__title--detail">{{ panelTitle }}</h1>
+    </header>
+
+    <!-- 首页：标题 + 主题快捷按钮 -->
+    <header v-else class="mx-page__header">
       <div class="mx-page__title-block">
         <h1 class="mx-page__title">{{ t('settings.title') }}</h1>
-        <p v-if="activeTeamName" class="mx-page__subtitle">{{ activeTeamName }}</p>
       </div>
+      <SettingsThemeShortcut
+        class="mx-page__theme-shortcut"
+        :mode="themeMode"
+        :resolved="resolvedTheme"
+        :label="themeShortcutLabel"
+        @toggle="toggleThemeShortcut"
+      />
     </header>
 
     <div class="mx-page__body">
-      <SettingsSection :title="t('settings.account.title')">
-        <SettingsAccountCard
-          :avatar-url="operatorAvatar"
-          :title="identityTitle"
-          :details="accountDetails"
-          :can-logout="authRequired === true"
-          @logout="logout"
+      <!-- ── 二级层内容 ── -->
+      <template v-if="panel === 'theme'">
+        <SettingsSection :hint="t('settings.theme.hint')">
+          <SettingsOptionGroup :model-value="themeMode" :options="themeOptions" @select="chooseTheme" />
+        </SettingsSection>
+      </template>
+
+      <template v-else-if="panel === 'language'">
+        <SettingsSection :hint="t('settings.language.hint')">
+          <SettingsOptionGroup
+            :model-value="String(locale)"
+            :options="languageOptions"
+            :disabled="languageBusy"
+            @select="chooseLanguage"
+          />
+        </SettingsSection>
+      </template>
+
+      <template v-else-if="panel === 'team'">
+        <SettingsSection :hint="t('settings.team.hint')">
+          <SettingsTeamList
+            :teams="teams"
+            :active-id="teamId"
+            :busy-id="teamBusyId"
+            @select="chooseTeam"
+          >
+            <template #meta="{ team }">
+              {{ team.id === teamId ? t('settings.team.current') : '' }}
+            </template>
+          </SettingsTeamList>
+        </SettingsSection>
+      </template>
+
+      <template v-else-if="panel === 'account'">
+        <SettingsSection>
+          <SettingsAccountCard
+            :avatar-url="operatorAvatar"
+            :title="identityTitle"
+            :details="accountDetails"
+            :can-logout="authRequired === true"
+            @logout="logout"
+          />
+        </SettingsSection>
+      </template>
+
+      <!-- ── 首页 ── -->
+      <template v-else>
+        <SettingsTeamCard
+          :team-name="activeTeamName"
+          :host="hostLabel"
+          :status="connectionStatus"
+          :status-text="connectionText"
+          :placeholder="t('settings.team.empty')"
+          :busy="teamBusyId !== null"
+          @select="openPanel('team')"
         />
-      </SettingsSection>
 
-      <SettingsSection :title="t('settings.language.title')" :hint="t('settings.language.hint')">
-        <SettingsOptionGroup
-          :model-value="String(locale)"
-          :options="languageOptions"
-          :disabled="languageBusy"
-          @select="chooseLanguage"
-        />
-      </SettingsSection>
+        <SettingsSection :title="t('settings.section.appearance')">
+          <SettingsRow
+            icon="appearance"
+            :label="t('settings.theme.title')"
+            :value="themeValue"
+            @select="openPanel('theme')"
+          />
+          <SettingsRow
+            icon="language"
+            tone="green"
+            :label="t('settings.language.title')"
+            :value="languageValue"
+            :disabled="languageBusy"
+            @select="openPanel('language')"
+          />
+        </SettingsSection>
 
-      <SettingsSection :title="t('settings.theme.title')" :hint="t('settings.theme.hint')">
-        <SettingsOptionGroup :model-value="themeMode" :options="themeOptions" @select="chooseTheme" />
-      </SettingsSection>
+        <SettingsSection :title="t('settings.section.ai')">
+          <!-- 参考图该组的三项（LLM Providers & API Keys / Default Model / Agent Sandbox & Runtime）
+               本轮#507 明确不做；这里只放一行**只读**的真实状态，不可点、无箭头。 -->
+          <SettingsRow
+            icon="server"
+            tone="violet"
+            :label="t('settings.modelStatus.title')"
+            :value="modelValue"
+            :interactive="false"
+          />
+        </SettingsSection>
 
-      <SettingsSection :title="t('settings.team.title')" :hint="t('settings.team.hint')">
-        <SettingsTeamList
-          :teams="teams"
-          :active-id="teamId"
-          :busy-id="teamBusyId"
-          @select="chooseTeam"
-        >
-          <!-- 行右侧已用标签表达「已停用 / 切换中 / 当前」，这里只给当前团队补一行副标题，
-               避免同一行出现两次「已停用」。 -->
-          <template #meta="{ team }">
-            {{ team.id === teamId ? t('settings.team.current') : '' }}
-          </template>
-        </SettingsTeamList>
-      </SettingsSection>
-
-      <SettingsSection :title="t('settings.general.version')">
-        <div class="mx-version">
-          <span class="mx-version__label">{{ t('settings.general.version') }}</span>
-          <span class="mx-version__value" :class="{ 'is-failed': versionFailed }">
-            {{ appVersion || t('common.notSet') }}
-          </span>
-        </div>
-      </SettingsSection>
+        <SettingsSection :title="t('settings.section.system')">
+          <SettingsRow
+            icon="account"
+            tone="amber"
+            :label="t('settings.account.title')"
+            :value="accountValue"
+            @select="openPanel('account')"
+          />
+          <SettingsRow
+            icon="version"
+            tone="gray"
+            :label="t('settings.general.version')"
+            :value="appVersion || t('common.notSet')"
+            :value-tone="versionFailed ? 'danger' : 'muted'"
+            :interactive="false"
+          />
+        </SettingsSection>
+      </template>
     </div>
 
     <SettingsToast v-if="notice" :message="notice.message" :tone="notice.tone" />
@@ -250,26 +454,14 @@ onMounted(async () => {
 </template>
 
 <style scoped>
-.mx-version {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 52px;
-  padding: 0 14px;
-  font-size: 0.94rem;
+/* 标题行右侧的快捷按钮：靠右推，不与标题块抢宽度 */
+.mx-page__theme-shortcut {
+  margin-left: auto;
 }
 
-.mx-version__label {
-  color: var(--text-primary);
-}
-
-.mx-version__value {
-  color: var(--text-tertiary);
-  font-size: 0.84rem;
-}
-
-.mx-version__value.is-failed {
-  color: var(--text-danger-strong);
+/* 团队卡片不属于任何分组（参考图里它独立在分组之上），而 `SettingsSection` 的首个分组
+   `margin-top` 是 0，所以间距由卡片自己补，避免卡片与「外观与通用」标头贴在一起。 */
+.mx-page__body > .mx-set-teamcard {
+  margin-bottom: 18px;
 }
 </style>
