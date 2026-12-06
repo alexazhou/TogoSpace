@@ -300,6 +300,10 @@
     "taskDetailLoadFailed": "Failed to load task detail; showing list data.",
     "taskDependencyItem": "{title} ({status})",
     "taskDependencyDeleted": "{title} (deleted)",
+    "taskListOpenCount": "{count} in progress",
+    "taskListClosedCount": "{count} closed",
+    "taskListShowMore": "Show more ({count} left)",
+    "taskListTruncated": "Showing the latest {limit} tasks only",
     "taskEventKind": {
       "create": "Created",
       "snapshot": "Migrated snapshot",
