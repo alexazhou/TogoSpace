@@ -175,35 +175,32 @@ def _read_desktop_params(env: Mapping[str, str] | None = None) -> DesktopParams:
 def _apply_desktop_overrides(params: DesktopParams) -> bool:
     """在已加载的 AppConfig 上应用桌面模式强制项。
 
-    - `bind_host`：**桌面形态的缺省值是 127.0.0.1，显式配置优先**（#487，Operator 2026-12-06 定）：
-      - 配置文件里**没写** `bind_host`（新装 = 模板不含该键）⇒ 只监听本机，
-        即「装完默认不对局域网开放」；
-      - 配置文件里**写了** ⇒ 按用户的值走：写 `0.0.0.0` 即对局域网开放（手机经
-        `http://<本机局域网IP>:<port>/mobile.html` + 托盘「复制访问 Token」登录），
-        写 `127.0.0.1` 即关掉对外监听；
-      - 写了但是空串/空白 ⇒ 配置损坏，回落 127.0.0.1 并告警
-        （Tornado 的 `listen(address="")` 语义是「监听全部网卡」，不能让坏配置静默开放）。
-
-      **为什么不改 `configTypes.py` 的全局默认**：那个 `bind_host="0.0.0.0"` 同时服务
-      Docker / 服务器形态（容器外访问依赖它）。桌面形态的差异化只落在本入口，
-      全局默认与非桌面形态行为一律不变。
+    - `bind_host`：**以配置文件为准**。默认值摆在模板里（`config_template.json` 写的是
+      `"bind_host": "127.0.0.1"`，新装即只监听本机）；用户改成 `0.0.0.0` 就对局域网开放
+      （手机经 `http://<本机局域网IP>:<port>/mobile.html` + 托盘「复制访问 Token」登录）。
+      这里**不再有「按形态推断默认值」的逻辑**，只保留一条坏配置保护：缺项或空串时回落
+      `127.0.0.1` 并告警 —— Tornado 的 `listen(address="")` 语义是「监听全部网卡」，
+      不能让一份写坏的配置静默把端口开到局域网。
     - `bind_port` 仍取外壳传入的端口（只影响本次进程，不落盘）。
     - `auth.enabled` / `auth.token` 需要落盘，浏览器访问同一后端时也使用同一 token。
       桌面模式**始终**强制开启鉴权，与 `bind_host` 取值无关。
+
+    注：容器形态的 `0.0.0.0` 默认值由 **Dockerfile 在镜像构建期**改模板得到（#489），
+    与这里无关；本函数只在 `TOGOSPACE_DESKTOP=1` 时被调用。
 
     Returns:
         是否写回了 setting.json（只有鉴权项确实变化时才写，避免每次启动都改文件）。
     """
     setting = configUtil.get_app_config().setting
 
-    explicit = "bind_host" in getattr(setting, "model_fields_set", set())
     configured_host = (getattr(setting, "bind_host", "") or "").strip()
-    if not explicit:
-        # 新装/未配置：桌面形态默认只监听本机（模板不再写 bind_host，见 #487）
-        setting.bind_host = FALLBACK_BIND_HOST
-    elif not configured_host:
+    explicit = "bind_host" in getattr(setting, "model_fields_set", set())
+    if not explicit or not configured_host:
+        # 正常路径是「配置里有这一项」（模板已写明 127.0.0.1）。走到这里说明配置被删了这项
+        # 或写了空串：按坏配置处理，回落回环，而不是让模型默认值 0.0.0.0 静默对外。
         _logger.warning(
-            "[桌面] setting.json 的 bind_host 为空，回落 %s（空串会让 HTTP 服务监听全部网卡）",
+            "[桌面] 配置里缺少有效的 bind_host（%s），回落 %s；如需手机/局域网访问请显式设为 0.0.0.0",
+            "该键不存在" if not explicit else "值为空",
             FALLBACK_BIND_HOST,
         )
         setting.bind_host = FALLBACK_BIND_HOST

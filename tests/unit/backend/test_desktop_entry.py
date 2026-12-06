@@ -149,7 +149,7 @@ class TestApplyDesktopOverrides:
         return changed, update_setting
 
     def test_absent_bind_host_defaults_to_loopback(self, monkeypatch):
-        """新装（模板不带 bind_host）⇒ 桌面版只监听 127.0.0.1，不对局域网开放。"""
+        """配置里被删掉该项（坏配置）⇒ 桌面版回落 127.0.0.1，而不是走模型默认 0.0.0.0。"""
         setting = self._setting(monkeypatch, bind_port=8180)
         # 前提必须在 apply 之前查：pydantic 的字段赋值本身也会把该字段记进 model_fields_set
         assert "bind_host" not in setting.model_fields_set, "前提：这一项没被显式配置"
@@ -180,7 +180,8 @@ class TestApplyDesktopOverrides:
             self._apply(monkeypatch)
 
         assert setting.bind_host == "127.0.0.1"
-        assert any("bind_host 为空" in record.message for record in caplog.records), caplog.text
+        assert any("bind_host" in record.message for record in caplog.records), caplog.text
+        assert any("0.0.0.0" in record.message for record in caplog.records), "告警要告诉用户怎么开"
 
     def test_auth_is_forced_even_with_wildcard_bind(self, monkeypatch):
         """对局域网开放时鉴权仍必须强制开启（交付标准第 3 条）。"""
@@ -203,12 +204,11 @@ class TestApplyDesktopOverrides:
         update_setting.assert_not_called()
 
 
-def test_config_template_does_not_pin_bind_host():
-    """新装模板不得写死 `bind_host`（#487 的落点前提）。
+def test_config_template_declares_loopback_default():
+    """模板必须**明写** `bind_host: 127.0.0.1`（#489，Operator 要求默认值看得见）。
 
-    模板一旦写了 `0.0.0.0`，桌面形态会把它当成「用户显式配置」照单全收，等于新装即对
-    局域网开放。非桌面形态（Docker/服务器）不受影响：它取的是 `SettingConfig` 的默认值
-    `0.0.0.0`，与模板是否写这一项无关。
+    反过来说：#487 那种「模板删掉这一行、由入口按 `model_fields_set` 推断默认值」的做法不要了——
+    默认值要摆在配置里，用户打开模板就能看到并改。
     """
     import json
     from pathlib import Path
@@ -216,7 +216,32 @@ def test_config_template_does_not_pin_bind_host():
     template_path = Path(desktopEntry.appPaths.ASSETS_DIR) / "config_template.json"
     template = json.loads(template_path.read_text(encoding="utf-8"))
 
-    assert "bind_host" not in template, f"模板不允许写 bind_host：{template.get('bind_host')!r}"
+    assert template.get("bind_host") == "127.0.0.1", f"模板默认值应为 127.0.0.1，实际 {template.get('bind_host')!r}"
+
+
+def test_dockerfile_overrides_bind_host_at_build_time():
+    """Docker 的 `0.0.0.0` 必须在**镜像构建期**改模板得到，不能靠启动时强改（#489）。
+
+    这一条是静态守门：真实验证由「build 镜像 + 起容器 + 宿主机访问 + 重启两次值不变」承担
+    （见 `shared/489-交付报告-二部开发.md`）。这里只钉住三件事：
+      1. Dockerfile 里确实有一条 `sed` 把模板的 127.0.0.1 换成 0.0.0.0；
+      2. 紧跟一条 `grep` 自校验（模板行将来被改动能构建失败，而不是静默丢覆盖）；
+      3. 这段位于 `COPY assets/` 之后、`ENTRYPOINT` 之前的镜像构建段（不是 CMD 里的运行时命令）。
+    """
+    from pathlib import Path
+
+    repo_root = Path(desktopEntry.appPaths.ASSETS_DIR).parent
+    dockerfile = (repo_root / "Dockerfile").read_text(encoding="utf-8")
+
+    run_block_at = dockerfile.find("sed -i")
+    assert run_block_at != -1, "Dockerfile 缺少构建期 sed 覆盖"
+    block = dockerfile[run_block_at:run_block_at + 400]
+    assert "127\\.0\\.0\\.1" in block or "127.0.0.1" in block, block
+    assert "0.0.0.0" in block, block
+    assert "grep -q" in block, f"缺少自校验：{block}"
+
+    assert dockerfile.find("COPY assets/") < run_block_at, "必须在 COPY assets/ 之后改，否则改的是空文件"
+    assert run_block_at < dockerfile.find("ENTRYPOINT"), "必须在 ENTRYPOINT 之前（构建期），不能落到运行时"
 
 
 class TestStdinProbe:

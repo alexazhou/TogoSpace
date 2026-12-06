@@ -48,7 +48,7 @@
 | `default_room_max_rounds` | int | `100` | 房间默认最大轮次，`<= 0` 表示不限轮次 |
 | `db_path` | string | 自动 | 数据库文件路径 |
 | `workspace_root` | string | 自动 | 团队默认工作目录根路径 |
-| `bind_host` | string | `"0.0.0.0"`（桌面版缺省 `"127.0.0.1"`） | HTTP 服务监听地址；桌面版可改 `0.0.0.0` 供手机/局域网访问 |
+| `bind_host` | string | `"127.0.0.1"`（Docker 镜像内为 `"0.0.0.0"`） | HTTP 服务监听地址；`0.0.0.0` = 对局域网开放（手机访问需要） |
 | `bind_port` | int | `8180` | HTTP 服务监听端口 |
 | `auto_check_update` | bool | `true` | 启动时自动检查更新 |
 | `auto_vision_fallback` | bool | `true` | 主模型不支持视觉时自动调用视觉模型识别图片（视觉模型兜底） |
@@ -229,18 +229,21 @@ API 鉴权配置，用于保护后端接口：
 
 ## 本地监听地址与端口
 
-默认监听地址是 `0.0.0.0`，默认端口是 `8180`。
+默认监听地址是 `127.0.0.1`（只监听本机），默认端口是 `8180`。
+
+如需对局域网开放（例如手机访问桌面版），把 `bind_host` 改成 `0.0.0.0`：
+`"bind_host": "0.0.0.0"`；想收回来就改回 `127.0.0.1`。改完重启生效。
 
 如需手动指定端口，在 `setting.json` 顶层添加或修改 `bind_port`，例如：`"bind_port": 9000`。
 
-如需同时指定监听地址，可一并设置 `bind_host`，例如：`"bind_host": "127.0.0.1"`。
-
+> **Docker 镜像**：镜像在**构建期**已把模板里的这个默认值改成了 `0.0.0.0`（容器外要能访问），
+> 所以容器内首次启动生成的 `setting.json` 里就是 `0.0.0.0`。你在容器里改成 `127.0.0.1`
+> 会一直生效，不会被重启打回。
+>
 > **桌面应用模式**：由 Togobot 桌面外壳拉起时（`TOGOSPACE_DESKTOP=1`），`auth.enabled` 始终强制为
 > `true` 并使用外壳生成的访问 token（托盘菜单「复制访问 Token」可取到）。`bind_host` **以本文件为准**：
-> 本文件没写时桌面版只监听 `127.0.0.1`（新装默认，不对局域网开放）；写 `"bind_host": "0.0.0.0"`
-> 即对局域网开放，手机用 `http://<本机局域网IP>:<bind_port>/mobile.html` + 该 token 访问；
-> 想关掉就改回 `127.0.0.1`。`bind_host` / `bind_port` 只在本次进程内生效（不写回本文件），
-> `auth` 会写回本文件。
+> 写 `"bind_host": "0.0.0.0"` 即对局域网开放，手机用 `http://<本机局域网IP>:<bind_port>/mobile.html`
+> + 该 token 访问。`bind_host` / `bind_port` 只在本次进程内生效（不写回本文件），`auth` 会写回本文件。
 
 ---
 
@@ -294,7 +297,7 @@ Default Location:
 | `default_room_max_rounds` | int | `100` | Default max rounds per room. `<= 0` = unlimited. |
 | `db_path` | string | auto | Database file path. |
 | `workspace_root` | string | auto | Default workspace root for teams. |
-| `bind_host` | string | `"0.0.0.0"` (`"127.0.0.1"` by default in desktop app) | HTTP service bind host. Desktop app: set to `0.0.0.0` to allow phone / LAN access. |
+| `bind_host` | string | `"127.0.0.1"` (`"0.0.0.0"` inside the Docker image) | HTTP service bind host. `0.0.0.0` = expose to LAN (needed for phone access). |
 | `bind_port` | int | `8180` | HTTP service bind port. |
 | `auto_check_update` | bool | `true` | Auto-check updates on startup. |
 | `auto_vision_fallback` | bool | `true` | Auto vision-model fallback when the main model lacks vision capability. |
@@ -475,16 +478,20 @@ Example:
 
 ## Local Bind Host and Port
 
-Default bind host is `0.0.0.0`, default port is `8180`.
+Default bind host is `127.0.0.1` (loopback only), default port is `8180`.
+
+To expose it to the LAN (e.g. phone access to the desktop app), set `"bind_host": "0.0.0.0"`;
+set it back to `127.0.0.1` to close it again. Restart to apply.
 
 To specify a port, add `bind_port` at the top level: `"bind_port": 9000`.
 
-To also specify a host: `"bind_host": "127.0.0.1"`.
-
+> **Docker image**: the image changes this default to `0.0.0.0` **at build time** (so the container
+> is reachable from the host), so the `setting.json` generated on first run inside the container
+> already says `0.0.0.0`. If you change it to `127.0.0.1` inside the container, it stays that way —
+> it is not overwritten on restart.
+>
 > **Desktop app mode** (`TOGOSPACE_DESKTOP=1`): `auth.enabled` is always forced to `true` with a
-> shell-generated token (copy it from the tray menu). `bind_host` follows this file: if the key is
-> absent the desktop app listens on `127.0.0.1` only (fresh install default); set
+> shell-generated token (copy it from the tray menu). `bind_host` follows this file: set
 > `"bind_host": "0.0.0.0"` to expose it to the LAN so a phone can open
-> `http://<host-lan-ip>:<bind_port>/mobile.html` with that token; set it back to `127.0.0.1` to turn
-> LAN access off. `bind_host` / `bind_port` only affect the current process (not written back);
-> `auth` is written back.
+> `http://<host-lan-ip>:<bind_port>/mobile.html` with that token.
+> `bind_host` / `bind_port` only affect the current process (not written back); `auth` is written back.

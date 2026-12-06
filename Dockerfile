@@ -99,6 +99,15 @@ COPY src/ ${TOGOSPACE_HOME}/src/
 
 # 复制资源文件
 COPY assets/ ${TOGOSPACE_HOME}/assets/
+
+# 容器形态需要在容器外可访问：**在镜像构建期**把模板里的默认监听地址一次性改成 0.0.0.0。
+# 为什么必须在构建期做（不能在启动时强改）：用户可能把容器里的 setting.json 改成
+# 127.0.0.1 来收紧暴露面，启动期覆盖会把它每次重启打回（#489 明确禁止的写法）。
+# 末尾的 grep 是自校验：模板里那行将来若被改名/改值，构建会直接失败，而不是静默不带这层覆盖。
+RUN sed -i 's/"bind_host": *"127\.0\.0\.1"/"bind_host": "0.0.0.0"/' \
+        ${TOGOSPACE_HOME}/assets/config_template.json \
+    && grep -q '"bind_host": "0\.0\.0\.0"' ${TOGOSPACE_HOME}/assets/config_template.json
+
 COPY requirements.txt ${TOGOSPACE_HOME}/requirements.txt
 
 # 复制前端构建产物
