@@ -105,7 +105,7 @@ describe('mobile 任务页 · 列表', () => {
     const { wrapper, t } = await mountPage();
 
     const text = wrapper.text();
-    expect(text).toContain(t('agent.taskListOpenCount', { count: 2 }));
+    expect(text).toContain(t('agent.taskListActiveCount', { count: 2 }));
     expect(text).toContain(t('agent.taskListClosedCount', { count: 2 }));
     expect(text).toContain(t('console.taskSummary', { count: 4 }));
     expect(text).toContain('在做的事');
@@ -233,5 +233,135 @@ describe('mobile 任务页 · 详情（路由级）', () => {
     expect(text).toContain('详情会挂的任务'); // 列表快照垫屏
     expect(text).toContain(t('agent.taskDetailLoadFailed')); // 明确提示
     expect(text).not.toContain(t('common.loading')); // 不是一直 loading
+  });
+});
+
+describe('mobile 任务页 · 筛选 chips（#508）', () => {
+  const mixed = [
+    makeTask({ id: 1, status: 'IN_PROGRESS', title: '在做一' }),
+    makeTask({ id: 2, status: 'IN_PROGRESS', title: '在做二' }),
+    makeTask({ id: 3, status: 'WAIT_REVIEW', title: '等验收' }),
+    makeTask({ id: 4, status: 'DONE', title: '做完了' }),
+    makeTask({ id: 5, status: 'ON_HOLD', title: '暂停中' }),
+  ];
+
+  it('三档 chip 都渲染，括号里是该档真实条数（不是写死的数字）', async () => {
+    getTeamTasks.mockResolvedValue(mixed);
+    const { wrapper, t } = await mountPage();
+
+    const chips = wrapper.findAll('.mx-filters__chip');
+    expect(chips.map((chip) => chip.text().replace(/\s+/g, ''))).toEqual([
+      `${t('agent.taskFilterAll')}(5)`,
+      `${t('agent.taskStatus.IN_PROGRESS')}(2)`,
+      `${t('agent.taskChipReview')}(1)`,
+    ]);
+    // 默认落在 all
+    expect(chips[0].attributes('aria-pressed')).toBe('true');
+  });
+
+  it('点 In Progress：只剩进行中的行，条数与 chip 上的数字一致', async () => {
+    getTeamTasks.mockResolvedValue(mixed);
+    const { wrapper, router } = await mountPage();
+
+    await wrapper.findAll('.mx-filters__chip')[1].trigger('click');
+    await flushPromises();
+
+    const rows = wrapper.findAll('.mx-task-row');
+    expect(rows).toHaveLength(2);
+    expect(rows.map((row) => row.find('.mx-task-row__title').text())).toEqual(['在做一', '在做二']);
+    expect(router.currentRoute.value.query.filter).toBe('in_progress');
+  });
+
+  it('点 Review：命中待验收/验收中两态（含 REVIEWING），不含其他状态', async () => {
+    getTeamTasks.mockResolvedValue([...mixed, makeTask({ id: 6, status: 'REVIEWING', title: '验收中' })]);
+    const { wrapper } = await mountPage();
+
+    await wrapper.findAll('.mx-filters__chip')[2].trigger('click');
+    await flushPromises();
+
+    const titles = wrapper.findAll('.mx-task-row').map((row) => row.find('.mx-task-row__title').text());
+    expect(titles).toEqual(['等验收', '验收中']);
+  });
+
+  it('带 ?filter=review 直达：进页面就是筛好的（深链/返回都能恢复）', async () => {
+    getTeamTasks.mockResolvedValue(mixed);
+    const { wrapper } = await mountPage('/tasks?filter=review');
+
+    expect(wrapper.findAll('.mx-task-row')).toHaveLength(1);
+    expect(wrapper.findAll('.mx-filters__chip')[2].attributes('aria-pressed')).toBe('true');
+  });
+
+  it('脏 query（?filter=done）不会把列表清空，按 all 处理', async () => {
+    getTeamTasks.mockResolvedValue(mixed);
+    const { wrapper } = await mountPage('/tasks?filter=done');
+    expect(wrapper.findAll('.mx-task-row')).toHaveLength(5);
+    expect(wrapper.findAll('.mx-filters__chip')[0].attributes('aria-pressed')).toBe('true');
+  });
+
+  it('筛选后为空要给「该筛选下暂无任务」，不能复用「暂无任务」（那是真没数据）', async () => {
+    getTeamTasks.mockResolvedValue([makeTask({ id: 1, status: 'DONE', title: '只有已完成' })]);
+    const { wrapper, t } = await mountPage('/tasks?filter=in_progress');
+
+    expect(wrapper.findAll('.mx-task-row')).toHaveLength(0);
+    expect(wrapper.text()).toContain(t('agent.taskFilterEmpty'));
+    expect(wrapper.text()).not.toContain(t('console.noTasks'));
+    // chip 仍然在（用户能切回去），且数字是真实 0
+    expect(wrapper.findAll('.mx-filters__chip')[1].text()).toContain('(0)');
+  });
+
+  it('真的没有任务时：不给筛选 chip（一排 0 会让人误以为筛掉了数据），照旧给「暂无任务」', async () => {
+    getTeamTasks.mockResolvedValue([]);
+    const { wrapper, t } = await mountPage();
+    expect(wrapper.find('.mx-filters').exists()).toBe(false);
+    expect(wrapper.text()).toContain(t('console.noTasks'));
+  });
+
+  it('加载中/失败时不渲染 chip（失败时一排 0 会掩盖真实错误）', async () => {
+    getTeamTasks.mockRejectedValueOnce(new Error('boom'));
+    const { wrapper, t } = await mountPage();
+    expect(wrapper.text()).toContain(t('console.tasksLoadFailed'));
+    expect(wrapper.find('.mx-filters').exists()).toBe(false);
+  });
+
+  it('进详情再返回，筛选条件不丢（返回后仍是 Review 档，行数仍是 1）', async () => {
+    getTeamTasks.mockResolvedValue(mixed);
+    getTaskDetail.mockImplementation(async (id: number) => makeTask({
+      id,
+      status: 'WAIT_REVIEW',
+      title: '等验收',
+    }));
+
+    const { wrapper, router } = await mountPage('/tasks?filter=review');
+    expect(wrapper.findAll('.mx-task-row')).toHaveLength(1);
+
+    await wrapper.find('.mx-task-row').trigger('click');
+    await flushPromises();
+    expect(router.currentRoute.value.name).toBe('mobile-task-detail');
+
+    router.back();
+    await flushPromises();
+    await flushPromises();
+
+    expect(router.currentRoute.value.name).toBe('mobile-tasks');
+    expect(router.currentRoute.value.query.filter).toBe('review');
+    expect(wrapper.findAll('.mx-task-row')).toHaveLength(1);
+    expect(wrapper.findAll('.mx-filters__chip')[2].attributes('aria-pressed')).toBe('true');
+  });
+
+  it('切档会把分批游标归零（否则新档超过一屏时会沿用上一档的「显示更多」进度）', async () => {
+    const many = Array.from({ length: 40 }, (_, index) => makeTask({
+      id: index + 1,
+      status: index < 35 ? 'IN_PROGRESS' : 'WAIT_REVIEW',
+      title: `任务-${index + 1}`,
+    }));
+    getTeamTasks.mockResolvedValue(many);
+    const { wrapper } = await mountPage();
+
+    // all 档先加载一批（30 行），切到 in_progress 后应重新从一批开始
+    expect(wrapper.findAll('.mx-task-row')).toHaveLength(30);
+    await wrapper.findAll('.mx-filters__chip')[1].trigger('click');
+    await flushPromises();
+    expect(wrapper.findAll('.mx-task-row')).toHaveLength(30);
+    expect(wrapper.find('.mx-tasks__more').text()).toContain('5');
   });
 });

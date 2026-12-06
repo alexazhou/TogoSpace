@@ -3,15 +3,20 @@ import type { AgentTask, AgentTaskStatus } from '../../types';
 import {
   FETCH_LIMIT,
   PAGE_STEP,
+  TASK_FILTERS,
+  filterTasks,
   groupTasks,
   isClosedStatus,
   maybeTruncated,
   nextVisibleCount,
+  normalizeTaskFilter,
   remainingCount,
   resolveAgentName,
   stripMarkdownSymbols,
+  taskFilterCounts,
   taskOwnerName,
   taskReviewerName,
+  taskStatusTone,
   visibleSlice,
 } from '../components/tasks/taskView';
 
@@ -140,5 +145,82 @@ describe('mobile 任务页 · 任务说明的符号清洗', () => {
     expect(stripMarkdownSymbols('- 第一条\n- 第二条')).toBe('· 第一条\n· 第二条');
     expect(stripMarkdownSymbols('正常的一段话，含 a*b 与 a#b')).toBe('正常的一段话，含 a*b 与 a#b');
     expect(stripMarkdownSymbols('')).toBe('');
+  });
+});
+
+describe('mobile 任务页 · 筛选档（#508）', () => {
+  const sample: AgentTask[] = [
+    task({ id: 1, status: 'IN_PROGRESS' }),
+    task({ id: 2, status: 'IN_PROGRESS' }),
+    task({ id: 3, status: 'WAIT_REVIEW' }),
+    task({ id: 4, status: 'REVIEWING' }),
+    task({ id: 5, status: 'TODO' }),
+    task({ id: 6, status: 'PENDING' }),
+    task({ id: 7, status: 'ON_HOLD' }),
+    task({ id: 8, status: 'DONE' }),
+    task({ id: 9, status: 'CANCELLED' }),
+  ];
+
+  it('三档固定、无第四档（加档＝改需求，不在本单自增）', () => {
+    expect(TASK_FILTERS).toEqual(['all', 'in_progress', 'review']);
+  });
+
+  it('in_progress 只命中 IN_PROGRESS；review 命中 WAIT_REVIEW + REVIEWING；其余状态只在 all 里出现', () => {
+    expect(filterTasks(sample, 'in_progress').map((item) => item.id)).toEqual([1, 2]);
+    expect(filterTasks(sample, 'review').map((item) => item.id)).toEqual([3, 4]);
+    expect(filterTasks(sample, 'all')).toHaveLength(sample.length);
+    // 三档都不含 TODO/PENDING/ON_HOLD/DONE/CANCELLED 之外的错配
+    const ids = new Set([
+      ...filterTasks(sample, 'in_progress').map((i) => i.id),
+      ...filterTasks(sample, 'review').map((i) => i.id),
+    ]);
+    expect(ids.has(5) || ids.has(6) || ids.has(7) || ids.has(8) || ids.has(9)).toBe(false);
+  });
+
+  it('chip 上的数字与切档后列表条数一致（同一处判定，不会各算一套）', () => {
+    const counts = taskFilterCounts(sample);
+    for (const filter of TASK_FILTERS) {
+      expect(counts[filter], filter).toBe(filterTasks(sample, filter).length);
+    }
+    expect(counts).toEqual({ all: 9, in_progress: 2, review: 2 });
+  });
+
+  it('all 返回浅拷贝：过滤结果被就地排序/裁剪也不会改到入参顺序', () => {
+    const original = sample.map((item) => item.id);
+    const copy = filterTasks(sample, 'all');
+    copy.reverse();
+    expect(sample.map((item) => item.id)).toEqual(original);
+  });
+
+  it('空列表时三档都是 0，不出现负值或 NaN', () => {
+    expect(taskFilterCounts([])).toEqual({ all: 0, in_progress: 0, review: 0 });
+    for (const filter of TASK_FILTERS) {
+      expect(filterTasks([], filter)).toEqual([]);
+    }
+  });
+
+  it('query 里的脏值一律收敛到 all（不因为 ?filter=xxx 就让列表空掉）', () => {
+    expect(normalizeTaskFilter(undefined)).toBe('all');
+    expect(normalizeTaskFilter('')).toBe('all');
+    expect(normalizeTaskFilter('done')).toBe('all');
+    expect(normalizeTaskFilter(['review', 'all'])).toBe('review');
+    expect(normalizeTaskFilter('in_progress')).toBe('in_progress');
+    expect(normalizeTaskFilter('review')).toBe('review');
+  });
+
+  it('状态 → 视觉档：8 个状态都有档，且颜色语义不共用错档（验收两态同档但文案不同）', () => {
+    const tones: Record<AgentTaskStatus, string> = {
+      TODO: 'todo',
+      PENDING: 'todo',
+      IN_PROGRESS: 'running',
+      WAIT_REVIEW: 'review',
+      REVIEWING: 'review',
+      ON_HOLD: 'paused',
+      DONE: 'done',
+      CANCELLED: 'cancelled',
+    };
+    for (const [status, tone] of Object.entries(tones)) {
+      expect(taskStatusTone(status as AgentTaskStatus), status).toBe(tone);
+    }
   });
 });
