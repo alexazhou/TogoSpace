@@ -128,12 +128,17 @@ Grab the `.dmg` from the [Releases page](https://github.com/alexazhou/TogoSpace/
 ```bash
 docker run -d \
   --name togospace \
-  -p 7180:7180 \
+  -p 127.0.0.1:7180:7180 \
   -v ~/togospace-data:/storage \
   ghcr.io/alexazhou/togospace:latest
 
 # Open http://localhost:7180 in your browser
 ```
+
+> ⚠️ **Enable authentication before exposing the port.** `-p 127.0.0.1:7180:7180` publishes the port on the host loopback only, so it is reachable from this machine alone.
+> If you switch to `-p 7180:7180` (or put a reverse proxy / tunnel in front) so other machines can reach it, **you must enable authentication first**: set
+> `"auth": {"enabled": true, "token": "<a long random string>"}` in `~/togospace-data/setting.json`. Otherwise anyone on the same network can operate your teams, sessions and workspaces without any credentials.
+> Note: `bind_host` inside the container is `0.0.0.0` (written at image build time) — that is the **in-container listen layer**, a different thing from the host-side `-p` port publishing layer. Do not change it to `127.0.0.1` "for safety": the host's `-p` would then have nothing to forward to.
 
 > The image is also published on Docker Hub: `alexazhou/togospace:latest`. See the [Docker Deployment Guide](docs/manual/DOCKER.md) for more options.
 

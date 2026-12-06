@@ -128,12 +128,18 @@ OpenAI · Anthropic Claude · Google Gemini · DeepSeek · 阿里云通义千问
 ```bash
 docker run -d \
   --name togospace \
-  -p 7180:7180 \
+  -p 127.0.0.1:7180:7180 \
   -v ~/togospace-data:/storage \
   ghcr.io/alexazhou/togospace:latest
 
 # 浏览器打开 http://localhost:7180
 ```
+
+> ⚠️ **对外暴露端口前必须开启鉴权。** 上面的 `-p 127.0.0.1:7180:7180` 只把端口发布到宿主回环，只有本机能访问。
+> 如果你改成 `-p 7180:7180`（或挂反向代理 / 内网穿透）让其它机器访问，**必须先开启鉴权**：在
+> `~/togospace-data/setting.json` 里设置 `"auth": {"enabled": true, "token": "<一长串随机值>"}`，
+> 否则同网段任何人都能直接操作你的团队、会话和工作区。
+> 注意：容器内的 `bind_host` 是 `0.0.0.0`（镜像构建期写入），那是**容器内监听层**，与宿主机的 `-p` 端口发布层是两件事，不要为了「安全」把它改成 `127.0.0.1` —— 那样宿主的 `-p` 就转发不进来了。
 
 > 镜像同时发布在 Docker Hub：`alexazhou/togospace:latest`。更多配置见 [Docker 部署指南](docs/manual/DOCKER.md)。
 
