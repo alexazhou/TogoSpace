@@ -12,9 +12,16 @@ _FRONTEND_DIST = os.path.join(appPaths.ASSETS_DIR, "frontend")
 class _SPAHandler(tornado.web.StaticFileHandler):
     """Vue SPA fallback：文件不存在时回退到 index.html。"""
 
+    # 「入口壳」文件：文件名固定、内容每次构建都变，必须强 no-store —— 否则浏览器会继续
+    # 用缓存里的旧入口，去引用已经换名的 chunk（表现为白屏 / 旧样式）。
+    # #493：mobile.html 之前漏在这份名单外，走的是 StaticFileHandler 默认缓存
+    # （Etag + Last-Modified、没有 Cache-Control），重建后普通刷新会吃到旧入口。
+    # 只列没有内容哈希的壳文件；`/assets/<hash>.js` 这类带哈希的产物仍保持可缓存。
+    _SHELL_FILES = frozenset({"index.html", "mobile.html"})
+
     @staticmethod
     def _is_shell_path(path: str) -> bool:
-        return path in ("", "/", "index.html")
+        return path in ("", "/") or path in _SPAHandler._SHELL_FILES
 
     async def get(self, path: str, include_body: bool = True) -> None:
         try:
