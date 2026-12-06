@@ -2,7 +2,7 @@
 
 职责只有四件事，业务代码零改动：
 1. 从环境变量读取桌面参数（缺失/非法时报错退出）
-2. 在内存中覆盖 SettingConfig：强制只监听 127.0.0.1、强制开启 token 鉴权
+2. 在内存中覆盖 SettingConfig：bind_host 以配置文件为准（#487）、强制开启 token 鉴权
 3. 通过 stdout 单行 marker 向 Rust 外壳汇报启动阶段（迁移开始/结束、就绪、错误）
 4. 监听 stdin EOF：父进程退出（含被 kill -9）时 OS 关闭管道，后端据此优雅停机
 
@@ -33,7 +33,8 @@ DESKTOP_ENV_PORT = "TOGOSPACE_DESKTOP_PORT"
 DESKTOP_ENV_TOKEN = "TOGOSPACE_DESKTOP_TOKEN"
 DESKTOP_ENV_PARENT_PID = "TOGOSPACE_PARENT_PID"
 
-DESKTOP_BIND_HOST = "127.0.0.1"
+# 只在配置里的 bind_host 缺失/空白时使用（配置损坏的兜底），不再是强制值（#487）。
+FALLBACK_BIND_HOST = "127.0.0.1"
 
 # 可预期的启动失败分类，供 Rust 侧按 code 展示不同文案。
 ERROR_INVALID_ENV = 1
@@ -174,15 +175,40 @@ def _read_desktop_params(env: Mapping[str, str] | None = None) -> DesktopParams:
 def _apply_desktop_overrides(params: DesktopParams) -> bool:
     """在已加载的 AppConfig 上应用桌面模式强制项。
 
-    - bind_host / bind_port 只影响本次进程（不落盘）：桌面模式不允许用户配置对外监听。
-    - auth.enabled / auth.token 需要落盘，浏览器访问同一后端时也使用同一 token。
+    - `bind_host`：**桌面形态的缺省值是 127.0.0.1，显式配置优先**（#487，Operator 2026-12-06 定）：
+      - 配置文件里**没写** `bind_host`（新装 = 模板不含该键）⇒ 只监听本机，
+        即「装完默认不对局域网开放」；
+      - 配置文件里**写了** ⇒ 按用户的值走：写 `0.0.0.0` 即对局域网开放（手机经
+        `http://<本机局域网IP>:<port>/mobile.html` + 托盘「复制访问 Token」登录），
+        写 `127.0.0.1` 即关掉对外监听；
+      - 写了但是空串/空白 ⇒ 配置损坏，回落 127.0.0.1 并告警
+        （Tornado 的 `listen(address="")` 语义是「监听全部网卡」，不能让坏配置静默开放）。
+
+      **为什么不改 `configTypes.py` 的全局默认**：那个 `bind_host="0.0.0.0"` 同时服务
+      Docker / 服务器形态（容器外访问依赖它）。桌面形态的差异化只落在本入口，
+      全局默认与非桌面形态行为一律不变。
+    - `bind_port` 仍取外壳传入的端口（只影响本次进程，不落盘）。
+    - `auth.enabled` / `auth.token` 需要落盘，浏览器访问同一后端时也使用同一 token。
+      桌面模式**始终**强制开启鉴权，与 `bind_host` 取值无关。
 
     Returns:
         是否写回了 setting.json（只有鉴权项确实变化时才写，避免每次启动都改文件）。
     """
     setting = configUtil.get_app_config().setting
 
-    setting.bind_host = DESKTOP_BIND_HOST
+    explicit = "bind_host" in getattr(setting, "model_fields_set", set())
+    configured_host = (getattr(setting, "bind_host", "") or "").strip()
+    if not explicit:
+        # 新装/未配置：桌面形态默认只监听本机（模板不再写 bind_host，见 #487）
+        setting.bind_host = FALLBACK_BIND_HOST
+    elif not configured_host:
+        _logger.warning(
+            "[桌面] setting.json 的 bind_host 为空，回落 %s（空串会让 HTTP 服务监听全部网卡）",
+            FALLBACK_BIND_HOST,
+        )
+        setting.bind_host = FALLBACK_BIND_HOST
+    else:
+        setting.bind_host = configured_host
     setting.bind_port = params.port
 
     auth_persisted_changed = False

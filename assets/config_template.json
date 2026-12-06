@@ -3,7 +3,6 @@
 
   "language": "zh-CN",
   "development_mode": false,
-  "bind_host": "0.0.0.0",
   "bind_port": 8180,
   "version": "v3",
 

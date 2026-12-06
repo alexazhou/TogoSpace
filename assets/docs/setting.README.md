@@ -48,7 +48,7 @@
 | `default_room_max_rounds` | int | `100` | 房间默认最大轮次，`<= 0` 表示不限轮次 |
 | `db_path` | string | 自动 | 数据库文件路径 |
 | `workspace_root` | string | 自动 | 团队默认工作目录根路径 |
-| `bind_host` | string | `"0.0.0.0"` | HTTP 服务监听地址 |
+| `bind_host` | string | `"0.0.0.0"`（桌面版缺省 `"127.0.0.1"`） | HTTP 服务监听地址；桌面版可改 `0.0.0.0` 供手机/局域网访问 |
 | `bind_port` | int | `8180` | HTTP 服务监听端口 |
 | `auto_check_update` | bool | `true` | 启动时自动检查更新 |
 | `auto_vision_fallback` | bool | `true` | 主模型不支持视觉时自动调用视觉模型识别图片（视觉模型兜底） |
@@ -235,9 +235,12 @@ API 鉴权配置，用于保护后端接口：
 
 如需同时指定监听地址，可一并设置 `bind_host`，例如：`"bind_host": "127.0.0.1"`。
 
-> **桌面应用模式**：由 Togobot 桌面外壳拉起时（`TOGOSPACE_DESKTOP=1`），运行时会强制
-> `bind_host=127.0.0.1`、`auth.enabled=true`，并使用外壳生成的访问 token。`bind_host` / `bind_port`
-> 只在本次进程内生效，`auth` 会写回 `setting.json`；修改本文件无法关闭桌面模式下的这两项限制。
+> **桌面应用模式**：由 Togobot 桌面外壳拉起时（`TOGOSPACE_DESKTOP=1`），`auth.enabled` 始终强制为
+> `true` 并使用外壳生成的访问 token（托盘菜单「复制访问 Token」可取到）。`bind_host` **以本文件为准**：
+> 本文件没写时桌面版只监听 `127.0.0.1`（新装默认，不对局域网开放）；写 `"bind_host": "0.0.0.0"`
+> 即对局域网开放，手机用 `http://<本机局域网IP>:<bind_port>/mobile.html` + 该 token 访问；
+> 想关掉就改回 `127.0.0.1`。`bind_host` / `bind_port` 只在本次进程内生效（不写回本文件），
+> `auth` 会写回本文件。
 
 ---
 
@@ -291,7 +294,7 @@ Default Location:
 | `default_room_max_rounds` | int | `100` | Default max rounds per room. `<= 0` = unlimited. |
 | `db_path` | string | auto | Database file path. |
 | `workspace_root` | string | auto | Default workspace root for teams. |
-| `bind_host` | string | `"0.0.0.0"` | HTTP service bind host. |
+| `bind_host` | string | `"0.0.0.0"` (`"127.0.0.1"` by default in desktop app) | HTTP service bind host. Desktop app: set to `0.0.0.0` to allow phone / LAN access. |
 | `bind_port` | int | `8180` | HTTP service bind port. |
 | `auto_check_update` | bool | `true` | Auto-check updates on startup. |
 | `auto_vision_fallback` | bool | `true` | Auto vision-model fallback when the main model lacks vision capability. |
@@ -477,3 +480,11 @@ Default bind host is `0.0.0.0`, default port is `8180`.
 To specify a port, add `bind_port` at the top level: `"bind_port": 9000`.
 
 To also specify a host: `"bind_host": "127.0.0.1"`.
+
+> **Desktop app mode** (`TOGOSPACE_DESKTOP=1`): `auth.enabled` is always forced to `true` with a
+> shell-generated token (copy it from the tray menu). `bind_host` follows this file: if the key is
+> absent the desktop app listens on `127.0.0.1` only (fresh install default); set
+> `"bind_host": "0.0.0.0"` to expose it to the LAN so a phone can open
+> `http://<host-lan-ip>:<bind_port>/mobile.html` with that token; set it back to `127.0.0.1` to turn
+> LAN access off. `bind_host` / `bind_port` only affect the current process (not written back);
+> `auth` is written back.
