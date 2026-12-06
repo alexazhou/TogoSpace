@@ -36,10 +36,14 @@ describe('mobile router', () => {
     expect(mobileRouter.resolve('/settings').meta.tab).toBe('settings');
   });
 
+  // #506：这一例要动态 import 整棵 PC 路由表（会 transform 大量页面组件），在受限容器里
+  // 实测 5012 / 5022ms，紧贴 vitest 默认 5000ms 上限而偶发超时红（约 1/6）。
+  // 此处**只放宽等待上限**：断言内容、断言数量、被测对象一字未改；
+  // 真实卡死（永不 resolve）仍会在 15000ms 处变红，不会被吞成绿。
   it('PC 路由表不会被手机端复用（两条独立定义）', async () => {
     const pcRouter = (await import('../../router')).default;
     const pcNames = pcRouter.getRoutes().map((route) => route.name);
     expect(pcNames).not.toContain('mobile-rooms');
     expect(mobileRouter.getRoutes().map((route) => route.name)).not.toContain('console');
-  });
+  }, 15000);
 });
