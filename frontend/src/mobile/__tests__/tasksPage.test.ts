@@ -105,7 +105,7 @@ describe('mobile 任务页 · 列表', () => {
     const { wrapper, t } = await mountPage();
 
     const text = wrapper.text();
-    expect(text).toContain(t('agent.taskListActiveCount', { count: 2 }));
+    expect(text).toContain(t('agent.taskListOpenCount', { count: 2 }));
     expect(text).toContain(t('agent.taskListClosedCount', { count: 2 }));
     expect(text).toContain(t('console.taskSummary', { count: 4 }));
     expect(text).toContain('在做的事');
@@ -363,5 +363,65 @@ describe('mobile 任务页 · 筛选 chips（#508）', () => {
     await flushPromises();
     expect(wrapper.findAll('.mx-task-row')).toHaveLength(30);
     expect(wrapper.find('.mx-tasks__more').text()).toContain('5');
+  });
+});
+
+describe('mobile 任务页 · 分组空态（#509：修 #502 遗留的文案自相矛盾）', () => {
+  it('只剩已完成/已取消时：不再出现「暂无已完成任务。」（旧文案会与下面的行数直接矛盾）', async () => {
+    getTeamTasks.mockResolvedValue([
+      makeTask({ id: 1, status: 'DONE', title: '做完的事' }),
+      makeTask({ id: 2, status: 'CANCELLED', title: '取消的事' }),
+    ]);
+    const { wrapper, t } = await mountPage();
+    const text = wrapper.text();
+
+    // 旧文案必须消失，且这份数据里它本来就不该出现（文案说"暂无已完成"，可下面就有两条）
+    expect(text).not.toContain(t('agent.taskFilterNoTasksDone'));
+    // 在办组为空 ⇒ 只在该组内说「暂无在办任务。」
+    expect(text).toContain(t('agent.taskListActiveEmpty'));
+    // 已结束组有行 ⇒ 不但不能出现「暂无已结束」，还要真的渲染出两行
+    expect(text).not.toContain(t('agent.taskListClosedEmpty'));
+    expect(wrapper.findAll('.mx-task-row')).toHaveLength(2);
+    expect(text).toContain('做完的事');
+    expect(text).toContain('取消的事');
+  });
+
+  it('组内空态只出现在「确实为空」的那一组内（有行的组不出现）', async () => {
+    getTeamTasks.mockResolvedValue([
+      makeTask({ id: 1, status: 'IN_PROGRESS', title: '在做的事' }),
+      makeTask({ id: 2, status: 'DONE', title: '做完的事' }),
+    ]);
+    const { wrapper, t } = await mountPage('/tasks?filter=in_progress');
+
+    // 进行中档：在办组有 1 行、已结束组为空
+    const groups = wrapper.findAll('.mx-tasks__group');
+    expect(groups).toHaveLength(2);
+    expect(groups[0].find('.mx-tasks__group-empty').exists()).toBe(false);
+    expect(groups[0].findAll('.mx-task-row')).toHaveLength(1);
+    expect(groups[1].find('.mx-tasks__group-empty').text()).toBe(t('agent.taskListClosedEmpty'));
+  });
+
+  it('整页有数据但当前档一条都没有：仍是「该筛选下暂无任务」，不进分组（不出现任何组内空态）', async () => {
+    getTeamTasks.mockResolvedValue([makeTask({ id: 1, status: 'DONE', title: '做完的事' })]);
+    const { wrapper, t } = await mountPage('/tasks?filter=review');
+
+    expect(wrapper.text()).toContain(t('agent.taskFilterEmpty'));
+    expect(wrapper.find('.mx-tasks__group').exists()).toBe(false);
+    expect(wrapper.text()).not.toContain(t('agent.taskListActiveEmpty'));
+    expect(wrapper.text()).not.toContain(t('agent.taskListClosedEmpty'));
+  });
+
+  it('i18n 收敛：#509 之后不再存在 taskListActiveCount 这个键（两侧语言包同源）', async () => {
+    const zh = (await import('../../locales/zh-CN.json')).default as Record<string, Record<string, unknown>>;
+    const en = (await import('../../locales/en.json')).default as Record<string, Record<string, unknown>>;
+    expect(zh.agent.taskListActiveCount).toBeUndefined();
+    expect(en.agent.taskListActiveCount).toBeUndefined();
+    expect(typeof zh.agent.taskListOpenCount).toBe('string');
+    expect(typeof en.agent.taskListOpenCount).toBe('string');
+    // 组内空态两个键两份语言都在
+    for (const key of ['taskListActiveEmpty', 'taskListClosedEmpty']) {
+      expect(typeof zh.agent[key], key).toBe('string');
+      expect(typeof en.agent[key], key).toBe('string');
+    }
   });
 });
