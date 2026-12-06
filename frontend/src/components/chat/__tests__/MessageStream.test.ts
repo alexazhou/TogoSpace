@@ -212,6 +212,7 @@ describe('MessageStream', () => {
     });
 
     expect(wrapper.find('.working-indicator').classes()).toContain('working-indicator--dock-bottom');
+    expect(wrapper.find('.working-indicator').classes()).not.toContain('working-indicator--above-queue');
   });
 
   it('does not dock the working indicator when floating messages are shown above the dock', () => {
@@ -236,6 +237,11 @@ describe('MessageStream', () => {
       },
     });
 
-    expect(wrapper.find('.working-indicator').classes()).not.toContain('working-indicator--dock-bottom');
+    const indicator = wrapper.find('.working-indicator');
+    expect(indicator.exists()).toBe(true);
+    expect(wrapper.find('.pending-message-dock').exists()).toBe(true);
+    expect(indicator.classes()).not.toContain('working-indicator--dock-bottom');
+    // 处理中行直接压在待读队列上方：两块要收成一组（间距由 22px 收到 10px）。
+    expect(indicator.classes()).toContain('working-indicator--above-queue');
   });
 });

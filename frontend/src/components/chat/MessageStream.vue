@@ -194,6 +194,11 @@ const shouldDockWorkingIndicator = computed(
   () => Boolean(props.workingAgent) && pendingItems.value.length === 0,
 );
 
+/** 处理中行紧挨在待读队列上方时，两者同属底部状态簇，间距要收窄（见 `.working-indicator--above-queue`）。 */
+const isWorkingAboveQueue = computed(
+  () => Boolean(props.workingAgent) && pendingItems.value.length > 0,
+);
+
 function messageKey(message: MessageInfo, index: number): string {
   return String(message.db_id ?? `${message.time}-${message.sender_id}-${index}`);
 }
@@ -466,7 +471,10 @@ onBeforeUnmount(() => {
     <div
       v-if="workingAgent"
       class="working-indicator working-indicator--clickable"
-      :class="{ 'working-indicator--dock-bottom': shouldDockWorkingIndicator }"
+      :class="{
+        'working-indicator--dock-bottom': shouldDockWorkingIndicator,
+        'working-indicator--above-queue': isWorkingAboveQueue,
+      }"
       role="button"
       tabindex="0"
       @click="emit('clickWorkingAgent', workingAgent.id)"
@@ -729,6 +737,13 @@ onBeforeUnmount(() => {
 
 .working-indicator--dock-bottom {
   margin-top: auto;
+}
+
+/* 紧挨着待读队列上方时，这一行和队列卡是同一个「底部状态簇」，不是两条互不相干的
+   消息。默认间距由两段拼成：列表 14px 的 flex gap + 队列卡自身 8px 上内边距 = 22px，
+   读起来像断了两截。这里吃掉 12px，留 10px 让它们成一个整体。 */
+.working-indicator--above-queue {
+  margin-bottom: -12px;
 }
 
 .working-indicator--clickable {
