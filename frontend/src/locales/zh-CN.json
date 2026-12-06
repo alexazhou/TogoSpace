@@ -164,8 +164,10 @@
     "taskFilterAll": "全部任务",
     "taskFilterDone": "已完成",
     "taskFilterUndone": "未完成",
+    "taskChipReview": "验收",
     "taskFilterNoTasksDone": "暂无已完成任务。",
     "taskFilterNoTasksAll": "暂无任务。",
+    "taskFilterEmpty": "该筛选下暂无任务。",
     "noTaskDescription": "暂无任务说明。",
     "taskDetail": "任务详情",
     "activityState": {
@@ -301,6 +303,7 @@
     "taskDependencyItem": "{title}（{status}）",
     "taskDependencyDeleted": "{title}（已删除）",
     "taskListOpenCount": "进行中 {count} 个",
+    "taskListActiveCount": "在办 {count} 个",
     "taskListClosedCount": "已结束 {count} 个",
     "taskListShowMore": "显示更多（还有 {count} 条）",
     "taskListTruncated": "仅显示最近 {limit} 条任务",

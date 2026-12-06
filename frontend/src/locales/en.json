@@ -164,8 +164,10 @@
     "taskFilterAll": "All",
     "taskFilterDone": "Done",
     "taskFilterUndone": "Open",
+    "taskChipReview": "Review",
     "taskFilterNoTasksDone": "No completed tasks.",
     "taskFilterNoTasksAll": "No tasks.",
+    "taskFilterEmpty": "No tasks in this filter.",
     "noTaskDescription": "No task description.",
     "taskDetail": "Task Detail",
     "activityState": {
@@ -301,6 +303,7 @@
     "taskDependencyItem": "{title} ({status})",
     "taskDependencyDeleted": "{title} (deleted)",
     "taskListOpenCount": "{count} in progress",
+    "taskListActiveCount": "Active ({count})",
     "taskListClosedCount": "{count} closed",
     "taskListShowMore": "Show more ({count} left)",
     "taskListTruncated": "Showing the latest {limit} tasks only",

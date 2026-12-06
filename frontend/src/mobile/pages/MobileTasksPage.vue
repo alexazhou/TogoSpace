@@ -1,8 +1,9 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useRouter } from 'vue-router';
+import { useRoute, useRouter } from 'vue-router';
 import { getTaskDetail, getTeamTasks } from '../../api';
+import { getAgentAvatarUrl } from '../../avatar';
 import { useTeamAgents } from '../../realtime/selectors';
 import { displayName } from '../../utils';
 import type { AgentTask } from '../../types';
@@ -12,12 +13,17 @@ import MobileTaskRow from '../components/tasks/MobileTaskRow.vue';
 import {
   FETCH_LIMIT,
   PAGE_STEP,
+  TASK_FILTERS,
+  filterTasks,
   groupTasks,
   maybeTruncated,
   nextVisibleCount,
+  normalizeTaskFilter,
   remainingCount,
+  taskFilterCounts,
   taskOwnerName,
   visibleSlice,
+  type TaskFilter,
 } from '../components/tasks/taskView';
 
 /**
@@ -34,6 +40,7 @@ const props = defineProps<{ taskId?: number }>();
 
 const { t } = useI18n();
 const router = useRouter();
+const route = useRoute();
 const { teamId } = useMobileRuntime();
 const agents = useTeamAgents(teamId);
 
@@ -55,7 +62,27 @@ const agentNameById = computed(() => {
   return map;
 });
 
-const grouped = computed(() => groupTasks(tasks.value));
+/** 头像按 **原始 name** 取（`getAgentAvatarUrl` 的哈希规则用 name，不是展示名）。 */
+const agentKeyById = computed(() => {
+  const map = new Map<number, string>();
+  for (const agent of agents.value) {
+    if (typeof agent.id === 'number' && agent.name) {
+      map.set(agent.id, agent.name);
+    }
+  }
+  return map;
+});
+
+/**
+ * 当前筛选档（#508）。**放在路由 query 里**，不放组件内部 state：
+ * 详情是另一条路由记录（`/tasks/:taskId`），组件实例会被重建；只有 query 才能
+ * 「进详情 → 返回」后原样恢复筛选。query 不改变 `router.ts` 的任何路由条目。
+ */
+const activeFilter = computed<TaskFilter>(() => normalizeTaskFilter(route.query.filter));
+const filterCounts = computed(() => taskFilterCounts(tasks.value));
+
+const filteredTasks = computed(() => filterTasks(tasks.value, activeFilter.value));
+const grouped = computed(() => groupTasks(filteredTasks.value));
 const openTasks = computed(() => grouped.value.open);
 const closedTasks = computed(() => grouped.value.closed);
 
@@ -157,6 +184,12 @@ watch(selectedTaskId, (id) => {
   void loadDetail(id);
 }, { immediate: true });
 
+// 换档等于换一份列表：分批计数必须归零，否则「新档 3 条」会沿用上一档的 30 条游标（看不出问题，
+// 但一旦某档超过一屏就会漏掉「显示更多」）。读屏与视觉上的选中态由 chip 的 aria-pressed 表达。
+watch(activeFilter, () => {
+  resetPaging();
+});
+
 function openTask(task: AgentTask): void {
   void router.push({ name: 'mobile-task-detail', params: { taskId: String(task.id) } });
 }
@@ -181,6 +214,41 @@ function showMoreClosed(): void {
 function ownerLabel(task: AgentTask): string {
   return taskOwnerName(task, agentNameById.value);
 }
+
+/** 负责人头像：优先进详情接口给的持棒人，其次执行人；取不到原始 name 就不渲染头像。 */
+function avatarOf(task: AgentTask): string {
+  const id = task.current_owner_id ?? task.assignee_id;
+  if (typeof id !== 'number') {
+    return '';
+  }
+  const name = agentKeyById.value.get(id);
+  return name ? getAgentAvatarUrl(name) : '';
+}
+
+/** chip 文案：`all` 复用既有 `agent.taskFilterAll`，另两档不新造状态名。 */
+function filterLabel(filter: TaskFilter): string {
+  if (filter === 'in_progress') {
+    return t('agent.taskStatus.IN_PROGRESS');
+  }
+  if (filter === 'review') {
+    return t('agent.taskChipReview');
+  }
+  return t('agent.taskFilterAll');
+}
+
+/**
+ * 切档写进 query：`all` 不留参数（地址干净），其余写 `?filter=`。
+ * 用 `replace` 而不是 `push`——用户点筛选不该在返回栈里堆一层，「返回」仍是一次回上一页。
+ */
+function selectFilter(filter: TaskFilter): void {
+  if (filter === activeFilter.value) {
+    return;
+  }
+  void router.replace({
+    name: 'mobile-tasks',
+    query: filter === 'all' ? {} : { filter },
+  });
+}
 </script>
 
 <template>
@@ -203,6 +271,28 @@ function ownerLabel(task: AgentTask): string {
       </div>
     </header>
 
+    <!-- 筛选 chips（#508）：三档 + **真实条数**，数字与切档后列表条数同源（见 taskFilterCounts）。
+         加载中/失败时不渲染，避免显示一排 0 让人以为「真的没有任务」。 -->
+    <div
+      v-if="!loading && !failed && tasks.length > 0"
+      class="mx-filters"
+      role="group"
+      :aria-label="t('console.taskListTitle')"
+    >
+      <button
+        v-for="filter in TASK_FILTERS"
+        :key="filter"
+        type="button"
+        class="mx-filters__chip"
+        :class="{ 'mx-filters__chip--active': activeFilter === filter }"
+        :aria-pressed="activeFilter === filter"
+        @click="selectFilter(filter)"
+      >
+        {{ filterLabel(filter) }}
+        <span class="mx-filters__count">({{ filterCounts[filter] }})</span>
+      </button>
+    </div>
+
     <div class="mx-page__body">
       <p v-if="loading" class="mx-hint">{{ t('console.loadingTasks') }}</p>
       <template v-else-if="failed">
@@ -210,13 +300,20 @@ function ownerLabel(task: AgentTask): string {
         <button type="button" class="mx-tasks__retry" @click="load">{{ t('agent.taskEventsRetry') }}</button>
       </template>
       <p v-else-if="tasks.length === 0" class="mx-hint">{{ t('console.noTasks') }}</p>
+      <!-- 有数据但当前档为空：必须与「真的没有任务」分开说，否则用户会以为任务被删了 -->
+      <p v-else-if="filteredTasks.length === 0" class="mx-hint">{{ t('agent.taskFilterEmpty') }}</p>
 
       <template v-else>
         <section v-if="openTasks.length > 0" class="mx-tasks__group">
-          <h2 class="mx-tasks__group-title">{{ t('agent.taskListOpenCount', { count: openTasks.length }) }}</h2>
+          <h2 class="mx-tasks__group-title">{{ t('agent.taskListActiveCount', { count: openTasks.length }) }}</h2>
           <ul class="mx-tasks">
             <li v-for="task in visibleOpen" :key="task.id">
-              <MobileTaskRow :task="task" :owner="ownerLabel(task)" @open="openTask(task)" />
+              <MobileTaskRow
+                :task="task"
+                :owner="ownerLabel(task)"
+                :avatar-url="avatarOf(task)"
+                @open="openTask(task)"
+              />
             </li>
           </ul>
           <button
@@ -239,7 +336,12 @@ function ownerLabel(task: AgentTask): string {
           </h2>
           <ul class="mx-tasks">
             <li v-for="task in visibleClosed" :key="task.id">
-              <MobileTaskRow :task="task" :owner="ownerLabel(task)" @open="openTask(task)" />
+              <MobileTaskRow
+                :task="task"
+                :owner="ownerLabel(task)"
+                :avatar-url="avatarOf(task)"
+                @open="openTask(task)"
+              />
             </li>
           </ul>
           <button
@@ -261,6 +363,48 @@ function ownerLabel(task: AgentTask): string {
 </template>
 
 <style scoped>
+/* 筛选 chips（#508）：胶囊 + 真实条数；选中态用既有 info 色实心，不用装饰色。 */
+.mx-filters {
+  display: flex;
+  gap: 8px;
+  padding: 0 16px 12px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.mx-filters::-webkit-scrollbar {
+  display: none;
+}
+
+.mx-filters__chip {
+  flex: 0 0 auto;
+  padding: 6px 13px;
+  border: 1px solid var(--mx-row-divider);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font: inherit;
+  font-size: 0.78rem;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mx-filters__chip:active {
+  background: var(--surface-panel-muted);
+}
+
+.mx-filters__chip--active {
+  border-color: transparent;
+  background: var(--state-info);
+  color: var(--text-on-accent, #fff);
+  font-weight: 600;
+}
+
+.mx-filters__count {
+  margin-left: 2px;
+  font-variant-numeric: tabular-nums;
+}
+
 .mx-tasks__group {
   margin-bottom: 18px;
 }

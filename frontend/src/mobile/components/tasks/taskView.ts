@@ -10,6 +10,95 @@ import type { AgentTask, AgentTaskStatus } from '../../../types';
 /** 每次「显示更多」追加的条数。一屏约 8 行，30 行足够滑几屏再加载。 */
 export const PAGE_STEP = 30;
 
+/**
+ * 列表筛选档（#508）：固定三档，**每档都直接对应真实 `status`**，不做模糊匹配。
+ *
+ * - `all`：全部（含已结束）
+ * - `in_progress`：`status === 'IN_PROGRESS'`
+ * - `review`：`WAIT_REVIEW` / `REVIEWING`（#466 拆出来的两个验收态，用户视角是同一件事）
+ *
+ * 其余状态（`TODO` / `PENDING` / `ON_HOLD` / `DONE` / `CANCELLED`）不单独设档，只在 `all` 里出现——
+ * 参考图只有三档，我不自己加档（加档＝改需求，要 PM 定）。
+ */
+export type TaskFilter = 'all' | 'in_progress' | 'review';
+
+export const TASK_FILTERS: TaskFilter[] = ['all', 'in_progress', 'review'];
+
+/** 路由 query 的 `filter` 可能被手改成任意串，统一收敛到三档之一（兜底 `all`）。 */
+export function normalizeTaskFilter(raw: unknown): TaskFilter {
+  const value = Array.isArray(raw) ? raw[0] : raw;
+  if (value === 'in_progress' || value === 'review') {
+    return value;
+  }
+  return 'all';
+}
+
+/** 某档是否命中该状态。三档共用这一处判定，避免「chip 数字」与「列表过滤」各写一套。 */
+export function matchesTaskFilter(status: AgentTaskStatus, filter: TaskFilter): boolean {
+  if (filter === 'in_progress') {
+    return status === 'IN_PROGRESS';
+  }
+  if (filter === 'review') {
+    return status === 'WAIT_REVIEW' || status === 'REVIEWING';
+  }
+  return true;
+}
+
+/** 按档过滤；`all` 返回浅拷贝，调用方不会顺手改到入参数组。 */
+export function filterTasks(tasks: AgentTask[], filter: TaskFilter): AgentTask[] {
+  return filter === 'all'
+    ? tasks.slice()
+    : tasks.filter((task) => matchesTaskFilter(task.status, filter));
+}
+
+/**
+ * 三档计数（#508 交付标准 1 的「真实条数」）。
+ *
+ * `all` 直接取长度，另两档复用 `matchesTaskFilter`——**同一份数据、同一处判定**，
+ * 所以 chip 上的数字与切档后列表的条数天然一致（单测对这条做等值断言）。
+ */
+export function taskFilterCounts(tasks: AgentTask[]): Record<TaskFilter, number> {
+  const counts: Record<TaskFilter, number> = { all: tasks.length, in_progress: 0, review: 0 };
+  for (const task of tasks) {
+    if (matchesTaskFilter(task.status, 'in_progress')) {
+      counts.in_progress += 1;
+    }
+    if (matchesTaskFilter(task.status, 'review')) {
+      counts.review += 1;
+    }
+  }
+  return counts;
+}
+
+/**
+ * 行末状态指示的语义档（#508）。
+ *
+ * 图形与颜色**都由状态决定**，与 `agent.taskStatus.*` 一一对应，没有「装饰性颜色」。
+ * 8 个状态 → 6 个 tone：`WAIT_REVIEW`/`REVIEWING` 共用「验收」图形、`TODO`/`PENDING` 共用
+ * 「待开始」图形，但两者的读屏文案仍取各自真实状态（`aria-label` 不做合并），
+ * 所以「同一图形」不等于「状态被抹平」。
+ */
+export type TaskStatusTone = 'running' | 'review' | 'todo' | 'paused' | 'done' | 'cancelled';
+
+export function taskStatusTone(status: AgentTaskStatus): TaskStatusTone {
+  switch (status) {
+    case 'DONE':
+      return 'done';
+    case 'CANCELLED':
+      return 'cancelled';
+    case 'IN_PROGRESS':
+      return 'running';
+    case 'WAIT_REVIEW':
+    case 'REVIEWING':
+      return 'review';
+    case 'ON_HOLD':
+      return 'paused';
+    default:
+      // TODO / PENDING：都还没开始，共用「待开始」虚线圆（两者文案不同，见图示 aria-label）
+      return 'todo';
+  }
+}
+
 /** 一次拉取的条数上限（后端 `limit` 夹在 [1, 1000]）。 */
 export const FETCH_LIMIT = 1000;
 
