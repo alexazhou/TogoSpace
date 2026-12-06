@@ -56,13 +56,22 @@ export function splitRoomPreview(preview: string | null | undefined): { sender: 
 export function cleanRoomPreview(
   preview: string | null | undefined,
   fallback: { empty: string; symbolOnly: string },
+  options?: {
+    /**
+     * 是否保留「发送人: 」前缀。默认保留。
+     * 私聊行要传 `false`——左侧头像已经说明是谁，再写一遍前缀等于同一信息给两次，
+     * 还会把正文挤短（设计稿里就没有前缀；PC `roomPreviewText` 对私聊也是这么处理的）。
+     * 群聊行保留：多成员场景下必须知道这句是谁说的。
+     */
+    keepSender?: boolean;
+  },
 ): string {
   const { sender, body } = splitRoomPreview(preview);
   const cleanedBody = stripResidualMarkers(renderMarkdownPreviewText(body))
     .replace(/\s+/g, ' ')
     .trim();
 
-  // 兜底文案也保留发送人前缀：`Alex: 无文字内容` 比孤零零一句「无文字内容」更能说明是谁发的。
   const text = cleanedBody || (body.trim() ? fallback.symbolOnly : fallback.empty);
-  return sender ? `${sender}${SENDER_SEPARATOR}${text}` : text;
+  const withSender = options?.keepSender !== false && sender !== '';
+  return withSender ? `${sender}${SENDER_SEPARATOR}${text}` : text;
 }

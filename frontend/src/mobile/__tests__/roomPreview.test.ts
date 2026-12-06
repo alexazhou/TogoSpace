@@ -50,6 +50,13 @@ describe('mobile 列表摘要清洗', () => {
     expect(cleanRoomPreview('Alex: foo_bar', fallback)).toBe('Alex: foo_bar');
   });
 
+  it('keepSender=false 时去掉「发送者: 」前缀（私聊行用，头像已表明是谁）', () => {
+    expect(cleanRoomPreview('小马哥: 方案 A 收到', fallback, { keepSender: false })).toBe('方案 A 收到');
+    expect(cleanRoomPreview('小马哥: 方案 A 收到', fallback, { keepSender: true })).toBe('小马哥: 方案 A 收到');
+    // 默认保留（群聊行不传该选项）
+    expect(cleanRoomPreview('小马哥: 方案 A 收到', fallback)).toBe('小马哥: 方案 A 收到');
+  });
+
   it('多行正文压成一行（列表行是单行布局）', () => {
     expect(cleanRoomPreview('Alex: 第一行\n第二行', fallback)).toBe('Alex: 第一行 第二行');
   });

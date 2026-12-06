@@ -128,7 +128,7 @@ describe('mobile 列表行', () => {
     expect(pinned.find('.mx-row__pin').exists()).toBe(true);
   });
 
-  it('摘要里的 Markdown 符号在行内被清洗（标准 2 的显示端）', () => {
+  it('私聊行：摘要清洗 Markdown 且**去掉**「发送者:」前缀（头像已表明是谁）', () => {
     const target = room({
       room_id: 9,
       room_name: 'z',
@@ -138,7 +138,20 @@ describe('mobile 列表行', () => {
     });
     const wrapper = mountRow(target, [agent(601, '阿张', 'idle')]);
     const preview = wrapper.find('.mx-row__preview').text();
-    expect(preview).toBe('阿张: 已合并 feat 分支');
+    expect(preview).toBe('已合并 feat 分支');
+    expect(preview).not.toContain('阿张:');
     expect(preview).not.toContain('**');
+  });
+
+  it('群聊行：摘要**保留**「发送者:」前缀（多成员要知道谁说的）', () => {
+    const target = room({
+      room_id: 91,
+      room_name: '总部',
+      room_type: 'group',
+      agents: [602, 603],
+      preview: 'Mock 开发: #491 已交李哥验收',
+    });
+    const wrapper = mountRow(target, [agent(602, 'Mock 开发', 'idle'), agent(603, '李哥', 'idle')]);
+    expect(wrapper.find('.mx-row__preview').text()).toBe('Mock 开发: #491 已交李哥验收');
   });
 });

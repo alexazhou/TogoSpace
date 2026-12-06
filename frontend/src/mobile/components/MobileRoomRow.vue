@@ -88,10 +88,12 @@ const title = computed(() => i18nText(props.room.i18n, 'room_name', props.room.r
 
 const pinned = computed(() => props.room.pin_order !== null && props.room.pin_order !== undefined);
 
-const preview = computed(() => cleanRoomPreview(props.room.preview, {
-  empty: t('message.noMessage'),
-  symbolOnly: t('mobile.noPreviewText'),
-}));
+// 私聊去掉「发送者: 」前缀（头像已表明是谁）；群聊保留（多成员要知道谁说的）。
+const preview = computed(() => cleanRoomPreview(
+  props.room.preview,
+  { empty: t('message.noMessage'), symbolOnly: t('mobile.noPreviewText') },
+  { keepSender: isGroup.value },
+));
 
 const timeText = computed(() => formatRoomListTime(props.room.last_message_time));
 
