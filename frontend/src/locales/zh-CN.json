@@ -569,7 +569,8 @@
       "title": "账号",
       "tokenAuth": "Token 鉴权 · 已登录",
       "noAuth": "无需鉴权",
-      "token": "Token"
+      "token": "Token",
+      "signedIn": "已登录"
     },
     "language": {
       "title": "语言",
@@ -580,14 +581,16 @@
       "hint": "切换后立即生效，刷新后保持。",
       "light": "浅色",
       "dark": "深色",
-      "system": "跟随系统"
+      "system": "跟随系统",
+      "shortcut": "切换主题（当前：{name}）"
     },
     "team": {
       "switching": "切换中…",
       "title": "团队",
       "hint": "切换后返回列表页，看到的就是新团队的数据。",
       "current": "当前团队",
-      "disabled": "已停用"
+      "disabled": "已停用",
+      "empty": "暂无团队"
     },
     "feedback": {
       "language": "语言已切换为「{name}」",
@@ -1235,6 +1238,21 @@
       "updateAvailable": "发现新版本: v{version}",
       "upToDate": "已是最新版本",
       "goToDownload": "前往下载"
+    },
+    "section": {
+      "appearance": "外观与通用",
+      "ai": "AI 与模型",
+      "system": "系统"
+    },
+    "connection": {
+      "connected": "已连接",
+      "connecting": "连接中…",
+      "offline": "未连接"
+    },
+    "modelStatus": {
+      "title": "模型服务",
+      "configured": "已配置（{model}）",
+      "notConfigured": "未配置"
     }
   },
   "teamCreate": {

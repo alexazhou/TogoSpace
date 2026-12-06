@@ -569,7 +569,8 @@
       "title": "Account",
       "tokenAuth": "Token auth · signed in",
       "noAuth": "No auth required",
-      "token": "Token"
+      "token": "Token",
+      "signedIn": "Signed in"
     },
     "language": {
       "title": "Language",
@@ -580,14 +581,16 @@
       "hint": "Applies immediately and is kept after refresh.",
       "light": "Light",
       "dark": "Dark",
-      "system": "System"
+      "system": "System",
+      "shortcut": "Switch theme (current: {name})"
     },
     "team": {
       "switching": "Switching…",
       "title": "Team",
       "hint": "After switching, the room list shows the new team's data.",
       "current": "Current team",
-      "disabled": "Disabled"
+      "disabled": "Disabled",
+      "empty": "No team"
     },
     "feedback": {
       "language": "Language switched to {name}",
@@ -1235,6 +1238,21 @@
       "updateAvailable": "New version available: v{version}",
       "upToDate": "Up to date",
       "goToDownload": "Go to download"
+    },
+    "section": {
+      "appearance": "Appearance & General",
+      "ai": "AI & Models",
+      "system": "System"
+    },
+    "connection": {
+      "connected": "Connected",
+      "connecting": "Connecting…",
+      "offline": "Disconnected"
+    },
+    "modelStatus": {
+      "title": "Model service",
+      "configured": "Configured ({model})",
+      "notConfigured": "Not configured"
     }
   },
   "teamCreate": {
