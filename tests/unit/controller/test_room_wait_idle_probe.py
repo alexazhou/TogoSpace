@@ -130,3 +130,63 @@ async def test_room_not_loaded_counts_as_not_initialized(patch_probe):
     assert snapshot["idle"] is False
     assert snapshot["initialized"] is False
     assert snapshot["message_count"] == 4
+
+
+@pytest.mark.asyncio
+async def test_scheduling_without_current_turn_is_not_idle(patch_probe):
+    """**单独钉住 `state == IDLE` 这个条件**：SCHEDULING 且当前发言人已为空也不算空闲。
+
+    为什么必须单列：真实时序里 job 派出后 `current_turn_agent_id` 先被清空、房间状态
+    要晚一步才回 IDLE，于是「状态还在 SCHEDULING / 当前发言人 None」是可观测的真实组合。
+    若判据只写 `current_turn_after is None`，`state` 那个条件就成了摆设——去掉它这里全绿。
+    """
+    patch_probe(room=_FakeRoom(RoomState.SCHEDULING, None, 3), has_job=False)
+
+    snapshot = await roomController._probe_room_idle(room_id=1, min_messages=0)
+
+    assert snapshot["state"] == RoomState.SCHEDULING.name
+    assert snapshot["current_turn_agent_id"] is None
+    assert snapshot["idle"] is False
+
+
+@pytest.mark.asyncio
+async def test_snapshot_disturbed_during_db_query_is_not_idle(monkeypatch):
+    """**单独钉住 `stable` 复核**：查库（唯一的 await）期间房间又动了 ⇒ 本轮判未就绪。
+
+    判据要的是「同一时刻」的三个值；`schedule_jobs` 必须 await，于是存在
+    「查库前安静、查库后来了新消息」的窗口，此刻若直接采信快照就是假 idle。
+    对照组见下一条（同样的装配、不扰动 ⇒ idle）。
+    """
+    room = _FakeRoom(RoomState.IDLE, None, 3)
+    monkeypatch.setattr(roomService, "get_room", lambda room_id: room)
+    monkeypatch.setattr(roomService, "get_room_messages_from_db", _async(([], False)))
+
+    async def _unfinished_job_and_disturb(*_args, **_kwargs):
+        room.messages.append(SimpleNamespace(id=99))  # 查库期间落了一条新消息
+        return False
+
+    monkeypatch.setattr(
+        gtScheduleJobManager, "has_unfinished_room_job", _unfinished_job_and_disturb,
+    )
+
+    snapshot = await roomController._probe_room_idle(room_id=1, min_messages=0)
+
+    assert snapshot["message_count"] == 4
+    assert snapshot["idle"] is False
+
+
+@pytest.mark.asyncio
+async def test_snapshot_undisturbed_control_is_idle(monkeypatch):
+    """上一条的不扰动对照组：装配完全相同，只是查库期间房间没动 ⇒ idle。
+
+    有它才能证明上一条变红是「被扰动」导致的，而不是装配本身不成立。
+    """
+    room = _FakeRoom(RoomState.IDLE, None, 3)
+    monkeypatch.setattr(roomService, "get_room", lambda room_id: room)
+    monkeypatch.setattr(roomService, "get_room_messages_from_db", _async(([], False)))
+    monkeypatch.setattr(gtScheduleJobManager, "has_unfinished_room_job", _async(False))
+
+    snapshot = await roomController._probe_room_idle(room_id=1, min_messages=0)
+
+    assert snapshot["message_count"] == 3
+    assert snapshot["idle"] is True
