@@ -1,0 +1,20 @@
+{
+  "name": "v6test",
+  "agents": [
+    {
+      "name": "alice",
+      "role_template": "alice"
+    }
+  ],
+  "preset_rooms": [
+    {
+      "name": "alice_private",
+      "agents": [
+        "OPERATOR",
+        "alice"
+      ],
+      "initial_topic": "#504 单房间收敛",
+      "max_rounds": 10
+    }
+  ]
+}
