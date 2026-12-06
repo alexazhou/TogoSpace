@@ -177,9 +177,15 @@ def _parse_wait_idle_min_messages(raw: str | None) -> int:
     return max(0, value)
 
 
-def _read_runtime_room_snapshot(runtime_room: ChatRoom) -> tuple[str, int | None, int]:
-    """读取一次房间运行时快照（纯内存、无 await）：状态、当前发言人、消息条数。"""
-    return runtime_room.state.name, runtime_room.current_turn_agent_id, len(runtime_room.messages)
+def _read_runtime_room_state(runtime_room: ChatRoom) -> tuple[str, int | None]:
+    """读取一次房间运行时快照（纯内存、无 await）：状态与当前发言人。
+
+    **刻意不读消息条数**：内存里的 `runtime_room.messages` 是滑窗
+    （`messageStore.WINDOW_SIZE = 100`，「更早的只在 DB」），与「房间真实消息总数」
+    不是同一个量。`wait_idle` 的 `message_count` / `min_messages` 一律走 DB `COUNT(*)`
+    （#499），两个分支（房间未装载 / 已装载）用同一个量具。
+    """
+    return runtime_room.state.name, runtime_room.current_turn_agent_id
 
 
 async def _probe_room_idle(room_id: int, min_messages: int) -> dict:
@@ -192,43 +198,52 @@ async def _probe_room_idle(room_id: int, min_messages: int) -> dict:
     把它判成空闲的话，调用方会在「首轮 agent 回复马上开始」的瞬间拿到 idle，
     正是 #446 那条 flaky 的同一赛跑。
 
-    同一时刻取值：`state` / `current_turn_agent_id` / `message_count` 来自同一个运行时
-    对象的一次内存读；唯一的 await 是 `schedule_jobs` 查库，因此查库后再复核一次内存
-    快照——两次不一致说明期间状态又变了，本轮一律判「未就绪」。
+    **`message_count` 的语义 = 房间真实消息总数**（DB `COUNT(*)`，
+    `gtRoomMessageManager.count_room_messages`），不是内存窗口条数；`min_messages`
+    比的是同一个量。曾经的实现读内存窗口（恒 ≤100），于是
+    「房间明明已有 150 条、`min_messages=150`」会静默恒超时（#499）。
+
+    同一时刻取值：`state` / `current_turn_agent_id` 来自同一个运行时对象的内存快照，
+    唯一的 await 是查库（条数 + job），因此查库后再复核一次内存快照——两次不一致说明
+    期间状态又变了，本轮一律判「未就绪」。
+    条数没有做「查前后各一次」：它是单调递增的计数器，且 idle 另要求状态稳定 +
+    没有未完成 job；若正好在查数之后落了新消息，房间会被唤醒（状态变化 / 产生 job），
+    下一轮探测即抓到，不会假 idle。
     """
     runtime_room = roomService.get_room(room_id)
     if runtime_room is None:
-        messages, _ = await roomService.get_room_messages_from_db(room_id)
+        message_count = await gtRoomMessageManager.count_room_messages(room_id)
         has_unfinished_job = await gtScheduleJobManager.has_unfinished_room_job(room_id)
         return {
             "idle": False,
             "initialized": False,
             "state": RoomState.INIT.name,
             "current_turn_agent_id": None,
-            "message_count": len(messages),
+            "message_count": message_count,
             "has_unfinished_job": has_unfinished_job,
         }
 
-    state, current_turn, message_count = _read_runtime_room_snapshot(runtime_room)
+    state, current_turn = _read_runtime_room_state(runtime_room)
+    message_count = await gtRoomMessageManager.count_room_messages(room_id)
     has_unfinished_job = await gtScheduleJobManager.has_unfinished_room_job(room_id)
-    state_after, current_turn_after, message_count_after = _read_runtime_room_snapshot(runtime_room)
+    state_after, current_turn_after = _read_runtime_room_state(runtime_room)
 
-    stable = (state, current_turn, message_count) == (state_after, current_turn_after, message_count_after)
-    initialized = state_after != RoomState.INIT.name and message_count_after > 0
+    stable = (state, current_turn) == (state_after, current_turn_after)
+    initialized = state_after != RoomState.INIT.name and message_count > 0
     idle = (
         initialized
         and stable
         and state_after == RoomState.IDLE.name
         and current_turn_after is None
         and not has_unfinished_job
-        and message_count_after >= min_messages
+        and message_count >= min_messages
     )
     return {
         "idle": idle,
         "initialized": initialized,
         "state": state_after,
         "current_turn_agent_id": current_turn_after,
-        "message_count": message_count_after,
+        "message_count": message_count,
         "has_unfinished_job": has_unfinished_job,
     }
 
@@ -450,9 +465,13 @@ class TeamRoomWaitIdleHandler(BaseHandler):
        按「无法证明空闲」处理，宁可超时也不假 idle）
     外加 `message_count >= min_messages`。
 
+    **`message_count` = 房间真实消息总数**（DB `COUNT(*)`），不是内存窗口条数；两个分支
+    （运行时房间已装载 / 未装载）用同一个量具，#499 之前是「未装载走 DB、已装载走内存
+    窗口（恒 ≤100）」，同一字段两个来源。`min_messages` 比的就是这个真实总数。
+
     Query:
         timeout_ms：最长等待毫秒数，默认 15000，服务端夹到 [0, 30000] 并回显生效值
-        min_messages：消息数达到该值才算就绪，默认 0
+        min_messages：**房间里至少有多少条消息**才算就绪，默认 0
 
     返回 200：`status` 为 `idle` 或 `timeout` —— 超时**也用 200**，
     用字段区分而不是 4xx，否则客户端会把「等待超时」当错误重试。
