@@ -86,7 +86,9 @@ function go(name: string): void {
   flex: 0 0 auto;
   align-items: stretch;
   gap: 4px;
-  padding: 6px 8px calc(6px + env(safe-area-inset-bottom, 0px));
+  /* standalone 下 --mx-safe-bottom 为 34px，减 12px（下限 6px）使底栏总高贴近原生 iOS（~74px），
+     避免文本下方留出过宽白边；浏览器模式下 --mx-safe-bottom 为 0px，回落为 6px。 */
+  padding: 6px 8px max(6px, calc(var(--mx-safe-bottom) - 12px));
   border-top: 1px solid var(--border-subtle);
   background: var(--surface-panel);
   /* iOS 上 tab 栏不吞触摸滚动 */

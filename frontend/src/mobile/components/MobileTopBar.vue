@@ -176,7 +176,8 @@ watch(menuOpen, (open) => {
   min-height: 52px;
   padding: calc(8px + var(--mx-safe-top)) 14px 8px;
   border-bottom: 1px solid var(--border-subtle);
-  background: var(--surface-page-top);
+  /* 与 html/body 及 theme-color 保持同色，避免 iOS 状态栏下方出现色差带 */
+  background: var(--mx-page-bg);
 }
 
 .mx-topbar__team {

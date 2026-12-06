@@ -14,9 +14,11 @@
  * 根元素的底色在 iOS 上就是状态栏 / 底部工具栏背后那一条的颜色，取不到值就会露出 PC 的灰。
  * 挂到 :root 后 html 与 body 同色，状态栏那条和内容区才连成一片。 */
 :root {
-  /* 顶到刘海下沿：页面自身负责 padding，这里给出可用的安全区变量 */
+  /* 顶到刘海下沿：页面自身负责 padding，这里给出可用的安全区变量。
+     底部安全区仅在 PWA standalone（添加到主屏幕）模式启用；普通 iOS Safari 浏览器模式下
+     悬浮地址栏已位于视口下方，再叠加 safe-area-inset-bottom 会导致底栏下方多出一段空白。 */
   --mx-safe-top: env(safe-area-inset-top, 0px);
-  --mx-safe-bottom: env(safe-area-inset-bottom, 0px);
+  --mx-safe-bottom: 0px;
   /* 列表行之间的分割线色（设计稿取样，不用 PC 的 `--border-subtle`）：
      浅色版设计稿取样 #dfe3e6（比 PC token #ebebeb 暗一档，通栏列表要靠它分出行）；
      深色版设计稿底色比我们的深色底浅一档，直接抄它的 #292d38 会偏亮，
@@ -34,6 +36,12 @@
   --mx-row-divider: #242b38;
   --mx-page-bg: #070e18;
   --mx-row-selected-bg: #28303b;
+}
+
+@media (display-mode: standalone) {
+  :root {
+    --mx-safe-bottom: env(safe-area-inset-bottom, 0px);
+  }
 }
 
 /* 把**根元素**的背景压成页面纯色。
@@ -64,6 +72,16 @@ body {
   overscroll-behavior: none;
   -webkit-text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
+}
+
+/* iOS PWA black-translucent 下 height:100% / 100dvh 会被扣掉状态栏高度（如 896→848），
+   导致页面在离屏幕底端还有 48px 处提前结束；必须放在 html, body { height: 100% } 之后覆盖它。 */
+@media (display-mode: standalone) {
+  html,
+  body {
+    height: 100vh;
+    height: 100lvh;
+  }
 }
 
 #app {
@@ -104,7 +122,7 @@ body {
   gap: 10px;
   padding: calc(12px + var(--mx-safe-top)) 16px 12px;
   border-bottom: 1px solid var(--border-subtle);
-  background: var(--surface-page-top);
+  background: var(--mx-page-bg);
 }
 
 .mx-page__header--detail {
@@ -142,7 +160,7 @@ body {
 .mx-page__body {
   flex: 1 1 auto;
   min-height: 0;
-  padding: 12px 12px calc(12px + var(--mx-safe-bottom));
+  padding: 12px;
   overflow-y: auto;
   overscroll-behavior-y: contain;
   -webkit-overflow-scrolling: touch;

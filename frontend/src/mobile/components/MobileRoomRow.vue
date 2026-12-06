@@ -260,11 +260,12 @@ function avatarUrl(agent: AgentInfo): string {
    2 人 → 一行两列；3 人 → 左一跨两行 + 右侧两个；4 人 → 2×2。 */
 .mx-row__avatar--collage {
   display: grid;
-  gap: 1px;
+  gap: 2px;
   padding: 0;
   border-radius: 50%;
   overflow: hidden;
-  background: var(--border-subtle);
+  /* 用页面底色填缝，避免圆形头像之间的间隔露出灰色底线 */
+  background: var(--mx-page-bg);
   grid-template-columns: repeat(2, 1fr);
   grid-auto-rows: 1fr;
 }

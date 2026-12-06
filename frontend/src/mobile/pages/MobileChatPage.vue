@@ -122,7 +122,7 @@ function goBack(): void {
 
 .mx-chat__composer {
   flex: 0 0 auto;
-  padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px));
+  padding: 10px 12px calc(10px + var(--mx-safe-bottom));
   border-top: 1px solid var(--border-subtle);
   background: var(--surface-panel);
 }

@@ -134,7 +134,7 @@ function rowActive(room: RoomState): boolean {
 <style scoped>
 /* 列表自带左右内边距（行要通栏、分割线通栏），所以这里把 .mx-page__body 的 padding 归零。 */
 .mx-page__body--flush {
-  padding: 0 0 calc(8px + var(--mx-safe-bottom));
+  padding: 0 0 8px;
 }
 
 .mx-rooms {

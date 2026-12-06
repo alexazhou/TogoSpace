@@ -109,7 +109,7 @@ async function pasteFromClipboard(): Promise<void> {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: calc(24px + env(safe-area-inset-top, 0px)) 20px calc(24px + env(safe-area-inset-bottom, 0px));
+  padding: calc(24px + var(--mx-safe-top)) 20px calc(24px + var(--mx-safe-bottom));
   background: var(--surface-page);
 }
 
