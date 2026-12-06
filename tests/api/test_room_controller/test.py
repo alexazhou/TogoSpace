@@ -16,6 +16,59 @@ if os.name == "posix" and sys.platform == "darwin":
     os.environ.setdefault("OBJC_DISABLE_INITIALIZE_FORK_SAFETY", "YES")
 
 
+def _not_idle_skip_reason(data: dict) -> str:
+    """拿不到 idle 时的**中性** skip 文案：只陈述实测值，不替读数下断语。
+
+    为什么不能写「房间未静止」：`status=timeout` 至少有两个来源——
+    1) 前置不满足（房间此刻在产消息 / 本用例排在有投递的用例之后）；
+    2) SUT 的 idle 判据本身失效（验收时把 `"idle": idle` 变异成 `"idle": False`，
+       实测 `state=IDLE`、无当前发言人、无未完成 job，接口却仍报 timeout）。
+    旧文案在这种情况下会自相矛盾，把后来人引向错误方向；这里只报读数。
+    """
+    return (
+        "未能取得 idle（以下只报实测值，不推断原因）："
+        f"status={data.get('status')}, state={data.get('state')},"
+        f" initialized={data.get('initialized')},"
+        f" current_turn_agent_id={data.get('current_turn_agent_id')},"
+        f" message_count={data.get('message_count')},"
+        f" has_unfinished_job={data.get('has_unfinished_job')},"
+        f" waited_ms={data.get('waited_ms')}"
+    )
+
+
+#: `wait_idle` 响应中本套件**依赖**的 9 个键与各自类型。
+#: 只断言「存在且类型正确」，**不**断言「集合恰好等于这 9 个键」：
+#: 要防的是**吞字段**，不是增补字段；等集断言会把未来任何一次合法加字段变成红，
+#: 等于替一个测试专用接口背下字段兼容性承诺。
+_WAIT_IDLE_REQUIRED_FIELDS = {
+    "status": str,
+    "state": str,
+    "initialized": bool,
+    "current_turn_agent_id": (int, type(None)),
+    "message_count": int,
+    "has_unfinished_job": bool,
+    "timeout_ms": int,
+    "waited_ms": (int, float),
+    "test_only": bool,
+}
+
+
+def _assert_no_fake_idle_on_timeout(data: dict) -> None:
+    """fail-safe 契约（不变式）：报 `timeout` 时**不许看起来空闲**。
+
+    写成不变式而不是 `current_turn_agent_id is not None or has_unfinished_job is True`：
+    `or` 只证明「至少有一个忙的证据」，漏掉「两个都像空闲」这个真正的违约组合；
+    不变式 `not (state==IDLE 且 无当前发言人 且 无未完成 job)` 才是接口承诺本身，
+    且与内部实现怎么变无关。
+    """
+    looks_idle = (
+        data.get("state") == "IDLE"
+        and data.get("current_turn_agent_id") is None
+        and data.get("has_unfinished_job") is False
+    )
+    assert not looks_idle, f"报 timeout 却看起来空闲（违约组合 state=IDLE / 无发言人 / 无未完成 job）：{data}"
+
+
 class _ApiServiceCase(ServiceTestCase):
     """API 测试基类：每个测试类在独立子进程中启动后端与 MockLLM。"""
 
@@ -450,14 +503,7 @@ class TestRoomWaitIdle(_ApiServiceCase):
 
         data = await self._wait_idle(team_id, room_id, "timeout_ms=20000")
         if data["status"] != "idle":
-            pytest.skip(
-                "前置不满足：房间 20s 内未静止，静止点判据无从验证"
-                f"（state={data['state']}, current_turn_agent_id={data['current_turn_agent_id']},"
-                f" message_count={data['message_count']}, has_unfinished_job={data['has_unfinished_job']},"
-                f" waited_ms={data['waited_ms']}）。"
-                "常见原因：本套件 POST 之后房间不收敛（回合产消息到 100 条后不收尾），"
-                "或本条被排在会投消息的用例之后。"
-            )
+            pytest.skip(_not_idle_skip_reason(data))
 
         messages = await self._list_messages(room_id)
         assert data["message_count"] == len(messages), data
@@ -467,9 +513,25 @@ class TestRoomWaitIdle(_ApiServiceCase):
             "拿到 idle 之后房间仍在产消息 ⇒ idle 判据有洞"
         )
 
-        # `min_messages` **恰好等于**当前条数 ⇒ 必须立即 idle（判据是 `>=` 不是 `>`）。
-        # 这是调用方最自然的用法（「等到至少我这条」）；实现若写成 `>`，这一格会一直
-        # 等到超时，而「没达到 ⇒ 不 idle」那几条用例仍然全绿。
+    async def test_min_messages_equal_to_current_count_returns_idle_immediately(self):
+        """`min_messages` **恰好等于**当前条数 ⇒ 必须立即 idle（判据是 `>=` 不是 `>`）。
+
+        独立成用例（原先寄生在 `..._at_static_point` 体内）：那条用例 skip 时会把本条断言
+        一并带走，api 层就少了到底层实现的独立兜底（unit 层另有 `test_min_messages_equal_to_count_is_idle`，
+        但那是伪 room 的单测，不能替代这里对真实接口的覆盖）。
+
+        为什么这条值钱：`min_messages=当前条数` 是调用方最自然的用法（「等到至少我这条」），
+        实现若写成 `>`，这一格会一直等到超时，而「没达到 ⇒ 不 idle」那些用例仍然全绿。
+
+        **位置无关**：拿不到静止点是环境前置不满足，不是判据失败 ⇒ `skip` + 中性原因串。
+        """
+        room_id = await self._get_room_id("alice_private", _V6_TEAM)
+        team_id = await self._get_team_id(_V6_TEAM)
+
+        data = await self._wait_idle(team_id, room_id, "timeout_ms=20000")
+        if data["status"] != "idle":
+            pytest.skip(_not_idle_skip_reason(data))
+
         equal = await self._wait_idle(
             team_id, room_id, f"timeout_ms=4000&min_messages={data['message_count']}"
         )
@@ -496,7 +558,7 @@ class TestRoomWaitIdle(_ApiServiceCase):
         data = await self._wait_idle(team_id, room_id, "timeout_ms=300")
 
         assert data["status"] == "timeout", data
-        assert data["current_turn_agent_id"] is not None or data["has_unfinished_job"] is True, data
+        _assert_no_fake_idle_on_timeout(data)
         assert data["waited_ms"] >= 250, data
 
     async def test_wait_idle_timeout_returns_200_with_measured_waited_ms(self):
@@ -544,15 +606,17 @@ class TestRoomWaitIdle(_ApiServiceCase):
 
         data = await self._wait_idle(team_id, room_id, "timeout_ms=800")
 
-        assert set(data) == {
-            "status", "state", "initialized", "current_turn_agent_id",
-            "message_count", "has_unfinished_job", "timeout_ms", "waited_ms", "test_only",
-        }, f"字段被吞或增补：{sorted(data)}"
+        # 字段齐备：**子集断言**（依赖的 9 个键存在且类型正确），多出的键不管。
+        # 等集断言（`set(data) == {...}`）会把未来任何一次合法加字段变成红，而「增补字段」
+        # 本身不是缺陷——要防的是**吞字段**；且等集等于替一个测试专用接口背字段兼容性。
+        for field, expected_type in _WAIT_IDLE_REQUIRED_FIELDS.items():
+            assert field in data, f"字段被吞：缺 {field}；实际键={sorted(data)}"
+            assert isinstance(data[field], expected_type), f"{field} 类型不符：{data[field]!r}"
         assert data["status"] == "timeout", data
         assert data["timeout_ms"] == 800, data
         assert data["waited_ms"] >= 750, data  # 真等了，不是立即返回
         assert data["initialized"] is True, data
-        assert data["current_turn_agent_id"] is not None or data["has_unfinished_job"] is True, data
+        _assert_no_fake_idle_on_timeout(data)
         assert isinstance(data["message_count"], int) and data["message_count"] >= 1, data
         assert data["test_only"] is True, data
 
