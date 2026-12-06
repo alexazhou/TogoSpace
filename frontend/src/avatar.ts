@@ -1,4 +1,6 @@
-const AVATAR_COUNT = 16;
+// 参与 hash 分配的头像张数：只在 001–100 里取，101–112（12 张）是备用素材，不分配。
+// 换素材时优先在这 100 张的槽位里替换，不要轻易改这个数 —— 改它会整体重排所有 Agent 的头像。
+const AVATAR_COUNT = 100;
 
 function hashString(value: string): number {
   let hash = 2166136261;
