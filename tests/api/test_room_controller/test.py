@@ -1,4 +1,5 @@
 import asyncio
+import json
 import os
 import sys
 import time
@@ -538,12 +539,46 @@ class TestRoomWaitIdle(_ApiServiceCase):
         assert equal["status"] == "idle", equal
         assert equal["waited_ms"] < 2000, f"恰好相等时没有立即返回：{equal}"
 
-    async def test_wait_idle_does_not_return_idle_with_unfinished_job(self):
-        """房间有在飞回合 / 未完成 job 时不得返回 idle。
+    def _queue_stuck_replies(self, room_name: str, replies: int = 20) -> None:
+        """把房间造成「agent 握着 turn 不结束」：剧本只回 `send_chat_msg`、不回 `finish_action`。
 
-        这是本接口最核心的一条判据：只看 `state == IDLE` 会在「消息入库、job 已派出但
-        还没消费完」的空隙里误判（#446 那条 flaky 的同一赛跑）。本套件的 agent 回合
-        不保证跑完，所以这里断言「非 idle」是确定的、可重复的。
+        为什么必须显式造（#504）：mock 的默认响应现在**每轮都回** `send_chat_msg` +
+        `finish_action`，且 `tool_call.id` 每轮唯一 ⇒ 回合会正常结束、房间会收敛到 IDLE。
+        「卡住的房间」不再是默认行为，必须由剧本明确表达，否则本类的超时类判据会退化成
+        「等一会儿房间就 idle 了」的假红。
+
+        用法约定：调用方必须 `try/finally: self.clear_mock_room(room_name)`——房间队列是
+        进程级注册表，残留会污染同一后端上的后续用例（`clear_mock_room` 同时丢弃排队中
+        的响应，房间随即回到默认响应并正常收尾）。
+        """
+        for _ in range(replies):
+            self.set_mock_response(
+                {
+                    "tool_calls": [
+                        {
+                            "name": "send_chat_msg",
+                            "arguments": json.dumps(
+                                {"room_name": room_name, "msg": "卡住房间的固定回复"},
+                                ensure_ascii=False,
+                            ),
+                        }
+                    ]
+                },
+                room=room_name,
+            )
+
+    async def test_room_converges_to_idle_after_post(self):
+        """投一条消息后，房间必须在限时内回到 IDLE（`current_turn` 释放、无未完成 job）。
+
+        **这是 mock 桩 `tool_call.id` 唯一性的用户可见判据**（#504）：mock 若退回
+        「每轮同一个 `tool_call.id`」，产品的 `finish_action` 会被判「已执行」，
+        回合永不结束——房间永远停在 SCHEDULING（#498 实测：12.8s 涨到 64 条、从未 IDLE）。
+        唯一 id ⇒ 回合正常结束 ⇒ 私聊 `all_skipped` 成立 ⇒ IDLE。
+
+        **本条只钉「收敛」，不钉「此后条数不再增长」**：本类的后端上同时有别的 v6test 房间
+        （`public_group` / 部门房间）在跑回合，跨房间的消息也可能落进 `alice_private`，
+        那样条数增长与 `alice_private` 自己的回合无关。「静止后真实条数不再增长」由单房间
+        隔离用例 `tests/api/test_room_convergence_504` 负责（那才是能钉住的环境）。
         """
         room_id = await self._get_room_id("alice_private", _V6_TEAM)
         team_id = await self._get_team_id(_V6_TEAM)
@@ -551,15 +586,47 @@ class TestRoomWaitIdle(_ApiServiceCase):
         async with aiohttp.ClientSession() as client:
             async with client.post(
                 f"{self.backend_base_url}/rooms/{room_id}/messages/send.json",
-                json={"content": "wait_idle：投递后不得返回 idle"},
+                json={"content": "wait_idle：投一条后房间应收敛"},
             ) as resp:
                 assert resp.status == 200, await resp.text()
 
-        data = await self._wait_idle(team_id, room_id, "timeout_ms=300")
+        data = await self._wait_idle(team_id, room_id, "timeout_ms=20000")
+        assert data["status"] == "idle", (
+            "房间 20s 内没有回到 idle —— 若 mock 的 tool_call.id 又被写成跨轮相同，"
+            f"finish_action 会被判已执行、回合永不结束（#498/#504）：{data}"
+        )
+        assert data["current_turn_agent_id"] is None, data
+        assert data["has_unfinished_job"] is False, data
 
-        assert data["status"] == "timeout", data
-        _assert_no_fake_idle_on_timeout(data)
-        assert data["waited_ms"] >= 250, data
+    async def test_wait_idle_does_not_return_idle_with_unfinished_job(self):
+        """房间有在飞回合 / 未完成 job 时不得返回 idle。
+
+        这是本接口最核心的一条判据：只看 `state == IDLE` 会在「消息入库、job 已派出但
+        还没消费完」的空隙里误判（#446 那条 flaky 的同一赛跑）。
+
+        **卡住态由剧本造**（#504）：只排 `send_chat_msg`、不排 `finish_action` 的响应
+        ⇒ agent 一直不结束行动 ⇒ 房间必然处于 SCHEDULING + 未完成 job。
+        这样本条不依赖「mock 结束不了回合」这个已修掉的缺陷，也不依赖房间能收敛。
+        """
+        room_id = await self._get_room_id("alice_private", _V6_TEAM)
+        team_id = await self._get_team_id(_V6_TEAM)
+
+        self._queue_stuck_replies("alice_private")
+        try:
+            async with aiohttp.ClientSession() as client:
+                async with client.post(
+                    f"{self.backend_base_url}/rooms/{room_id}/messages/send.json",
+                    json={"content": "wait_idle：投递后不得返回 idle"},
+                ) as resp:
+                    assert resp.status == 200, await resp.text()
+
+            data = await self._wait_idle(team_id, room_id, "timeout_ms=300")
+
+            assert data["status"] == "timeout", data
+            _assert_no_fake_idle_on_timeout(data)
+            assert data["waited_ms"] >= 250, data
+        finally:
+            self.clear_mock_room("alice_private")
 
     async def test_wait_idle_timeout_returns_200_with_measured_waited_ms(self):
         """min_messages 达不到：200 + status=timeout + 实测 waited_ms（而非请求值）。
@@ -589,36 +656,40 @@ class TestRoomWaitIdle(_ApiServiceCase):
     async def test_stuck_room_reports_timeout_honestly(self):
         """房间卡住时（`SCHEDULING` / 有当前发言人 / 有未完成 job）必须**如实报 timeout**。
 
-        这是「**不假 idle**」的正面证据，而且**不依赖房间能收敛**：POST 之后房间进入调度，
-        短超时窗口内不可能静止，接口必须返回 `status=timeout`，并把 `state`、
-        `current_turn_agent_id`、`message_count`、`has_unfinished_job` 原样回报、
-        字段一个不少（不虚报 idle、不吞字段、也不提前返回）。
+        这是「**不假 idle**」的正面证据。卡住态由剧本造成（只回 `send_chat_msg`、不回
+        `finish_action`，见 `_queue_stuck_replies`）：短超时窗口内不可能静止，接口必须返回
+        `status=timeout`，并把 `state`、`current_turn_agent_id`、`message_count`、
+        `has_unfinished_job` 原样回报、字段一个不少（不虚报 idle、不吞字段、也不提前返回）。
         """
         room_id = await self._get_room_id("alice_private", _V6_TEAM)
         team_id = await self._get_team_id(_V6_TEAM)
 
-        async with aiohttp.ClientSession() as client:
-            async with client.post(
-                f"{self.backend_base_url}/rooms/{room_id}/messages/send.json",
-                json={"content": "wait_idle：卡住时必须如实超时"},
-            ) as resp:
-                assert resp.status == 200, await resp.text()
+        self._queue_stuck_replies("alice_private")
+        try:
+            async with aiohttp.ClientSession() as client:
+                async with client.post(
+                    f"{self.backend_base_url}/rooms/{room_id}/messages/send.json",
+                    json={"content": "wait_idle：卡住时必须如实超时"},
+                ) as resp:
+                    assert resp.status == 200, await resp.text()
 
-        data = await self._wait_idle(team_id, room_id, "timeout_ms=800")
+            data = await self._wait_idle(team_id, room_id, "timeout_ms=800")
 
-        # 字段齐备：**子集断言**（依赖的 9 个键存在且类型正确），多出的键不管。
-        # 等集断言（`set(data) == {...}`）会把未来任何一次合法加字段变成红，而「增补字段」
-        # 本身不是缺陷——要防的是**吞字段**；且等集等于替一个测试专用接口背字段兼容性。
-        for field, expected_type in _WAIT_IDLE_REQUIRED_FIELDS.items():
-            assert field in data, f"字段被吞：缺 {field}；实际键={sorted(data)}"
-            assert isinstance(data[field], expected_type), f"{field} 类型不符：{data[field]!r}"
-        assert data["status"] == "timeout", data
-        assert data["timeout_ms"] == 800, data
-        assert data["waited_ms"] >= 750, data  # 真等了，不是立即返回
-        assert data["initialized"] is True, data
-        _assert_no_fake_idle_on_timeout(data)
-        assert isinstance(data["message_count"], int) and data["message_count"] >= 1, data
-        assert data["test_only"] is True, data
+            # 字段齐备：**子集断言**（依赖的 9 个键存在且类型正确），多出的键不管。
+            # 等集断言（`set(data) == {...}`）会把未来任何一次合法加字段变成红，而「增补字段」
+            # 本身不是缺陷——要防的是**吞字段**；且等集等于替一个测试专用接口背字段兼容性。
+            for field, expected_type in _WAIT_IDLE_REQUIRED_FIELDS.items():
+                assert field in data, f"字段被吞：缺 {field}；实际键={sorted(data)}"
+                assert isinstance(data[field], expected_type), f"{field} 类型不符：{data[field]!r}"
+            assert data["status"] == "timeout", data
+            assert data["timeout_ms"] == 800, data
+            assert data["waited_ms"] >= 750, data  # 真等了，不是立即返回
+            assert data["initialized"] is True, data
+            _assert_no_fake_idle_on_timeout(data)
+            assert isinstance(data["message_count"], int) and data["message_count"] >= 1, data
+            assert data["test_only"] is True, data
+        finally:
+            self.clear_mock_room("alice_private")
 
     async def test_wait_idle_clamps_timeout_ms_and_echoes_effective_value(self):
         """timeout_ms 超上限时夹到 30000 并回显生效值（不允许用它挂住连接）。"""

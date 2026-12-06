@@ -11,6 +11,7 @@ import os
 import re
 import threading
 import time
+import uuid
 from typing import Any, Dict, Optional
 
 import tornado.httpserver
@@ -97,6 +98,19 @@ def get_mock_llm_anthropic_url(port: int | None = None) -> str:
     return f"http://{MOCK_LLM_HOST}:{port or get_mock_llm_port()}{MOCK_LLM_ANTHROPIC_PATH}"
 
 
+def _new_tool_call_id(prefix: str) -> str:
+    """生成**每次响应都不重复**的 `tool_call.id`。
+
+    为什么必须唯一：产品侧 `AgentHistoryStore.find_tool_result_by_call_id()` 是
+    **全历史**按 id 匹配（不按 turn 划域），而 `agentTurnRunner._advance_step()` 在
+    ASSISTANT 回合里只无条件执行 `tool_calls[0]`，其余靠 `get_first_pending_tool_call()`
+    按 id 判断是否待执行。id 若跨轮复用，第一轮已闭合的同名 id 会让后续轮次的第二个
+    工具调用永远被判「已执行」⇒ 回合不结束、房间不收尾（#498 实测：12.8s 62 条消息
+    仍在涨；改唯一 id 后 1s 内 IDLE）。
+    """
+    return f"{prefix}_{uuid.uuid4().hex[:12]}"
+
+
 def _default_openai_response(room_name: str = "general", with_send: bool = True) -> Dict[str, Any]:
     """返回 OpenAI 格式的默认响应。
 
@@ -106,7 +120,7 @@ def _default_openai_response(room_name: str = "general", with_send: bool = True)
     tool_calls: list[Dict[str, Any]] = []
     if with_send:
         tool_calls.append({
-            "id": "call_mock_001",
+            "id": _new_tool_call_id("call_mock"),
             "type": "function",
             "function": {
                 "name": "send_chat_msg",
@@ -117,7 +131,7 @@ def _default_openai_response(room_name: str = "general", with_send: bool = True)
             },
         })
     tool_calls.append({
-        "id": "call_mock_002",
+        "id": _new_tool_call_id("call_mock"),
         "type": "function",
         "function": {
             "name": "finish_action",
@@ -174,7 +188,7 @@ def _default_anthropic_response(room_name: str = "general") -> Dict[str, Any]:
         "content": [
             {
                 "type": "tool_use",
-                "id": "toolu_mock_001",
+                "id": _new_tool_call_id("toolu_mock"),
                 "name": "send_chat_msg",
                 "input": {
                     "room_name": room_name,
@@ -340,7 +354,7 @@ class SetResponseHandler(tornado.web.RequestHandler):
             normalized_calls = []
             for i, tc in enumerate(tool_calls):
                 normalized_calls.append({
-                    "id": f"call_{int(time.time() * 1000)}_{i}",
+                    "id": _new_tool_call_id("call"),
                     "type": "function",
                     "function": {
                         "name": tc.get("name"),
@@ -424,7 +438,7 @@ def _to_sse_chunks(response_data: Dict[str, Any]) -> list[str]:
             # 工具名称 chunk
             chunks.append({**base, "choices": [{"index": 0, "delta": {"tool_calls": [{
                 "index": tc_index,
-                "id": tc.get("id", f"call_mock_{tc_index}"),
+                "id": tc.get("id") or _new_tool_call_id("call_mock"),
                 "type": "function",
                 "function": {"name": fn.get("name", ""), "arguments": ""},
             }]}, "finish_reason": None}]})
