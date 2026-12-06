@@ -12,21 +12,22 @@
 | 有 Operator 消息 ⇒ `send_chat_msg` + `finish_action` | `outputs[0].when: request.body regex 'sender: (OPERATOR\|操作者)'` |
 | 只有初始化消息 ⇒ 只 `finish_action`（不污染房间历史） | `outputs` 的 fallback 项 |
 | 房间名从请求文本推断 | **固定 `general`**（go 只能枚举、不能抽子串，见交付说明的缺口 G4） |
-| 与请求历史无关的队列/默认应答 | **按 `output_count` 选 round，超出 25 轮即 422 `mock_round_not_found`** |
+| 与请求历史无关的队列/默认应答 | **一条 `default: true` 兜底轮覆盖所有 `output_count`**（含 0 与任意大；诊断里 `matched_by=default`） |
 
 ## 已知脆点（原型自述，不掩盖）
 
-1. **轮次上限 25**：`llm_mock_server` 用「请求历史里已有几轮模型输出」定位 round，且
-   **明确不支持 YAML anchor**（`YAML anchor is not supported; scripts must be self-contained`），
-   所以同一份应答只能字面复制 N 份；超出即 `422 mock_round_not_found`（不回落、不静默）。
-2. **房间名固定 `general`**：动态房名（`turn_status_<uuid>`、`new_room_<ts>`）无法进入响应体。
+1. ~~轮次上限 25~~ **已解决**（2026-12-06）：服务端已支持 `range` / `default`，
+   剧本改为**一条 `default: true` 兜底轮**覆盖全部 `output_count`，历史版本「超出 25 轮即
+   422 `mock_round_not_found`」不再出现。仍**不支持 YAML anchor**（`scripts must be self-contained`）。
+   - 原来的 25 份副本是同一份 round 的字面复制（去重后只有 1 种块），语义完全等价；
+   - 需要「前 N 轮专门剧本、之后兜底」时用 `range: 0-(N-1)` + `default: true`（二者不能同写一条）。
+2. **房间名固定 `general` / 固定三个房名**：动态房名（`turn_status_<uuid>`、`new_room_<ts>`）
+   仍无法进入响应体。服务端现已支持 `input.capture` + `{var: …}`，可以直接从请求里抓房名回填，
+   但本原型（`api.yaml`）尚未改用它——属于后续可选改造。
 
-## 重新生成
+## 剧本维护
 
-```python
-ROUNDS = 25
-# 把同一个 round 块字面复制 ROUNDS 份，写进 scripts/api.yaml（保持 header 注释不变）
-```
+不再需要"复制 N 份"。改应答只需改那一条 round 的 `outputs` 块；要分层就用 `range` + `default`。
 
 ## 跑法
 

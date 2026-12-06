@@ -74,3 +74,18 @@ docker exec ta446 bash -lc 'cd /work && TEAMAGENT_LLM_MOCK_BIN=/usr/local/bin/mo
 
 - 值 ⇒ 我按原型收尾：补 `tests/real/simple_chat` 同口径核对、删 `tests/mock_llm_server.py` 与残留引用、CI 加 `MOCK_SERVER_RUN_ID`。
 - 不值 ⇒ 走另一条路：先给 go server 补「动态值抽取 + 末轮粘滞 +（可选）预置/消费记录」，再回来替换（跨仓开发，工作量在 go 仓）。
+
+---
+
+## 更新（2026-12-06）：第 7 条的「弱替代」已被服务端能力补齐
+
+第 7 条原判「弱替代：字面复制 25 个 round（anchor 被拒）；超出即硬错（不静默，但脆）」。
+`llm_mock_server` 现已支持 `range` / `default`（分支 `feat/script-range-capture`），
+因此 `scripts/api.yaml` 改为**一条 `default: true` 兜底轮**：
+
+- 25 份副本已删除（去重核对：25 个 round 块逐字节相同，语义等价，改后行为不变）；
+- `output_count` 任意大都不再 `422 mock_round_not_found`，诊断里 `matched_by=default`、`round_def=1`；
+- 原来的"硬错"性质（不静默）保留在另一个方向：**没有任何 round 覆盖且没有 default 时仍报错**，
+  本剧本选择显式兜底，因此不再触发。
+
+复核方式（容器内、新版二进制）：`output_count = 0..30` 连打 31 次，**全部 200**。
