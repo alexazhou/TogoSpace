@@ -1,17 +1,29 @@
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
+import MobileChatComposer from '../components/chat/MobileChatComposer.vue';
+import MobileMessageList from '../components/chat/MobileMessageList.vue';
 import { useMobileRuntime } from '../composables/useMobileRuntime';
-import { useTeamAgents, useTeamRooms } from '../../realtime/selectors';
+import { useRoomMessageHistory, useRoomMessages, useTeamAgents, useTeamRooms } from '../../realtime/selectors';
+import { loadOlderRoomMessagesState, loadRoomMessagesState } from '../../realtime/runtimeActions';
+import { setActiveRealtimeContext } from '../../realtime/runtimeStore';
+import { postRoomMessage } from '../../api';
 import { getAgentAvatarUrl } from '../../avatar';
 import { displayName, i18nText } from '../../utils';
 
 /**
- * 聊天页骨架（#479 只落路由与壳）：
- * - 路由参数 roomId 通过 props 传入（`/mobile.html#/rooms/:roomId` 可直接进）；
- * - 房间与成员数据复用 PC 的 selector（runtimeStore），不额外拉接口；
- * - 消息流、输入框、发送等业务交互留待后续单，这里不铺。
+ * 手机端对话页（#501）。
+ *
+ * 只做「接线」，三块能力全部复用 PC 那套底层，不复制、不改公共文件：
+ * - 历史消息：`loadRoomMessagesState` 取最近一页；`loadOlderRoomMessagesState` 上翻取更早（两者都带
+ *   `has_more`、都会去重排序写进 store）；
+ * - 实时：`useRoomMessages` 是 runtimeStore 的计算属性，WS 推来的消息由 store 追加，
+ *   页面**不把消息快照进本地 ref** —— 所以「无需刷新即可见」是接线正确性的直接结果；
+ * - 发送：`postRoomMessage` 走现成接口，失败保留草稿（再按发送即重试），不做静默丢弃。
+ *
+ * 键盘：iOS 弹键盘时布局视口不变，输入条会被盖住。这里用 `visualViewport.height` 给页面
+ * 设高度（`--mx-vv-height`），键盘一开页面就缩短到可见区域，输入条自然贴在键盘上沿。
  */
 const props = defineProps<{ roomId: number }>();
 
@@ -21,6 +33,8 @@ const { teamId } = useMobileRuntime();
 
 const rooms = useTeamRooms(teamId);
 const agents = useTeamAgents(teamId);
+const messages = useRoomMessages(() => props.roomId);
+const history = useRoomMessageHistory(() => props.roomId);
 
 const room = computed(() => rooms.value.find((item) => item.room_id === props.roomId) ?? null);
 
@@ -43,6 +57,75 @@ const headerAgent = computed(() => {
 
 const memberCount = computed(() => room.value?.agents.length ?? 0);
 
+const pageRef = useTemplateRef<HTMLElement>('pageRef');
+const listRef = useTemplateRef<InstanceType<typeof MobileMessageList>>('listRef');
+
+const draft = ref('');
+const sending = ref(false);
+const sendError = ref('');
+const loadingInitial = ref(false);
+const loadError = ref('');
+
+/**
+ * 首屏/切房装载。`force` 用于「加载失败后重试」与「同一房间再进来重新对齐」。
+ * 失败不静默：页面保留错误条 + 刷新按钮，同时不影响已经拿到的历史消息。
+ */
+async function loadInitial(): Promise<void> {
+  const currentTeamId = teamId.value;
+  if (currentTeamId === null) {
+    return;
+  }
+  loadingInitial.value = true;
+  loadError.value = '';
+  try {
+    await loadRoomMessagesState(currentTeamId, props.roomId);
+    // 告诉 store「我现在正在这个房间」：未读数清零、以及后续实时事件的归属判断。
+    setActiveRealtimeContext(currentTeamId, props.roomId);
+    await nextTick();
+    await listRef.value?.scrollToBottom();
+  } catch (error) {
+    loadError.value = t('console.loadFailed');
+    console.error('[mobile][chat] load messages failed', error);
+  } finally {
+    loadingInitial.value = false;
+  }
+}
+
+/** 上翻加载更早一页；`loadOlderRoomMessagesState` 内部已做「没有更多/正在加载」的短路。 */
+async function handleLoadOlder(): Promise<void> {
+  const currentTeamId = teamId.value;
+  if (currentTeamId === null) {
+    return;
+  }
+  try {
+    await loadOlderRoomMessagesState(currentTeamId, props.roomId);
+  } catch (error) {
+    // 历史翻页失败不覆盖主列表（已加载的消息仍然可用），只在控制台留证据。
+    console.error('[mobile][chat] load older messages failed', error);
+  }
+}
+
+async function handleSubmit(): Promise<void> {
+  const content = draft.value.trim();
+  if (!content || sending.value) {
+    return;
+  }
+  sending.value = true;
+  sendError.value = '';
+  try {
+    await postRoomMessage(props.roomId, content);
+    draft.value = '';
+    await nextTick();
+    await listRef.value?.scrollToBottom(true);
+  } catch (error) {
+    // 草稿**不清空**：用户再按一次发送就是重试，消息不会因为失败而消失。
+    sendError.value = t('chat.sendFailed');
+    console.error('[mobile][chat] send message failed', error);
+  } finally {
+    sending.value = false;
+  }
+}
+
 function goBack(): void {
   // 直接深链进聊天页时没有上一页，回退会离开应用，这时改为回列表。
   if (window.history.length > 1) {
@@ -51,10 +134,55 @@ function goBack(): void {
   }
   void router.replace({ name: 'mobile-rooms' });
 }
+
+/**
+ * 键盘/可见区域同步：`visualViewport` 在 iOS 上会随键盘缩放，布局视口不会。
+ * 只在键盘真的挡住内容时（可见高度比布局高度小 80px 以上）收紧页面高度，
+ * 其余情况清掉变量交回 100%，避免 PWA standalone 下把安全区算错。
+ */
+function syncViewportHeight(): void {
+  const element = pageRef.value;
+  const viewport = window.visualViewport;
+  if (!element || !viewport) {
+    return;
+  }
+  const keyboardOpen = window.innerHeight - viewport.height > 80;
+  if (!keyboardOpen) {
+    element.style.removeProperty('--mx-vv-height');
+    return;
+  }
+  element.style.setProperty('--mx-vv-height', `${Math.round(viewport.height)}px`);
+  // 键盘弹出后列表可视高度变小：贴回底部，避免用户要在盲区里手动找最后一条。
+  void listRef.value?.scrollToBottom();
+}
+
+onMounted(() => {
+  window.visualViewport?.addEventListener('resize', syncViewportHeight);
+  window.visualViewport?.addEventListener('scroll', syncViewportHeight);
+});
+
+onBeforeUnmount(() => {
+  window.visualViewport?.removeEventListener('resize', syncViewportHeight);
+  window.visualViewport?.removeEventListener('scroll', syncViewportHeight);
+  // 离开房间后不再把新消息算到这个房间的未读上。
+  setActiveRealtimeContext(teamId.value, null);
+});
+
+// 团队就绪（可能晚于页面挂载）或房间 id 变化时装载一次。
+watch(
+  () => [teamId.value, props.roomId] as const,
+  ([currentTeamId]) => {
+    if (currentTeamId === null) {
+      return;
+    }
+    void loadInitial();
+  },
+  { immediate: true },
+);
 </script>
 
 <template>
-  <section class="mx-page mx-page--detail">
+  <section ref="pageRef" class="mx-page mx-page--detail mx-chat-page">
     <header class="mx-page__header mx-page__header--detail">
       <button type="button" class="mx-back" :aria-label="t('common.back')" @click="goBack">
         <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
@@ -86,13 +214,23 @@ function goBack(): void {
       </div>
     </header>
 
-    <div class="mx-chat__stream" role="log">
-      <p class="mx-chat__empty">{{ t('message.noMessage') }}</p>
-    </div>
+    <MobileMessageList
+      ref="listRef"
+      :messages="messages"
+      :has-more-history="history.hasMoreHistory"
+      :loading-history="history.loadingHistory"
+      :loading-initial="loadingInitial"
+      :load-error="loadError"
+      @load-older="handleLoadOlder"
+      @retry-load="loadInitial"
+    />
 
-    <footer class="mx-chat__composer">
-      <div class="mx-chat__input-placeholder">{{ t('chat.inputPlaceholder') }}</div>
-    </footer>
+    <MobileChatComposer
+      v-model="draft"
+      :sending="sending"
+      :send-error="sendError"
+      @submit="handleSubmit"
+    />
   </section>
 </template>
 
@@ -103,35 +241,11 @@ function goBack(): void {
   background: var(--surface-chip);
 }
 
-.mx-chat__stream {
-  flex: 1 1 auto;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  padding: 16px;
-  overflow-y: auto;
-  overscroll-behavior-y: contain;
-  -webkit-overflow-scrolling: touch;
-}
-
-.mx-chat__empty {
-  margin: 0;
-  color: var(--text-tertiary);
-  font-size: 0.86rem;
-}
-
-.mx-chat__composer {
+/* 键盘弹起时页面收到可见区域高度（--mx-vv-height），没有键盘时 100% 跟随应用壳。
+ * 必须同时写 `flex: 0 0 auto`：`.mx-page` 自带 `flex: 1 1 auto`，在应用壳这个 flex column 里
+ * 会被拉伸回整屏高度，光设 height 是无效的（真浏览器 393×852 实测过：设了 532px 仍是 852px）。 */
+.mx-chat-page {
   flex: 0 0 auto;
-  padding: 10px 12px calc(10px + var(--mx-safe-bottom));
-  border-top: 1px solid var(--border-subtle);
-  background: var(--surface-panel);
-}
-
-.mx-chat__input-placeholder {
-  padding: 10px 14px;
-  border: 1px dashed var(--border-default);
-  border-radius: 12px;
-  color: var(--text-tertiary);
-  font-size: 0.86rem;
+  height: var(--mx-vv-height, 100%);
 }
 </style>

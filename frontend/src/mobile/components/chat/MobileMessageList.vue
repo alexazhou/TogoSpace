@@ -1,0 +1,222 @@
+<script setup lang="ts">
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { useI18n } from 'vue-i18n';
+import ChatMessageItem from './ChatMessageItem.vue';
+import { buildMessageRows, messageKey } from './messageRows';
+import type { MessageInfo } from '../../../types';
+
+/**
+ * 手机端消息流（#501）。
+ *
+ * 三件事都在这里定，页面只管接线：
+ * 1. **滚动**：首次进入 / 收到新消息时贴底；上翻到顶自动向页面要更早的一页，
+ *    并且**在插入更早消息后把可视位置钉住**（否则列表会“跳”到历史中间）。
+ * 2. **空态**：只有「加载完成 + 无错误 + 0 条消息」才显示空态，
+ *    加载中/加载失败都不显示（有消息的房间绝不会出现空态）。
+ * 3. **分组**：连续同一个人发言只在首条显示名字头像（见 `messageRows.ts`）。
+ */
+const props = withDefaults(defineProps<{
+  messages: MessageInfo[];
+  hasMoreHistory?: boolean;
+  loadingHistory?: boolean;
+  loadingInitial?: boolean;
+  loadError?: string;
+}>(), {
+  hasMoreHistory: false,
+  loadingHistory: false,
+  loadingInitial: false,
+  loadError: '',
+});
+
+const emit = defineEmits<{
+  loadOlder: [];
+  retryLoad: [];
+}>();
+
+const { t } = useI18n();
+
+const viewportRef = ref<HTMLElement | null>(null);
+const contentRef = ref<HTMLElement | null>(null);
+
+const rows = computed(() => buildMessageRows(props.messages));
+const isEmpty = computed(
+  () => !props.loadingInitial && !props.loadError && props.messages.length === 0,
+);
+
+/** 距底部多少像素内算「跟手状态」：这个范围内收到新消息才自动贴底。 */
+const NEAR_BOTTOM_PX = 96;
+/** 距顶部多少像素内触发「加载更早」。 */
+const NEAR_TOP_PX = 64;
+
+function viewport(): HTMLElement | null {
+  return viewportRef.value;
+}
+
+function distanceToBottom(): number {
+  const element = viewport();
+  if (!element) {
+    return 0;
+  }
+  return element.scrollHeight - element.scrollTop - element.clientHeight;
+}
+
+function isNearBottom(): boolean {
+  return distanceToBottom() <= NEAR_BOTTOM_PX;
+}
+
+async function scrollToBottom(smooth = false): Promise<void> {
+  await nextTick();
+  const element = viewport();
+  if (!element) {
+    return;
+  }
+  element.scrollTo({ top: element.scrollHeight, behavior: smooth ? 'smooth' : 'auto' });
+}
+
+function onScroll(): void {
+  const element = viewport();
+  if (!element) {
+    return;
+  }
+  if (element.scrollTop > NEAR_TOP_PX) {
+    return;
+  }
+  if (!props.hasMoreHistory || props.loadingHistory) {
+    return;
+  }
+  emit('loadOlder');
+}
+
+let previousFirstKey: string | null = null;
+let previousCount = 0;
+
+/**
+ * 数据变化时决定「要不要跟着滚」：
+ * - 首条变了且条数变多 ⇒ 上面插入了历史，**保住当前可视位置**（scrollHeight 差补进 scrollTop）；
+ * - 否则条数变多且原本就在底部附近 ⇒ 贴底（新消息）。
+ * 用 `flush: 'pre'`：回调跑在 DOM 更新之前，`scrollHeight` 还是旧值，才能算出插入了多少高度。
+ */
+watch(
+  () => props.messages,
+  async (next) => {
+    const element = viewport();
+    const nextFirstKey = next.length > 0 ? messageKey(next[0]) : null;
+    const grew = next.length > previousCount;
+    const prepended = grew && previousFirstKey !== null && nextFirstKey !== previousFirstKey;
+    const wasNearBottom = isNearBottom();
+    const beforeHeight = element?.scrollHeight ?? 0;
+    const beforeTop = element?.scrollTop ?? 0;
+
+    previousFirstKey = nextFirstKey;
+    previousCount = next.length;
+
+    if (!element || !grew) {
+      return;
+    }
+    if (prepended) {
+      await nextTick();
+      element.scrollTop = element.scrollHeight - beforeHeight + beforeTop;
+      return;
+    }
+    if (wasNearBottom) {
+      await scrollToBottom();
+    }
+  },
+  { flush: 'pre' },
+);
+
+onMounted(() => {
+  previousFirstKey = props.messages.length > 0 ? messageKey(props.messages[0]) : null;
+  previousCount = props.messages.length;
+  void scrollToBottom();
+});
+
+defineExpose({ scrollToBottom, isNearBottom });
+</script>
+
+<template>
+  <div ref="viewportRef" class="mx-stream" role="log" aria-live="polite" @scroll.passive="onScroll">
+    <div ref="contentRef" class="mx-stream__content">
+      <p v-if="loadingHistory" class="mx-stream__hint">{{ t('chat.loadingOlderMessages') }}</p>
+
+      <p v-if="loadingInitial" class="mx-stream__hint">{{ t('chat.loadingMessages') }}</p>
+
+      <div v-else-if="loadError" class="mx-stream__error">
+        <p class="mx-stream__hint mx-hint--error">{{ loadError }}</p>
+        <button type="button" class="mx-stream__retry" @click="emit('retryLoad')">
+          {{ t('common.refresh') }}
+        </button>
+      </div>
+
+      <p v-else-if="isEmpty" class="mx-stream__empty">{{ t('message.noMessage') }}</p>
+
+      <ChatMessageItem
+        v-for="row in rows"
+        :key="row.key"
+        :message="row.message"
+        :show-sender="row.showSender"
+        :show-avatar="row.showAvatar"
+      />
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.mx-stream {
+  flex: 1 1 auto;
+  min-height: 0;
+  padding: 12px 14px;
+  overflow-y: auto;
+  overscroll-behavior-y: contain;
+  -webkit-overflow-scrolling: touch;
+}
+
+.mx-stream__content {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  min-height: 100%;
+}
+
+.mx-stream__hint {
+  margin: 6px 0 10px;
+  color: var(--text-tertiary);
+  font-size: 0.74rem;
+  text-align: center;
+}
+
+.mx-stream__hint--muted {
+  margin-top: 0;
+  opacity: 0.7;
+}
+
+.mx-stream__empty {
+  margin: auto;
+  padding: 40px 0;
+  color: var(--text-tertiary);
+  font-size: 0.86rem;
+  text-align: center;
+}
+
+.mx-stream__error {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  margin: 24px 0;
+}
+
+.mx-stream__retry {
+  padding: 7px 18px;
+  border: 1px solid var(--border-default);
+  border-radius: 999px;
+  background: var(--surface-panel);
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mx-stream__retry:active {
+  background: var(--surface-panel-muted);
+}
+</style>
