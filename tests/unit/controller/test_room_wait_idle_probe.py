@@ -190,3 +190,20 @@ async def test_snapshot_undisturbed_control_is_idle(monkeypatch):
 
     assert snapshot["message_count"] == 3
     assert snapshot["idle"] is True
+
+
+@pytest.mark.asyncio
+async def test_min_messages_equal_to_count_is_idle(patch_probe):
+    """`min_messages` **恰好等于**当前条数时必须判 idle（判据是 `>=`，不是 `>`）。
+
+    为什么单列这一格：调用方最自然的用法就是「等到至少有我这条」（`min_messages` 取当前
+    条数），实现若写成 `message_count_after > min_messages`，这一格会一直等到超时，而
+    「没达到 ⇒ 不 idle」那几条用例仍然全绿——判据没有鉴别力。
+    变异自证：把 `>=` 改成 `>`，本条必须红；还原后必须绿。
+    """
+    patch_probe(room=_FakeRoom(RoomState.IDLE, None, 3), has_job=False)
+
+    snapshot = await roomController._probe_room_idle(room_id=1, min_messages=3)
+
+    assert snapshot["message_count"] == 3
+    assert snapshot["idle"] is True
