@@ -559,6 +559,40 @@
     "saveFailedRetry": "保存失败，请检查输入后重试"
   },
   "settings": {
+    "account": {
+      "logout": "退出登录",
+      "confirmLogout": "确认退出",
+      "loggingOut": "退出中…",
+      "title": "账号",
+      "tokenAuth": "Token 鉴权 · 已登录",
+      "noAuth": "无需鉴权",
+      "token": "Token"
+    },
+    "language": {
+      "title": "语言",
+      "hint": "切换后整个界面立即换语言，并由后端保存，刷新后保持。"
+    },
+    "theme": {
+      "title": "主题",
+      "hint": "切换后立即生效，刷新后保持。",
+      "light": "浅色",
+      "dark": "深色",
+      "system": "跟随系统"
+    },
+    "team": {
+      "switching": "切换中…",
+      "title": "团队",
+      "hint": "切换后返回列表页，看到的就是新团队的数据。",
+      "current": "当前团队",
+      "disabled": "已停用"
+    },
+    "feedback": {
+      "language": "语言已切换为「{name}」",
+      "languageFailed": "语言切换失败：{reason}",
+      "theme": "主题已切换：{name}",
+      "team": "已切换到团队「{name}」",
+      "teamFailed": "团队切换失败：{reason}"
+    },
     "title": "系统设置",
     "back": "返回主界面",
     "backToTeams": "返回团队管理",
