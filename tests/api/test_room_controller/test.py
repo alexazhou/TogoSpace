@@ -427,6 +427,38 @@ class TestRoomWaitIdle(_ApiServiceCase):
     # 2) 本套件里真正会跑完 agent 回合的是 v6test（e2e 团队不产生回复），
     #    而 v6test 房间数被 `test_room_types_in_list` 断言为 3，不能再建房。
 
+    async def test_message_count_matches_real_message_list_at_static_point(self):
+        """`message_count` 与真实条数一致 —— 只能在**已静止**的房间上断言。
+
+        为什么必须先把房间等到 idle：除 idle 之外的任何时刻房间都可能正在产消息，
+        「探测瞬间的计数」和「随后拉一次列表的条数」本来就不是同一时刻的值，直接比相等
+        就是时序 flake（本单前两版正是这么红的）。
+        这里三步连做才构成判据：
+        1. `wait_idle(timeout_ms=20000)` 拿到 `status=idle`（判据要求 state==IDLE、
+           无当前发言人、无未完成房间 job）⇒ 房间已静止；
+        2. 立刻比对 `message_count == len(消息列表)` ⇒ 计数与真实条数一致；
+        3. 隔 1.2s 再拉一次列表，条数不变 ⇒ 证明第 2 步那次比较确实落在静止点上，
+           而不是「碰巧这一刻相等」。
+
+        **必须排在本类第一个**：本类后面的用例会故意投消息来制造在飞回合，而本套件的
+        agent 回合不保证跑完（实测跑到本类末尾时该房间已 `message_count=100`、
+        长期 `SCHEDULING` + 未完成 job），那时房间不再静止，本条无从验证。
+        房间刚初始化时是确定 idle 的，所以这条排第一才可重复。
+        """
+        room_id = await self._get_room_id("alice_private", _V6_TEAM)
+        team_id = await self._get_team_id(_V6_TEAM)
+
+        data = await self._wait_idle(team_id, room_id, "timeout_ms=20000")
+        assert data["status"] == "idle", f"房间 20s 内未静止，计数比对无从谈起：{data}"
+
+        messages = await self._list_messages(room_id)
+        assert data["message_count"] == len(messages), data
+
+        await asyncio.sleep(1.2)
+        assert len(await self._list_messages(room_id)) == len(messages), (
+            "拿到 idle 之后房间仍在产消息 ⇒ idle 判据有洞"
+        )
+
     async def test_wait_idle_does_not_return_idle_with_unfinished_job(self):
         """房间有在飞回合 / 未完成 job 时不得返回 idle。
 
@@ -451,7 +483,16 @@ class TestRoomWaitIdle(_ApiServiceCase):
         assert data["waited_ms"] >= 250, data
 
     async def test_wait_idle_timeout_returns_200_with_measured_waited_ms(self):
-        """min_messages 达不到：200 + status=timeout + 实测 waited_ms（而非请求值）。"""
+        """min_messages 达不到：200 + status=timeout + 实测 waited_ms（而非请求值）。
+
+        **这里不对 `message_count` 下任何断言**（既不比列表条数，也不要求「窗口内必须多一条」）：
+        它是探测瞬间的快照，而房间此刻还在产消息，任何「300ms 内计数该怎么变」的要求都在
+        依赖回合进度（本套件注释自己写着「agent 回合不保证跑完」）—— 那就是时序 flake 本身。
+        「`min_messages` 未达 ⇒ 不 idle」的因果由 `status == "timeout"` 自证：请求的
+        `min_messages` 就是 `baseline + 999`，回了 timeout 即说明没达到。
+        「`message_count` 与真实条数一致」放到**已静止**的房间上验，见
+        `test_message_count_matches_real_message_list_at_static_point`。
+        """
         room_id = await self._get_room_id("alice_private", _V6_TEAM)
         team_id = await self._get_team_id(_V6_TEAM)
         baseline = len(await self._list_messages(room_id))
@@ -459,14 +500,12 @@ class TestRoomWaitIdle(_ApiServiceCase):
         data = await self._wait_idle(team_id, room_id, f"timeout_ms=300&min_messages={baseline + 999}")
 
         assert data["status"] == "timeout", data
-        assert data["timeout_ms"] == 300, data
-        assert data["waited_ms"] >= 250, data
-        assert data["message_count"] < baseline + 999, data
-
-        # `message_count` 是**探测瞬间**的计数：房间还在跑，随后列表会继续增长，
-        # 所以不能拿"稍后再取一次列表"去比（那样断言本身就成了时序 flake）。
-        # 计数与真实条数的一致性由 tests/unit/controller/test_room_wait_idle_probe.py 覆盖。
-        assert data["message_count"] >= baseline + 1, data
+        assert data["timeout_ms"] == 300, data  # 回显请求值（未被夹紧）
+        assert data["waited_ms"] >= 250, data  # 实测值 ≥ 请求值 − 50ms
+        assert data["test_only"] is True, data
+        # 字段齐备：只验存在与类型，不验数值（数值随回合进度变化）
+        assert isinstance(data["message_count"], int), data
+        assert data["state"] in {"INIT", "IDLE", "SCHEDULING"}, data
 
     async def test_wait_idle_clamps_timeout_ms_and_echoes_effective_value(self):
         """timeout_ms 超上限时夹到 30000 并回显生效值（不允许用它挂住连接）。"""
