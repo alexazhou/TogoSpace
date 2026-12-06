@@ -180,16 +180,39 @@ describe('mobile/pages/MobileSettingsPage · 结构与行式入口（标准 1/4�
     expect(wrapper.text()).not.toContain('0.6.14');
   });
 
-  it('模型服务行只读且取真实状态：已配置显示默认模型名，未配置显示「未配置」', async () => {
+  it('模型服务行只读且取真实状态：已配置显示后端给的真模型名', async () => {
     const configured = mountPage();
     await flushPromises();
     expect(configured.wrapper.text()).toContain('已配置（gpt-4o）');
+  });
 
-    getSystemStatus.mockResolvedValue({ version: '0.6.14', initialized: false });
-    const notConfigured = mountPage();
+  it('未配置时显示后端 `message` 原话，而不是我们写死的「未配置」（PM 硬条件）', async () => {
+    getSystemStatus.mockResolvedValue({
+      version: '0.6.14',
+      initialized: false,
+      message: '当前未配置大模型服务',
+    });
+    const { wrapper } = mountPage();
     await flushPromises();
-    expect(notConfigured.wrapper.text()).toContain('未配置');
-    expect(notConfigured.wrapper.text()).not.toContain('gpt-4o');
+    // 后端原话出现
+    expect(wrapper.text()).toContain('当前未配置大模型服务');
+    // 而且不是靠本地 i18n 文案冒充的：把 message 换一句，行上跟着变
+    getSystemStatus.mockResolvedValue({
+      version: '0.6.14',
+      initialized: false,
+      message: '后端本次给的另一句话',
+    });
+    const second = mountPage();
+    await flushPromises();
+    expect(second.wrapper.text()).toContain('后端本次给的另一句话');
+    expect(second.wrapper.text()).not.toContain('当前未配置大模型服务');
+  });
+
+  it('后端没给 message 时才回落到本地文案（老后端兜底，不是主路径）', async () => {
+    getSystemStatus.mockResolvedValue({ version: '0.6.14', initialized: false });
+    const { wrapper } = mountPage();
+    await flushPromises();
+    expect(wrapper.text()).toContain('未配置');
   });
 });
 

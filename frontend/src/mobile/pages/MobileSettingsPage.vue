@@ -286,13 +286,17 @@ const appVersion = ref('');
 const versionFailed = ref(false);
 const modelConfigured = ref<boolean | null>(null);
 const defaultModelName = ref('');
+/** 未初始化时后端给的原话（`status.message`），用来替代任何写死的「未配置」文案。 */
+const backendMessage = ref('');
 
 const modelValue = computed(() => {
   if (modelConfigured.value === null) {
     return '';
   }
   if (!modelConfigured.value) {
-    return t('settings.modelStatus.notConfigured');
+    // 优先用后端原话：它才是「真实状态」。`settings.modelStatus.notConfigured` 只在
+    // 后端没给 message 时兜底（例如更老的后端），否则等于把「未配置」写死。
+    return backendMessage.value || t('settings.modelStatus.notConfigured');
   }
   return defaultModelName.value
     ? t('settings.modelStatus.configured', { model: defaultModelName.value })
@@ -308,10 +312,12 @@ onMounted(async () => {
     // （`configUtil.is_initialized()`），不是从提示文案里猜的。
     modelConfigured.value = status.initialized === true;
     defaultModelName.value = status.default_llm_server ?? '';
+    backendMessage.value = status.message ?? '';
   } catch (error) {
     console.error('[mobile][settings] load system status failed', error);
     versionFailed.value = true;
     modelConfigured.value = null;
+    backendMessage.value = '';
   }
 });
 </script>
