@@ -463,8 +463,10 @@ class TestRoomWaitIdle(_ApiServiceCase):
         assert data["waited_ms"] >= 250, data
         assert data["message_count"] < baseline + 999, data
 
-        # message_count 必须是真实消息条数，不能是估算/缓存值
-        assert data["message_count"] == len(await self._list_messages(room_id)), data
+        # `message_count` 是**探测瞬间**的计数：房间还在跑，随后列表会继续增长，
+        # 所以不能拿"稍后再取一次列表"去比（那样断言本身就成了时序 flake）。
+        # 计数与真实条数的一致性由 tests/unit/controller/test_room_wait_idle_probe.py 覆盖。
+        assert data["message_count"] >= baseline + 1, data
 
     async def test_wait_idle_clamps_timeout_ms_and_echoes_effective_value(self):
         """timeout_ms 超上限时夹到 30000 并回显生效值（不允许用它挂住连接）。"""
