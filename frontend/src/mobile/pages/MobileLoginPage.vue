@@ -5,7 +5,9 @@ import { useI18n } from 'vue-i18n';
 const props = defineProps<{
   busy: boolean;
   message: string;
-  /** 连不上后端时的重试（与「token 错了重输」区分） */
+  /** 失败时给「刷新」重试：重新探测一次后端鉴权状态。
+   *  注意它对 token 错同样为真——那种情况点刷新等于重新判定一次，不误导、也不多余；
+   *  沿用 PC 的「重试 ≠ 重输」措辞即可，不必按错误类型再分叉。 */
   canRetry: boolean;
 }>();
 

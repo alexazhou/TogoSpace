@@ -34,12 +34,15 @@ const message = ref('');
 
 let restored = false;
 
+// api 层对 401 抛的就是 `new Error('Auth required')`（见 api/client.ts）——只有这一种
+// 才是「token 本身错/失效」。其余（断网、超时、5xx）都不是 token 的错，不能据此清理本地 token，
+// 否则手机上休眠唤醒/切网/后端刚起这几种最常见的启动场景会把人静默登出。
+function isAuthError(error: unknown): boolean {
+  return error instanceof Error && error.message === 'Auth required';
+}
+
 function readableAuthError(error: unknown): string {
-  // api 层对 401 抛的就是 `new Error('Auth required')`（见 api/client.ts）
-  if (error instanceof Error && error.message === 'Auth required') {
-    return t('auth.tokenError');
-  }
-  return t('error.cannotConnectTitle');
+  return isAuthError(error) ? t('auth.tokenError') : t('error.cannotConnectTitle');
 }
 
 async function verifyToken(token: string): Promise<boolean> {
@@ -53,6 +56,10 @@ async function verifyToken(token: string): Promise<boolean> {
   } catch (error) {
     authenticated.value = false;
     message.value = readableAuthError(error);
+    // 只有「后端明确说这个 token 不行」才清；网络类失败保留，等下次启动/重试再用
+    if (isAuthError(error)) {
+      clearToken();
+    }
     return false;
   }
 }
@@ -94,12 +101,9 @@ export function useMobileAuth() {
       return;
     }
 
-    const ok = await verifyToken(stored);
+    // 失败时的 token 清理在 verifyToken 里按错误类型做了：token 错→清；网络失败→保留
+    await verifyToken(stored);
     checking.value = false;
-    if (!ok) {
-      // 存着的 token 已失效：清掉，停在登录页并提示可重输
-      clearToken();
-    }
   }
 
   /** 连不上后端时的重试：重新判定实例鉴权状态。 */
@@ -117,11 +121,9 @@ export function useMobileAuth() {
     }
 
     busy.value = true;
+    // 同上：token 错由 verifyToken 清；连不上后端时保留用户刚输入的值，不白让他重打一遍
     const ok = await verifyToken(token);
     busy.value = false;
-    if (!ok) {
-      clearToken();
-    }
     return ok;
   }
 

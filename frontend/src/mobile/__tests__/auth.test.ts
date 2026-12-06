@@ -160,4 +160,33 @@ describe('mobile token 登录', () => {
     expect(auth.message.value).toBe(zhCN.error.cannotConnectTitle);
     expect(auth.message.value).not.toBe(zhCN.auth.tokenError);
   });
+
+  // 回归（李哥打回项 P6）：网络失败 ≠ token 失效，不能把人静默登出。
+  // 手机上最常见的启动场景就是唤醒瞬间没网/切 Wi-Fi/后端刚起，误清 token 等于要用户
+  // 去托盘重新复制 36 位再手输一遍，直接违反标准 2「下次打开仍是登录态（token 失效或错误时除外）」。
+  it('标准 2（P6）：启动时受保护接口网络失败 → 保留本地有效 token，不清', async () => {
+    getSystemStatus.mockResolvedValue({ auth_enabled: true });
+    const auth = await freshAuth();
+    auth.authStore.setToken('valid-token-488');
+    loadTeams.mockRejectedValue(new Error('Failed to fetch'));
+
+    await auth.restore();
+
+    expect(auth.message.value).toBe(zhCN.error.cannotConnectTitle);
+    expect(auth.authenticated.value).toBe(false);
+    // 关键断言：本地 token 必须还在
+    expect(auth.authStore.getToken()).toBe('valid-token-488');
+  });
+
+  it('标准 2（P6）：提交 token 时网络失败 → 保留用户输入，不白清', async () => {
+    getSystemStatus.mockResolvedValue({ auth_enabled: true });
+    const auth = await freshAuth();
+    loadTeams.mockRejectedValue(new Error('Failed to fetch'));
+
+    const ok = await auth.submitToken('typed-token-488');
+
+    expect(ok).toBe(false);
+    expect(auth.message.value).toBe(zhCN.error.cannotConnectTitle);
+    expect(auth.authStore.getToken()).toBe('typed-token-488');
+  });
 });
