@@ -668,9 +668,10 @@ function handleMovePin(room: RoomState, delta: number): void {
 }
 
 .room-avatar-collage {
-  padding: 0;
+  padding: 1px;
+  box-sizing: border-box;
   display: grid;
-  gap: 0;
+  gap: 2px;
   overflow: hidden;
 }
 
@@ -680,8 +681,40 @@ function handleMovePin(room: RoomState, delta: number): void {
 }
 
 .room-avatar-collage[data-count='2'] {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-template-rows: 1fr;
+  position: relative;
+  display: block;
+}
+
+.room-avatar-collage[data-count='2'] .collage-cell {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.room-avatar-collage[data-count='2'] .collage-cell:first-child {
+  clip-path: polygon(0 0, calc(100% - 1px) 0, 0 calc(100% - 1px));
+}
+
+.room-avatar-collage[data-count='2'] .collage-cell:first-child .collage-tile {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 24px;
+  height: 24px;
+}
+
+.room-avatar-collage[data-count='2'] .collage-cell:last-child {
+  clip-path: polygon(100% 1px, 100% 100%, 1px 100%);
+}
+
+.room-avatar-collage[data-count='2'] .collage-cell:last-child .collage-tile {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 24px;
+  height: 24px;
 }
 
 .room-avatar-collage[data-count='3'] {
@@ -691,6 +724,7 @@ function handleMovePin(room: RoomState, delta: number): void {
 
 .room-avatar-collage[data-count='3'] .collage-cell:first-child {
   grid-row: 1 / -1;
+  align-self: center;
 }
 
 .room-avatar-collage[data-count='4'] {
@@ -700,25 +734,22 @@ function handleMovePin(room: RoomState, delta: number): void {
 
 .collage-cell {
   width: 100%;
-  height: 100%;
+  aspect-ratio: 1;
   overflow: hidden;
-  display: block;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
 }
 
 .collage-tile {
   width: 100%;
   height: 100%;
   border-radius: 0;
-  object-fit: cover;
+  object-fit: contain;
+  object-position: center bottom;
+  image-rendering: pixelated;
   display: block;
-  background: var(--surface-elevated);
-}
-
-/* 头像 PNG 四角自带轻微透明圆角；仅在 1:1 正方形小格内微调裁切，
-   1:2 竖长条格子已由 object-fit: cover 裁切，不再额外放大避免裁到人物。 */
-.room-avatar-collage[data-count='4'] .collage-tile,
-.room-avatar-collage[data-count='3'] .collage-cell:not(:first-child) .collage-tile {
-  transform: scale(1.14);
+  background: transparent;
 }
 
 .room-avatar-fallback {
