@@ -7,15 +7,15 @@ import {
   setFrontendLogBridgeEnabled,
   setupFrontendLogBridge,
 } from '../utils/frontendLogBridge';
-import { readStorageItem } from '../utils/storage';
 import { installThemeColorSync } from './utils/themeColor';
+import { resolveStoredTheme } from './composables/useMobileTheme';
 import '../theme/tokens.css';
 import './styles/mobile.css';
 
-// 主题跟随 PC 用的同一个存储键（'theme-mode'），默认暗色；只影响 data-theme，
-// 不引入 PC 的 style.css，避免两套样式互相污染。
-const themeMode = readStorageItem('theme-mode') === 'light' ? 'light' : 'dark';
-document.documentElement.dataset.theme = themeMode;
+// 主题：读手机端自己的键（`mobile-theme-mode`，三态），首次没有该键时继承 PC 的 `theme-mode`；
+// 解析规则与 `useMobileTheme` 是同一份实现（`resolveStoredTheme`），避免两处各写一套。
+// 只影响 data-theme，不引入 PC 的 style.css，避免两套样式互相污染。
+document.documentElement.dataset.theme = resolveStoredTheme();
 // 让 `<meta name="theme-color">` 跟随 data-theme（#494）：PWA standalone 下这条决定
 // 状态栏那条区域的颜色；装成 standalone 后「切主题 → 顶部系统区同色」靠它。
 installThemeColorSync();

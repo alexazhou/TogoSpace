@@ -555,6 +555,40 @@
     "saveFailedRetry": "Save failed, please check your input"
   },
   "settings": {
+    "account": {
+      "logout": "Sign out",
+      "confirmLogout": "Confirm sign out",
+      "loggingOut": "Signing out…",
+      "title": "Account",
+      "tokenAuth": "Token auth · signed in",
+      "noAuth": "No auth required",
+      "token": "Token"
+    },
+    "language": {
+      "title": "Language",
+      "hint": "Switches the whole UI immediately and is saved by the backend, so it persists after refresh."
+    },
+    "theme": {
+      "title": "Theme",
+      "hint": "Applies immediately and is kept after refresh.",
+      "light": "Light",
+      "dark": "Dark",
+      "system": "System"
+    },
+    "team": {
+      "switching": "Switching…",
+      "title": "Team",
+      "hint": "After switching, the room list shows the new team's data.",
+      "current": "Current team",
+      "disabled": "Disabled"
+    },
+    "feedback": {
+      "language": "Language switched to {name}",
+      "languageFailed": "Failed to switch language: {reason}",
+      "theme": "Theme switched: {name}",
+      "team": "Switched to team {name}",
+      "teamFailed": "Failed to switch team: {reason}"
+    },
     "title": "Settings",
     "back": "Back to Main",
     "backToTeams": "Back to Team Management",
