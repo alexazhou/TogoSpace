@@ -1240,6 +1240,10 @@
     "groupBadge": "Group",
     "noPreviewText": "No text content",
     "unreadCount": "{count} unread",
-    "closeSearch": "Close search"
+    "closeSearch": "Close search",
+    "tasksOpenCount": "{count} in progress",
+    "tasksClosedCount": "{count} closed",
+    "tasksShowMore": "Show more ({count} left)",
+    "tasksTruncated": "Showing the latest {limit} tasks only"
   }
 }
