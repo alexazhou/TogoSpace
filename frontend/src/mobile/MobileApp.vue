@@ -3,11 +3,23 @@ import { computed, onBeforeUnmount, onMounted } from 'vue';
 import { RouterView, useRoute } from 'vue-router';
 import { useI18n } from 'vue-i18n';
 import MobileTabBar from './components/MobileTabBar.vue';
+import MobileLoginPage from './pages/MobileLoginPage.vue';
 import { useMobileRuntime } from './composables/useMobileRuntime';
+import { useMobileAuth } from './composables/useMobileAuth';
 
 const route = useRoute();
 const { t } = useI18n();
 const { ready, error, bootstrap, teardown } = useMobileRuntime();
+const {
+  authenticated,
+  checking,
+  busy,
+  message,
+  restore,
+  retry,
+  submitToken,
+  watchAuthExpiry,
+} = useMobileAuth();
 
 // tab 高亮由路由 meta 决定：聊天页属于 rooms 这一支（meta.tab = 'rooms'）。
 const activeTab = computed<'rooms' | 'settings'>(() => (
@@ -17,8 +29,23 @@ const activeTab = computed<'rooms' | 'settings'>(() => (
 // 详情页（聊天）隐藏底部 tab：列表 → 聊天是明确的层级推进，不是平级 tab 切换。
 const showTabBar = computed(() => route.meta.hideTabBar !== true);
 
-onMounted(() => {
-  void bootstrap();
+// 「连不上后端」才给重试按钮；「token 错了」是重输，不需要重试。
+const canRetry = computed(() => !authenticated.value && !!message.value && !busy.value);
+
+async function onLoginSubmit(token: string): Promise<void> {
+  const ok = await submitToken(token);
+  if (ok) {
+    // 登录成功后才拉起运行时数据与 WebSocket（此前不连，避免 401 空转）。
+    await bootstrap();
+  }
+}
+
+onMounted(async () => {
+  watchAuthExpiry();
+  await restore();
+  if (authenticated.value) {
+    await bootstrap();
+  }
 });
 
 onBeforeUnmount(() => {
@@ -28,12 +55,27 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="mx-app">
-    <RouterView />
+    <!-- 判定身份中：只显示加载态，避免首帧先闪一下登录页再跳走 -->
+    <div v-if="checking" class="mx-boot" role="status">{{ t('common.loading') }}</div>
 
-    <div v-if="!ready && !error" class="mx-boot" role="status">{{ t('common.loading') }}</div>
-    <div v-else-if="error" class="mx-boot mx-boot--error" role="alert">{{ error }}</div>
+    <!-- 需要 token 且尚未通过：手机端自己的登录页（不套 PC 的 TokenDialog） -->
+    <MobileLoginPage
+      v-else-if="!authenticated"
+      :busy="busy"
+      :message="message"
+      :can-retry="canRetry"
+      @submit="onLoginSubmit"
+      @retry="retry"
+    />
 
-    <MobileTabBar v-if="showTabBar" :active="activeTab" />
+    <template v-else>
+      <RouterView />
+
+      <div v-if="!ready && !error" class="mx-boot" role="status">{{ t('common.loading') }}</div>
+      <div v-else-if="error" class="mx-boot mx-boot--error" role="alert">{{ error }}</div>
+
+      <MobileTabBar v-if="showTabBar" :active="activeTab" />
+    </template>
   </div>
 </template>
 
