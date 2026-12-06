@@ -8,7 +8,7 @@ import MobileRoomListPage from './pages/MobileRoomListPage.vue';
  * 任意子路径），history 模式在那种场景下刷新会 404；PC 侧出于 Tauri 自定义协议
  * 也是同样的选择。
  *
- * 层级：列表（tab）→ 聊天（叠在列表之上的详情页，隐藏 tab，可返回）｜设置（tab）。
+ * 层级：列表 / 任务 / 设置（三个平级 tab）→ 聊天（叠在列表之上的详情页，隐藏 tab，可返回）。
  */
 const mobileRouter = createRouter({
   history: createWebHashHistory(),
@@ -31,6 +31,13 @@ const mobileRouter = createRouter({
       // 直接把路由参数当 prop 传给页面，页面内不依赖 useRoute 取参，便于单测。
       props: (route) => ({ roomId: Number(route.params.roomId) }),
       meta: { tab: 'rooms', hideTabBar: true },
+    },
+    {
+      path: '/tasks',
+      name: 'mobile-tasks',
+      // 与设置页一样按需加载：列表页首屏不必带上任务页代码。
+      component: () => import('./pages/MobileTasksPage.vue'),
+      meta: { tab: 'tasks' },
     },
     {
       path: '/settings',

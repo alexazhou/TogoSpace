@@ -21,10 +21,13 @@ const {
   watchAuthExpiry,
 } = useMobileAuth();
 
-// tab 高亮由路由 meta 决定：聊天页属于 rooms 这一支（meta.tab = 'rooms'）。
-const activeTab = computed<'rooms' | 'settings'>(() => (
-  route.meta.tab === 'settings' ? 'settings' : 'rooms'
-));
+// tab 高亮由路由 meta 决定：三个平级 tab（rooms / tasks / settings），聊天页属于 rooms 这一支。
+const activeTab = computed<'rooms' | 'tasks' | 'settings'>(() => {
+  if (route.meta.tab === 'tasks') {
+    return 'tasks';
+  }
+  return route.meta.tab === 'settings' ? 'settings' : 'rooms';
+});
 
 // 详情页（聊天）隐藏底部 tab：列表 → 聊天是明确的层级推进，不是平级 tab 切换。
 const showTabBar = computed(() => route.meta.hideTabBar !== true);

@@ -1,16 +1,30 @@
 <script setup lang="ts">
+import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
+import { useTeamRooms } from '../../realtime/selectors';
+import { useMobileRuntime } from '../composables/useMobileRuntime';
 
-defineProps<{ active: 'rooms' | 'settings' }>();
+/**
+ * 手机端底部 tab（#492 标准 4）：按设计稿 3 个 tab（Chats / Tasks / Settings）。
+ *
+ * 未读总数角标只挂在 Chats 上：它是「所有房间未读之和」，与列表里的逐行红点同源
+ * （`useTeamRooms` 读 runtimeStore，WS 推来的未读会即时反应），不是另算一套。
+ */
+defineProps<{ active: 'rooms' | 'tasks' | 'settings' }>();
 
 const router = useRouter();
 const { t } = useI18n();
+const { teamId } = useMobileRuntime();
 
-type TabKey = 'rooms' | 'settings';
+const rooms = useTeamRooms(teamId);
+const unreadTotal = computed(() => rooms.value.reduce((sum, room) => sum + (room.unread > 0 ? room.unread : 0), 0));
+
+type TabKey = 'rooms' | 'tasks' | 'settings';
 
 const tabs: { key: TabKey; labelKey: string; routeName: string }[] = [
   { key: 'rooms', labelKey: 'room.chatRooms', routeName: 'mobile-rooms' },
+  { key: 'tasks', labelKey: 'console.viewTasks', routeName: 'mobile-tasks' },
   { key: 'settings', labelKey: 'settings.title', routeName: 'mobile-settings' },
 ];
 
@@ -32,7 +46,7 @@ function go(name: string): void {
       @click="go(tab.routeName)"
     >
       <span class="mx-tabbar__icon" aria-hidden="true">
-        <svg v-if="tab.key === 'rooms'" viewBox="0 0 24 24" width="22" height="22">
+        <svg v-if="tab.key === 'rooms'" viewBox="0 0 24 24" width="23" height="23">
           <path
             d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8A2.5 2.5 0 0 1 17.5 16H9l-5 4v-4.2A2.5 2.5 0 0 1 4 13.5z"
             fill="none"
@@ -41,7 +55,11 @@ function go(name: string): void {
             stroke-linejoin="round"
           />
         </svg>
-        <svg v-else viewBox="0 0 24 24" width="22" height="22">
+        <svg v-else-if="tab.key === 'tasks'" viewBox="0 0 24 24" width="23" height="23">
+          <rect x="3.4" y="4.4" width="17.2" height="15.2" rx="3.2" fill="none" stroke="currentColor" stroke-width="1.7" />
+          <path d="M7.6 12.2l2.5 2.5 5.4-5.6" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" />
+        </svg>
+        <svg v-else viewBox="0 0 24 24" width="23" height="23">
           <circle cx="12" cy="8.5" r="3.6" fill="none" stroke="currentColor" stroke-width="1.7" />
           <path
             d="M4.8 20c0-3.6 3.2-5.6 7.2-5.6s7.2 2 7.2 5.6"
@@ -51,6 +69,11 @@ function go(name: string): void {
             stroke-linecap="round"
           />
         </svg>
+        <span
+          v-if="tab.key === 'rooms' && unreadTotal > 0"
+          class="mx-tabbar__badge"
+          :aria-label="t('mobile.unreadCount', { count: unreadTotal })"
+        >{{ unreadTotal > 99 ? '99+' : unreadTotal }}</span>
       </span>
       <span class="mx-tabbar__label">{{ t(tab.labelKey) }}</span>
     </button>
@@ -90,8 +113,7 @@ function go(name: string): void {
 }
 
 .mx-tabbar__item--active {
-  color: var(--text-primary);
-  background: var(--surface-elevated);
+  color: var(--state-info);
 }
 
 .mx-tabbar__item:active {
@@ -99,6 +121,23 @@ function go(name: string): void {
 }
 
 .mx-tabbar__icon {
+  position: relative;
   display: flex;
+}
+
+/* 未读总数：贴在 Chats 图标右上角（设计稿底栏那个红点计数） */
+.mx-tabbar__badge {
+  position: absolute;
+  top: -5px;
+  left: 13px;
+  min-width: 17px;
+  padding: 0 4px;
+  border-radius: 9px;
+  background: var(--state-danger);
+  color: #fff;
+  font-size: 0.62rem;
+  font-weight: 700;
+  line-height: 16px;
+  text-align: center;
 }
 </style>

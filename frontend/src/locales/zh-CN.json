@@ -1233,5 +1233,13 @@
     "tokenError": "Token 无效，请重新输入",
     "confirm": "确定",
     "verifying": "验证中..."
+  },
+  "mobile": {
+    "agentActive": "进行中",
+    "agentFailed": "状态异常",
+    "groupBadge": "群组",
+    "noPreviewText": "无文字内容",
+    "unreadCount": "未读 {count}",
+    "closeSearch": "关闭搜索"
   }
 }

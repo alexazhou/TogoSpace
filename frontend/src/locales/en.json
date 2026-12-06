@@ -1233,5 +1233,13 @@
     "tokenError": "Invalid token, please try again",
     "confirm": "Confirm",
     "verifying": "Verifying..."
+  },
+  "mobile": {
+    "agentActive": "Active",
+    "agentFailed": "Error",
+    "groupBadge": "Group",
+    "noPreviewText": "No text content",
+    "unreadCount": "{count} unread",
+    "closeSearch": "Close search"
   }
 }

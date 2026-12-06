@@ -55,9 +55,33 @@ export function useMobileRuntime() {
     }
   }
 
+  /**
+   * 切换团队（#492 顶栏团队下拉）：写回落盘偏好 → 换 `teamId` → 拉新团队的成员与房间。
+   *
+   * 不重启 WS：wsClient 是全局单连接，事件里带 team_id，store 按团队分桶
+   * （`seedTeamAgents(teamId, …)` / `seedTeamRooms(teamId, …)`），因此不需要重连。
+   * 旧团队的数据留在 store 里，切回来是即时的。
+   */
+  async function switchTeam(nextTeamId: number): Promise<void> {
+    if (nextTeamId === teamId.value) {
+      return;
+    }
+    setPreferredTeamId(nextTeamId);
+    teamId.value = nextTeamId;
+    try {
+      await Promise.all([
+        loadTeamAgents(nextTeamId, { includeSpecial: true }),
+        loadTeamRooms(nextTeamId),
+      ]);
+    } catch (caught) {
+      error.value = caught instanceof Error ? caught.message : String(caught);
+      console.error('[mobile][runtime] switch team failed', caught);
+    }
+  }
+
   function teardown(): void {
     stopRealtimeClient();
   }
 
-  return { teamId, ready, error, bootstrap, teardown };
+  return { teamId, ready, error, bootstrap, switchTeam, teardown };
 }
