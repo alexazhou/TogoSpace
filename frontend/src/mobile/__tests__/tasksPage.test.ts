@@ -22,13 +22,55 @@ vi.mock('../../api', () => ({
   getTaskDetail: (...args: unknown[]) => getTaskDetail(...args),
 }));
 
-vi.mock('../composables/useMobileRuntime', () => ({
-  useMobileRuntime: () => ({
-    teamId: ref(2),
-    ready: ref(true),
-    error: ref(''),
-    switchTeam: vi.fn(),
-  }),
+/**
+ * 运行时状态做成**同一份且可改**：`teamId` 是 ref、`switchTeam` 真的把它改掉——
+ * 只有这样才验得出「顶栏切团队 → 列表拿新 id 重拉」（#510），
+ * 若 mock 成固定 ref，切换类判据就永远恒绿。每条用例前由 `beforeEach` 复位成团队 2。
+ */
+vi.mock('../composables/useMobileRuntime', async () => {
+  const { ref } = await import('vue');
+  const state = {
+    teamId: ref<number | null>(2),
+    switchTeam: vi.fn(async (next: number) => {
+      state.teamId.value = next;
+    }),
+  };
+  return {
+    useMobileRuntime: () => ({
+      teamId: state.teamId,
+      ready: ref(true),
+      error: ref(''),
+      switchTeam: state.switchTeam,
+    }),
+  };
+});
+
+// 顶栏的团队名与下拉取自 teamStore（切团队走运行时，不自己另造状态）。
+vi.mock('../../teamStore', () => ({
+  teams: ref([
+    {
+      id: 2,
+      name: 'product',
+      i18n: { display_name: { 'zh-CN': '产品组' } },
+      working_directory: '',
+      config: {},
+      max_function_calls: null,
+      enabled: true,
+      created_at: '2026-12-06T10:00:00',
+      updated_at: '2026-12-06T10:00:00',
+    },
+    {
+      id: 3,
+      name: 'core',
+      i18n: { display_name: { 'zh-CN': '内核组' } },
+      working_directory: '',
+      config: {},
+      max_function_calls: null,
+      enabled: true,
+      created_at: '2026-12-06T10:00:00',
+      updated_at: '2026-12-06T10:00:00',
+    },
+  ]),
 }));
 
 vi.mock('../../realtime/selectors', () => ({
@@ -40,6 +82,14 @@ vi.mock('../../realtime/selectors', () => ({
 
 // eslint-disable-next-line import/first
 import MobileTasksPage from '../pages/MobileTasksPage.vue';
+// eslint-disable-next-line import/first
+import { useMobileRuntime } from '../composables/useMobileRuntime';
+
+/** 拿到被 mock 的同一份运行时状态（`useMobileRuntime()` 每次返回同一个 teamId ref）。 */
+const runtime = useMobileRuntime() as unknown as {
+  teamId: { value: number | null };
+  switchTeam: ReturnType<typeof vi.fn>;
+};
 
 function makeTask(overrides: Partial<AgentTask> & Pick<AgentTask, 'id' | 'status' | 'title'>): AgentTask {
   return {
@@ -86,6 +136,8 @@ async function mountPage(initialLocation = '/tasks', props: { taskId?: number } 
 beforeEach(() => {
   getTeamTasks.mockReset();
   getTaskDetail.mockReset();
+  runtime.teamId.value = 2;
+  runtime.switchTeam.mockClear();
 });
 
 describe('mobile 任务页 · 列表', () => {
@@ -423,5 +475,40 @@ describe('mobile 任务页 · 分组空态（#509：修 #502 遗留的文案自�
       expect(typeof zh.agent[key], key).toBe('string');
       expect(typeof en.agent[key], key).toBe('string');
     }
+  });
+});
+
+describe('mobile 任务页 · 顶栏与切团队（#510）', () => {
+  it('列表页有顶栏：团队名来自当前团队，且没有头像、没有搜索/新建任务入口', async () => {
+    getTeamTasks.mockResolvedValue([makeTask({ id: 1, status: 'IN_PROGRESS', title: '在做的事' })]);
+    const { wrapper, t } = await mountPage();
+
+    expect(wrapper.find('.mx-topbar').exists()).toBe(true);
+    expect(wrapper.find('.mx-topbar__team-name').text()).toBe('产品组');
+
+    // 头像：DOM 里一条都没有（不是盖住/缩成 0）
+    expect(wrapper.find('.mx-topbar__team-icon').exists()).toBe(false);
+    expect(wrapper.findAll('.mx-topbar img')).toHaveLength(0);
+
+    // 只留主题这一个图标入口：搜索与新建任务都不渲染
+    expect(wrapper.findAll('.mx-topbar__icon-btn')).toHaveLength(1);
+    const labels = wrapper.findAll('.mx-topbar button').map((button) => button.attributes('aria-label'));
+    expect(labels).not.toContain(t('console.searchRoomsPlaceholder'));
+    expect(labels).not.toContain(t('room.newRoom'));
+  });
+
+  it('顶栏切团队：switchTeam 收到目标 id，列表用新团队 id 重拉（数据跟着团队走）', async () => {
+    getTeamTasks.mockResolvedValue([makeTask({ id: 1, status: 'IN_PROGRESS', title: '在做的事' })]);
+    const { wrapper } = await mountPage();
+    expect(getTeamTasks).toHaveBeenLastCalledWith(2, true, 1000);
+
+    await wrapper.find('.mx-topbar__team').trigger('click');
+    await wrapper.findAll('.mx-topbar__menu-item')[1].trigger('click');
+    await flushPromises();
+
+    expect(runtime.switchTeam).toHaveBeenCalledWith(3);
+    // 关键：不是只换顶栏文字，列表也按团队 3 重拉了
+    expect(getTeamTasks).toHaveBeenLastCalledWith(3, true, 1000);
+    expect(wrapper.find('.mx-topbar__team-name').text()).toBe('内核组');
   });
 });

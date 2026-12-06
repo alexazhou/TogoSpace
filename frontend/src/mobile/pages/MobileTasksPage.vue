@@ -5,9 +5,11 @@ import { useRoute, useRouter } from 'vue-router';
 import { getTaskDetail, getTeamTasks } from '../../api';
 import { getAgentAvatarUrl } from '../../avatar';
 import { useTeamAgents } from '../../realtime/selectors';
+import { teams } from '../../teamStore';
 import { displayName } from '../../utils';
 import type { AgentTask } from '../../types';
 import { useMobileRuntime } from '../composables/useMobileRuntime';
+import MobileTopBar from '../components/MobileTopBar.vue';
 import MobileTaskDetailPanel from '../components/tasks/MobileTaskDetailPanel.vue';
 import MobileTaskRow from '../components/tasks/MobileTaskRow.vue';
 import {
@@ -41,7 +43,7 @@ const props = defineProps<{ taskId?: number }>();
 const { t } = useI18n();
 const router = useRouter();
 const route = useRoute();
-const { teamId } = useMobileRuntime();
+const { teamId, switchTeam } = useMobileRuntime();
 const agents = useTeamAgents(teamId);
 
 const tasks = ref<AgentTask[]>([]);
@@ -174,6 +176,14 @@ watch(teamId, () => {
   void load();
 });
 
+/**
+ * 顶栏切团队（#510）：只调既有 `switchTeam`，不另造团队状态——
+ * 切换后的重拉由上面的 `watch(teamId)` 负责，这里不再写一份加载逻辑（两处并存必然漂移）。
+ */
+async function onTeamSwitch(nextTeamId: number): Promise<void> {
+  await switchTeam(nextTeamId);
+}
+
 watch(selectedTaskId, (id) => {
   if (id === null) {
     detail.value = null;
@@ -262,7 +272,17 @@ function selectFilter(filter: TaskFilter): void {
   />
 
   <section v-else class="mx-page">
-    <header class="mx-page__header">
+    <!-- 顶栏（#510）：团队名可点开切团队 + 主题快捷按钮；**不给搜索与新建任务**
+         （搜索后端无接口、手机端无新建任务能力，放上去是空壳）。头像按 Operator 口径不做。 -->
+    <MobileTopBar
+      :teams="teams"
+      :team-id="teamId"
+      :show-search="false"
+      :show-new-room="false"
+      @switch-team="onTeamSwitch"
+    />
+
+    <header class="mx-page__header mx-page__header--under-topbar">
       <div class="mx-page__title-block">
         <h1 class="mx-page__title">{{ t('console.taskListTitle') }}</h1>
         <p class="mx-page__subtitle">
@@ -370,6 +390,12 @@ function selectFilter(filter: TaskFilter): void {
 </template>
 
 <style scoped>
+/* 顶栏已经吃掉 `--mx-safe-top`（状态栏安全区），标题条不再叠一次，否则刘海机上多出一条空白带。
+   顶栏自带下边框，标题条这条下边框留着——两段内容各画自己的分隔线，视觉上是「栏/标题/列表」三段。 */
+.mx-page__header--under-topbar {
+  padding-top: 12px;
+}
+
 /* 筛选 chips（#508）：胶囊 + 真实条数；选中态用既有 info 色实心，不用装饰色。 */
 .mx-filters {
   display: flex;
