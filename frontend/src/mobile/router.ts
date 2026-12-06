@@ -40,6 +40,15 @@ const mobileRouter = createRouter({
       meta: { tab: 'tasks' },
     },
     {
+      // #502：任务详情。与列表同一组件（`taskId` 由路由 prop 传入），只是多一层路由级别，
+      // 才能用 `hideTabBar` 把底部 tab 隐掉——`MobileApp.vue` 只认 route meta 这一个通道。
+      path: '/tasks/:taskId(\\d+)',
+      name: 'mobile-task-detail',
+      component: () => import('./pages/MobileTasksPage.vue'),
+      props: (route) => ({ taskId: Number(route.params.taskId) }),
+      meta: { tab: 'tasks', hideTabBar: true },
+    },
+    {
       path: '/settings',
       name: 'mobile-settings',
       component: () => import('./pages/MobileSettingsPage.vue'),

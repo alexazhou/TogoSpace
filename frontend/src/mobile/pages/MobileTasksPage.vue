@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useRoute, useRouter } from 'vue-router';
+import { useRouter } from 'vue-router';
 import { getTaskDetail, getTeamTasks } from '../../api';
 import { useTeamAgents } from '../../realtime/selectors';
 import { displayName } from '../../utils';
@@ -26,11 +26,13 @@ import {
  * 数据全部复用 PC 同一套接口（`GET /teams/{id}/tasks.json`、`GET /tasks/{id}.json`），
  * 不新增接口、不做写操作；状态文案复用 `agent.taskStatus.*`，不新造中文。
  *
- * 详情用 query 承载（`#/tasks?task=123`）：深链/刷新后仍在详情，且不必改公共 `router.ts`
- * ——公共路由由 PM 排三单时序，未批之前不碰。
+ * 列表与详情是**同一条路由链上的两级**：`/tasks` 与 `/tasks/:taskId`，两条路由共用本组件，
+ * `taskId` 由路由 prop 传入。详情走路由而不是页内 query，是因为「详情隐藏底部 tab」只能通过
+ * `route.meta.hideTabBar` 表达（`MobileApp.vue` 只认这一个通道）。
  */
+const props = defineProps<{ taskId?: number }>();
+
 const { t } = useI18n();
-const route = useRoute();
 const router = useRouter();
 const { teamId } = useMobileRuntime();
 const agents = useTeamAgents(teamId);
@@ -66,13 +68,8 @@ const closedRemaining = computed(() => remainingCount(closedTasks.value, closedV
 const truncated = computed(() => maybeTruncated(tasks.value.length, FETCH_LIMIT));
 
 const selectedTaskId = computed<number | null>(() => {
-  const raw = route.query.task;
-  const value = Array.isArray(raw) ? raw[0] : raw;
-  if (typeof value !== 'string' || value.trim() === '') {
-    return null;
-  }
-  const parsed = Number(value);
-  return Number.isInteger(parsed) && parsed > 0 ? parsed : null;
+  const id = props.taskId;
+  return typeof id === 'number' && Number.isInteger(id) && id > 0 ? id : null;
 });
 
 const detail = ref<AgentTask | null>(null);
@@ -161,7 +158,7 @@ watch(selectedTaskId, (id) => {
 }, { immediate: true });
 
 function openTask(task: AgentTask): void {
-  void router.push({ name: 'mobile-tasks', query: { ...route.query, task: String(task.id) } });
+  void router.push({ name: 'mobile-task-detail', params: { taskId: String(task.id) } });
 }
 
 function closeDetail(): void {
@@ -216,7 +213,7 @@ function ownerLabel(task: AgentTask): string {
 
       <template v-else>
         <section v-if="openTasks.length > 0" class="mx-tasks__group">
-          <h2 class="mx-tasks__group-title">{{ t('mobile.tasksOpenCount', { count: openTasks.length }) }}</h2>
+          <h2 class="mx-tasks__group-title">{{ t('agent.taskListOpenCount', { count: openTasks.length }) }}</h2>
           <ul class="mx-tasks">
             <li v-for="task in visibleOpen" :key="task.id">
               <MobileTaskRow :task="task" :owner="ownerLabel(task)" @open="openTask(task)" />
@@ -228,7 +225,7 @@ function ownerLabel(task: AgentTask): string {
             class="mx-tasks__more"
             @click="showMoreOpen"
           >
-            {{ t('mobile.tasksShowMore', { count: openRemaining }) }}
+            {{ t('agent.taskListShowMore', { count: openRemaining }) }}
           </button>
         </section>
 
@@ -238,7 +235,7 @@ function ownerLabel(task: AgentTask): string {
 
         <section v-if="closedTasks.length > 0" class="mx-tasks__group">
           <h2 class="mx-tasks__group-title">
-            {{ t('mobile.tasksClosedCount', { count: closedTasks.length }) }}
+            {{ t('agent.taskListClosedCount', { count: closedTasks.length }) }}
           </h2>
           <ul class="mx-tasks">
             <li v-for="task in visibleClosed" :key="task.id">
@@ -251,12 +248,12 @@ function ownerLabel(task: AgentTask): string {
             class="mx-tasks__more"
             @click="showMoreClosed"
           >
-            {{ t('mobile.tasksShowMore', { count: closedRemaining }) }}
+            {{ t('agent.taskListShowMore', { count: closedRemaining }) }}
           </button>
         </section>
 
         <p v-if="truncated" class="mx-tasks__truncated">
-          {{ t('mobile.tasksTruncated', { limit: FETCH_LIMIT }) }}
+          {{ t('agent.taskListTruncated', { limit: FETCH_LIMIT }) }}
         </p>
       </template>
     </div>

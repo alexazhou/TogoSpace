@@ -8,9 +8,9 @@ import type { AgentTask } from '../../types';
 
 /**
  * #502 标准 1–5 的页面级判据（挂真页面，只把网络/运行时依赖替换掉）：
- * 分组可区分、分批不丢不重、空态/失败态可读、深链直达详情、详情失败回退列表快照。
+ * 分组可区分、分批不丢不重、空态/失败态可读、详情经路由直达、详情失败回退列表快照。
  *
- * 判据刻意避开「实现细节」：断言用户看得见的东西（行数、文案、query、调用参数），
+ * 判据刻意避开「实现细节」：断言用户看得见的东西（行数、文案、路由、调用参数），
  * 不断言内部 ref 名。
  */
 
@@ -62,19 +62,23 @@ function makeI18n() {
   return createI18n({ legacy: false, locale: 'zh-CN', messages: { 'zh-CN': zhCN } });
 }
 
-async function mountPage(initialLocation = '/tasks') {
+async function mountPage(initialLocation = '/tasks', props: { taskId?: number } = {}) {
   const i18n = makeI18n();
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
       { path: '/tasks', name: 'mobile-tasks', component: { template: '<div />' } },
+      { path: '/tasks/:taskId(\\d+)', name: 'mobile-task-detail', component: { template: '<div />' } },
       { path: '/rooms', name: 'mobile-rooms', component: { template: '<div />' } },
     ],
   });
   await router.push(initialLocation);
   await router.isReady();
 
-  const wrapper = mount(MobileTasksPage, { global: { plugins: [i18n, router] } });
+  const wrapper = mount(MobileTasksPage, {
+    props,
+    global: { plugins: [i18n, router] },
+  });
   await flushPromises();
   return { wrapper, router, t: i18n.global.t };
 }
@@ -101,9 +105,9 @@ describe('mobile 任务页 · 列表', () => {
     const { wrapper, t } = await mountPage();
 
     const text = wrapper.text();
-    expect(text).toContain(t('mobile.tasksOpenCount', { count: 2 }));
+    expect(text).toContain(t('agent.taskListOpenCount', { count: 2 }));
+    expect(text).toContain(t('agent.taskListClosedCount', { count: 2 }));
     expect(text).toContain(t('console.taskSummary', { count: 4 }));
-    expect(text).toContain(t('mobile.tasksClosedCount', { count: 2 }));
     expect(text).toContain('在做的事');
     expect(text).toContain('等验收的事');
     expect(text).toContain('做完的事');
@@ -157,19 +161,19 @@ describe('mobile 任务页 · 列表', () => {
   });
 });
 
-describe('mobile 任务页 · 详情', () => {
-  it('深链 `?task=<id>` 直达详情：拉详情接口并渲染标题/状态/执行人（标准 2、3）', async () => {
+describe('mobile 任务页 · 详情（路由级）', () => {
+  it('深链 `/tasks/:id` 直达详情：拉详情接口并渲染标题/状态/执行人（标准 2、3）', async () => {
     getTeamTasks.mockResolvedValue([makeTask({ id: 5, status: 'IN_PROGRESS', title: '被深链的任务' })]);
     getTaskDetail.mockResolvedValue(makeTask({
       id: 5,
       status: 'IN_PROGRESS',
       title: '被深链的任务',
-      description: '详细说明正文',
+      description: '## 说明标题\n详细说明正文',
       reviewer_id: 8,
       current_owner_name: '李哥',
     }));
 
-    const { wrapper, t } = await mountPage('/tasks?task=5');
+    const { wrapper, t } = await mountPage('/tasks/5', { taskId: 5 });
 
     expect(getTaskDetail).toHaveBeenCalledWith(5);
     expect(wrapper.find('.mx-page--detail').exists()).toBe(true);
@@ -179,26 +183,50 @@ describe('mobile 任务页 · 详情', () => {
     expect(text).toContain('alice'); // 执行人（assignee_id=7）
     expect(text).toContain('bob'); // 验收人（reviewer_id=8）
     expect(text).toContain('详细说明正文');
+    expect(text).not.toContain('## 说明标题'); // Markdown 符号不透传
     expect(text).toContain(t('agent.taskCreatedAtLabel'));
   });
 
-  it('点列表行会把 task 写进 query（详情可被复制/刷新保留）', async () => {
+  it('点列表行会跳到详情路由并带上正确的 taskId', async () => {
     getTeamTasks.mockResolvedValue([makeTask({ id: 42, status: 'IN_PROGRESS', title: '点进来的任务' })]);
-    getTaskDetail.mockResolvedValue(makeTask({ id: 42, status: 'IN_PROGRESS', title: '点进来的任务' }));
 
     const { wrapper, router } = await mountPage();
     await wrapper.find('.mx-task-row').trigger('click');
     await flushPromises();
 
-    expect(router.currentRoute.value.query.task).toBe('42');
-    expect(wrapper.find('.mx-page--detail').exists()).toBe(true);
+    expect(router.currentRoute.value.name).toBe('mobile-task-detail');
+    expect(router.currentRoute.value.params.taskId).toBe('42');
+  });
+
+  it('路由参数变化（列表 → 详情）时会重新拉详情，不留上一次的内容', async () => {
+    getTeamTasks.mockResolvedValue([
+      makeTask({ id: 6, status: 'WAIT_REVIEW', title: '任务六' }),
+      makeTask({ id: 9, status: 'DONE', title: '任务九' }),
+    ]);
+    getTaskDetail.mockImplementation(async (id: number) => makeTask({
+      id,
+      status: id === 9 ? 'DONE' : 'WAIT_REVIEW',
+      title: `任务 ${id} 的详情`,
+    }));
+
+    const { wrapper } = await mountPage();
+    await wrapper.setProps({ taskId: 6 });
+    await flushPromises();
+    expect(getTaskDetail).toHaveBeenLastCalledWith(6);
+    expect(wrapper.text()).toContain('任务 6 的详情');
+
+    await wrapper.setProps({ taskId: 9 });
+    await flushPromises();
+    expect(getTaskDetail).toHaveBeenLastCalledWith(9);
+    expect(wrapper.text()).toContain('任务 9 的详情');
+    expect(wrapper.text()).not.toContain('任务 6 的详情');
   });
 
   it('详情接口失败时回退到列表快照并给提示，不出现空白页或永久 loading（标准 2、4）', async () => {
     getTeamTasks.mockResolvedValue([makeTask({ id: 6, status: 'WAIT_REVIEW', title: '详情会挂的任务' })]);
     getTaskDetail.mockRejectedValue(new Error('detail down'));
 
-    const { wrapper, t } = await mountPage('/tasks?task=6');
+    const { wrapper, t } = await mountPage('/tasks/6', { taskId: 6 });
 
     expect(wrapper.find('.mx-page--detail').exists()).toBe(true);
     const text = wrapper.text();

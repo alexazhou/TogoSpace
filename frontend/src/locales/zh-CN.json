@@ -300,6 +300,10 @@
     "taskDetailLoadFailed": "任务详情加载失败，已回退到列表数据。",
     "taskDependencyItem": "{title}（{status}）",
     "taskDependencyDeleted": "{title}（已删除）",
+    "taskListOpenCount": "进行中 {count} 个",
+    "taskListClosedCount": "已结束 {count} 个",
+    "taskListShowMore": "显示更多（还有 {count} 条）",
+    "taskListTruncated": "仅显示最近 {limit} 条任务",
     "taskEventKind": {
       "create": "创建",
       "snapshot": "历史迁移快照",
@@ -1240,10 +1244,6 @@
     "groupBadge": "群组",
     "noPreviewText": "无文字内容",
     "unreadCount": "未读 {count}",
-    "closeSearch": "关闭搜索",
-    "tasksOpenCount": "进行中 {count} 个",
-    "tasksClosedCount": "已结束 {count} 个",
-    "tasksShowMore": "显示更多（还有 {count} 条）",
-    "tasksTruncated": "仅显示最近 {limit} 条任务"
+    "closeSearch": "关闭搜索"
   }
 }
