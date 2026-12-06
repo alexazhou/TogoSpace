@@ -8,6 +8,7 @@ import {
   setupFrontendLogBridge,
 } from '../utils/frontendLogBridge';
 import { readStorageItem } from '../utils/storage';
+import { installThemeColorSync } from './utils/themeColor';
 import '../theme/tokens.css';
 import './styles/mobile.css';
 
@@ -15,6 +16,9 @@ import './styles/mobile.css';
 // 不引入 PC 的 style.css，避免两套样式互相污染。
 const themeMode = readStorageItem('theme-mode') === 'light' ? 'light' : 'dark';
 document.documentElement.dataset.theme = themeMode;
+// 让 `<meta name="theme-color">` 跟随 data-theme（#494）：PWA standalone 下这条决定
+// 状态栏那条区域的颜色；装成 standalone 后「切主题 → 顶部系统区同色」靠它。
+installThemeColorSync();
 
 async function bootstrap(): Promise<void> {
   // 与 PC 一致：日志桥先装，白屏类问题才能留下启动早期日志。

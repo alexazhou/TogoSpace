@@ -1,0 +1,25 @@
+{
+  "name": "Togobot",
+  "short_name": "Togobot",
+  "description": "Togobot 手机端：会话列表 / 任务视图 / 系统设置",
+  "lang": "zh-CN",
+  "start_url": "/mobile.html",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#070e18",
+  "theme_color": "#070e18",
+  "icons": [
+    {
+      "src": "/pwa/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    }
+  ]
+}

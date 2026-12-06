@@ -10,7 +10,26 @@
         但 UI 树、路由、样式都不共用（不走 src/responsive/breakpoints.ts）。
     -->
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="theme-color" content="#16181d" />
+    <!--
+      「添加到主屏幕」= PWA 独立形态（#494，Operator 2026-12-06 15:13 拍板「方案 A」）。
+      只做 manifest + standalone，**不做 Service Worker**：内网 http 注册不上，且 SW 缓存会跟
+      壳文件的 no-store 打架，反而让「重建后还是旧版」复发。
+
+      - rel=manifest：声明 standalone / 图标 / start_url（iOS 16.4+ 与 Chrome 都读）；
+      - apple-mobile-web-app-capable：iOS 从主屏图标启动时用独立窗口（无地址栏 / 工具栏）；
+      - apple-mobile-web-app-status-bar-style=black-translucent：内容顶到状态栏下面，那条区域
+        由**页面自己**画（`.mx-topbar` 的 `padding-top` 已含 `env(safe-area-inset-top)`），
+        因此切日/夜主题时顶部系统区与页面同色 —— 这就是「底色直通屏幕边缘」的实现方式；
+      - theme-color：默认值与默认主题（深色）一致；运行期由 `src/mobile/utils/themeColor.ts`
+        盯住 `data-theme` 改写（取值优先读页面底色 CSS 变量，取不到才用常量兜底）。
+    -->
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="Togobot" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/pwa/apple-touch-icon.png" />
+    <meta name="theme-color" content="#070e18" />
     <meta name="format-detection" content="telephone=no" />
     <title>Togobot</title>
   </head>

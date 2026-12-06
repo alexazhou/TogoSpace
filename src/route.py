@@ -16,8 +16,10 @@ class _SPAHandler(tornado.web.StaticFileHandler):
     # 用缓存里的旧入口，去引用已经换名的 chunk（表现为白屏 / 旧样式）。
     # #493：mobile.html 之前漏在这份名单外，走的是 StaticFileHandler 默认缓存
     # （Etag + Last-Modified、没有 Cache-Control），重建后普通刷新会吃到旧入口。
-    # 只列没有内容哈希的壳文件；`/assets/<hash>.js` 这类带哈希的产物仍保持可缓存。
-    _SHELL_FILES = frozenset({"index.html", "mobile.html"})
+    # #494：manifest.webmanifest 同理 —— 它同样是「文件名固定、内容会变」的壳文件，
+    # 灰度更新 start_url / 图标 / theme_color 时不能被缓存挡住（PWA 启动时才读它）。
+    # 只列没有内容哈希的壳文件；`/assets/<hash>.js`、`/pwa/icon-*.png` 这类固定资源仍按默认缓存。
+    _SHELL_FILES = frozenset({"index.html", "mobile.html", "manifest.webmanifest"})
 
     @staticmethod
     def _is_shell_path(path: str) -> bool:
