@@ -12,14 +12,26 @@ import { useMobileTheme } from '../composables/useMobileTheme';
  * - 四个入口挤在一行里，宽度只够放「图标」；搜索展开时**整行让给输入框**（占位替换），
  *   否则 393px 上输入框会被挤到只剩几个字。
  * - 团队切换用自绘下拉而不是原生 `<select>`：原生 select 在 iOS 上是全屏滚轮，
- *   与设计稿的紧凑弹出层差得远，且无法显示头像。
+ *   与设计稿的紧凑弹出层差得远。
+ * - **不放团队头像**（#510，Operator 定）：头像占 30px 却只承担装饰，去掉后团队名直接
+ *   从行首起、留给名字的宽度更多；它的占位底色块一并删掉，不靠空白撑位置。
+ * - 任务页复用同一条顶栏但**关掉搜索与新建**（搜索后端无接口、手机端无新建任务能力，
+ *   放上去就是空壳）：入口用 props 关，而不是复制一份组件，避免两套团队下拉走两条维护线。
  */
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   teams: TeamSummary[];
   teamId: number | null;
   /** 搜索结果条数，给输入框右侧一个计数（让「搜了但没结果」与「列表为空」区分开）。 */
   resultCount?: number | null;
-}>();
+  /** 是否给搜索入口（任务页置 false）。 */
+  showSearch?: boolean;
+  /** 是否给「新建对话」入口（任务页置 false）。 */
+  showNewRoom?: boolean;
+}>(), {
+  resultCount: null,
+  showSearch: true,
+  showNewRoom: true,
+});
 
 const emit = defineEmits<{
   (event: 'switch-team', teamId: number): void;
@@ -100,9 +112,6 @@ watch(menuOpen, (open) => {
         :aria-expanded="menuOpen"
         @click="menuOpen = !menuOpen"
       >
-        <span class="mx-topbar__team-icon">
-          <img src="/togobot-icon.png" alt="" >
-        </span>
         <span class="mx-topbar__team-name">{{ activeTeamName }}</span>
         <svg viewBox="0 0 24 24" class="mx-topbar__chevron" aria-hidden="true">
           <path d="M7 10l5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
@@ -110,13 +119,25 @@ watch(menuOpen, (open) => {
       </button>
 
       <div class="mx-topbar__actions">
-        <button type="button" class="mx-topbar__icon-btn" :aria-label="t('console.searchRoomsPlaceholder')" @click="openSearch">
+        <button
+          v-if="showSearch"
+          type="button"
+          class="mx-topbar__icon-btn"
+          :aria-label="t('console.searchRoomsPlaceholder')"
+          @click="openSearch"
+        >
           <svg viewBox="0 0 24 24" class="mx-topbar__icon" aria-hidden="true">
             <circle cx="11" cy="11" r="6.2" fill="none" stroke="currentColor" stroke-width="1.8" />
             <path d="M15.6 15.6 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
           </svg>
         </button>
-        <button type="button" class="mx-topbar__icon-btn" :aria-label="t('room.newRoom')" @click="emit('new-room')">
+        <button
+          v-if="showNewRoom"
+          type="button"
+          class="mx-topbar__icon-btn"
+          :aria-label="t('room.newRoom')"
+          @click="emit('new-room')"
+        >
           <svg viewBox="0 0 24 24" class="mx-topbar__icon" aria-hidden="true">
             <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" />
           </svg>
@@ -186,7 +207,9 @@ watch(menuOpen, (open) => {
   align-items: center;
   gap: 8px;
   min-width: 0;
-  padding: 4px 6px 4px 4px;
+  /* 左内边距 2px：去掉头像后要跟页面内容 16px 对齐（14px 栏边距 + 2px），
+     否则团队名会缩在 18px 处、与下方列表行差一格。 */
+  padding: 4px 6px 4px 2px;
   border: 0;
   border-radius: 12px;
   background: transparent;
@@ -197,21 +220,6 @@ watch(menuOpen, (open) => {
 
 .mx-topbar__team:active {
   background: var(--surface-panel-muted);
-}
-
-.mx-topbar__team-icon {
-  display: flex;
-  flex: 0 0 auto;
-  width: 30px;
-  height: 30px;
-  border-radius: 9px;
-  overflow: hidden;
-}
-
-.mx-topbar__team-icon img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
 }
 
 .mx-topbar__team-name {
