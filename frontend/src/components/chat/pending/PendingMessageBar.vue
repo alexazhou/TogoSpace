@@ -350,10 +350,14 @@ onBeforeUnmount(() => {
 .pending-message-avatar {
   width: 28px;
   height: 28px;
+  box-sizing: border-box;
+  padding: 4px 2px 0;
   border-radius: 9px;
-  object-fit: cover;
+  object-fit: contain;
+  object-position: center bottom;
+  image-rendering: pixelated;
   flex-shrink: 0;
-  border: 1px solid color-mix(in srgb, var(--border-strong) 28%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--border-strong) 28%, transparent);
   background: color-mix(in srgb, var(--surface-elevated) 84%, var(--border-default) 16%);
 }
 
@@ -482,6 +486,7 @@ onBeforeUnmount(() => {
 :global(html.bp-compact) .pending-message-avatar {
   width: 24px;
   height: 24px;
+  padding: 0;
   border-radius: 8px;
 }
 

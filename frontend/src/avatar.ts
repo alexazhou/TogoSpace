@@ -1,4 +1,4 @@
-const AVATAR_COUNT = 77;
+const AVATAR_COUNT = 16;
 
 function hashString(value: string): number {
   let hash = 2166136261;

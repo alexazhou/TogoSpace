@@ -477,9 +477,11 @@ watch(
 .create-room-member-avatar {
   width: 48px;
   height: 48px;
+  box-sizing: border-box;
   border-radius: 14px;
-  border: 1px solid color-mix(in srgb, var(--focus-border) 18%, var(--panel-border) 82%);
-  object-fit: cover;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--focus-border) 18%, var(--panel-border) 82%);
+  object-fit: contain;
+  image-rendering: pixelated;
   background: color-mix(in srgb, var(--surface-soft) 82%, var(--panel-bg) 18%);
 }
 

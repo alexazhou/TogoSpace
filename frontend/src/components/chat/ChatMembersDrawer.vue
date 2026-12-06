@@ -177,9 +177,13 @@ const emit = defineEmits<{
 .chat-member-card__avatar {
   width: 56px;
   height: 56px;
+  box-sizing: border-box;
+  padding: 8px 4px 0;
   border-radius: 16px;
-  border: 1px solid color-mix(in srgb, var(--interactive-focus-border) 22%, var(--border-default) 78%);
-  object-fit: cover;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--interactive-focus-border) 22%, var(--border-default) 78%);
+  object-fit: contain;
+  object-position: center bottom;
+  image-rendering: pixelated;
   background: color-mix(in srgb, var(--surface-panel-muted) 76%, var(--surface-panel) 24%);
 }
 

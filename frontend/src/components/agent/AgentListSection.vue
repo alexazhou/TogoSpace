@@ -182,9 +182,13 @@ function containerBadgeTitle(agent: AgentInfo): string {
 .agent-avatar {
   width: 28px;
   height: 28px;
+  box-sizing: border-box;
+  padding: 4px 2px 0;
   border-radius: 8px;
   flex-shrink: 0;
-  object-fit: cover;
+  object-fit: contain;
+  object-position: center bottom;
+  image-rendering: pixelated;
   background: color-mix(in srgb, var(--surface-elevated) 84%, var(--border-default) 16%);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--border-strong) 30%, transparent);
 }

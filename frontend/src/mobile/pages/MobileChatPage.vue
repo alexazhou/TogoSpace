@@ -237,7 +237,14 @@ watch(
 <style scoped>
 .mx-chat__avatar {
   flex: 0 0 auto;
+  width: 34px;
+  height: 34px;
+  box-sizing: border-box;
+  padding: 10px 5px 0;
   border-radius: 10px;
+  object-fit: contain;
+  object-position: center bottom;
+  image-rendering: pixelated;
   background: var(--surface-chip);
 }
 

@@ -240,8 +240,12 @@ function avatarUrl(agent: AgentInfo): string {
 .mx-row__avatar-img {
   width: 100%;
   height: 100%;
+  box-sizing: border-box;
+  padding: 10px 5px 0;
   border-radius: 50%;
-  object-fit: cover;
+  object-fit: contain;
+  object-position: center bottom;
+  image-rendering: pixelated;
   background: var(--surface-chip);
 }
 

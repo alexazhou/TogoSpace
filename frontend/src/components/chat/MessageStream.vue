@@ -585,10 +585,12 @@ onBeforeUnmount(() => {
 .sender-avatar {
   width: 36px;
   height: 36px;
+  box-sizing: border-box;
   border-radius: 10px;
-  object-fit: cover;
+  object-fit: contain;
+  image-rendering: pixelated;
   flex-shrink: 0;
-  border: 1px solid color-mix(in srgb, var(--border-strong) 30%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--border-strong) 30%, transparent);
   background: color-mix(in srgb, var(--surface-elevated) 84%, var(--border-default) 16%);
 }
 
@@ -704,6 +706,8 @@ onBeforeUnmount(() => {
 :global(html.bp-compact) .sender-avatar {
   width: 32px;
   height: 32px;
+  padding: 8px 4px 0;
+  object-position: center bottom;
   border-radius: 9px;
 }
 
@@ -759,10 +763,12 @@ onBeforeUnmount(() => {
 .working-indicator-avatar {
   width: 24px;
   height: 24px;
+  box-sizing: border-box;
   border-radius: 6px;
-  object-fit: cover;
+  object-fit: contain;
+  image-rendering: pixelated;
   flex-shrink: 0;
-  border: 1px solid color-mix(in srgb, var(--border-strong) 30%, transparent);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--border-strong) 30%, transparent);
   background: color-mix(in srgb, var(--surface-elevated) 84%, var(--border-default) 16%);
 }
 
