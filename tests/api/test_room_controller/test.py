@@ -19,6 +19,23 @@ if os.name == "posix" and sys.platform == "darwin":
 class _ApiServiceCase(ServiceTestCase):
     """API 测试基类：每个测试类在独立子进程中启动后端与 MockLLM。"""
 
+    async def _wait_idle(self, team_id: int, room_id: int, query: str = "") -> dict:
+        url = f"{self.backend_base_url}/teams/{team_id}/rooms/{room_id}/wait_idle.json"
+        if query:
+            url += f"?{query}"
+        async with aiohttp.ClientSession() as client:
+            async with client.get(url) as resp:
+                # 超时也必须回 200：用字段区分，4xx 会被客户端当错误重试
+                assert resp.status == 200, f"wait_idle 应回 200，实际 {resp.status}: {await resp.text()}"
+                return await resp.json()
+
+    async def _list_messages(self, room_id: int) -> list:
+        async with aiohttp.ClientSession() as client:
+            async with client.get(f"{self.backend_base_url}/rooms/{room_id}/messages/list.json") as resp:
+                assert resp.status == 200
+                return (await resp.json())["messages"]
+
+
 
 class TestRoomController(_ApiServiceCase):
     """测试 RoomListHandler 和 RoomMessagesHandler，使用默认配置。"""
@@ -113,6 +130,9 @@ class TestRoomController(_ApiServiceCase):
             m["sender_id"] == int(SpecialAgent.OPERATOR.value) and m["content"] == payload["content"]
             for m in messages
         )
+
+
+
 
 
 class TestRoomCreateValidation(_ApiServiceCase):
@@ -370,3 +390,119 @@ class TestRoomControllerPrivate(_ApiServiceCase):
         assert first_page["pagination"]["has_more"] is True
         assert len(second_page["messages"]) >= 1
         assert all(message["id"] < oldest_loaded_id for message in second_page["messages"])
+
+
+class TestRoomWaitIdle(_ApiServiceCase):
+    """`wait_idle.json`（#491）专项：独立类 = 独立后端子进程与独立库。
+
+    为什么要独立一个类：`alice_private` 是本文件其它用例共用的 preset 房间，跑完
+    整个类后房间已被投递几十条消息（回合上限/消费状态都可能变），此时再验证
+    「等到回合跑完」拿不到干净的起点。独立类保证房间是刚初始化的状态。
+    """
+
+    requires_backend = True
+    requires_mock_llm = True
+    use_custom_config = True
+
+    async def _get_team_id(self, team_name: str) -> int:
+        async with aiohttp.ClientSession() as client:
+            async with client.get(f"{self.backend_base_url}/teams/list.json") as resp:
+                assert resp.status == 200
+                data = await resp.json()
+        return next(t for t in data["teams"] if t["name"] == team_name)["id"]
+
+    async def _get_room_id(self, room_name: str, team_name: str) -> int:
+        team_id = await self._get_team_id(team_name)
+        async with aiohttp.ClientSession() as client:
+            async with client.get(f"{self.backend_base_url}/rooms/list.json?team_id={team_id}") as resp:
+                assert resp.status == 200
+                data = await resp.json()
+        return next(r for r in data["rooms"] if r["gt_room"]["name"] == room_name)["gt_room"]["id"]
+
+    # ── #491：wait_idle.json（测试专用同步点）───────────────────────
+    #
+    # 都跑在 v6test 的 preset 房间 `alice_private` 上。原因有二：
+    # 1) 发送接口的 sender 恒为 OPERATOR，房间成员校验要求 sender 在房间里
+    #    ⇒ 只有含 OPERATOR 的 preset 房间投得进消息；
+    # 2) 本套件里真正会跑完 agent 回合的是 v6test（e2e 团队不产生回复），
+    #    而 v6test 房间数被 `test_room_types_in_list` 断言为 3，不能再建房。
+
+    async def test_wait_idle_does_not_return_idle_with_unfinished_job(self):
+        """房间有在飞回合 / 未完成 job 时不得返回 idle。
+
+        这是本接口最核心的一条判据：只看 `state == IDLE` 会在「消息入库、job 已派出但
+        还没消费完」的空隙里误判（#446 那条 flaky 的同一赛跑）。本套件的 agent 回合
+        不保证跑完，所以这里断言「非 idle」是确定的、可重复的。
+        """
+        room_id = await self._get_room_id("alice_private", _V6_TEAM)
+        team_id = await self._get_team_id(_V6_TEAM)
+
+        async with aiohttp.ClientSession() as client:
+            async with client.post(
+                f"{self.backend_base_url}/rooms/{room_id}/messages/send.json",
+                json={"content": "wait_idle：投递后不得返回 idle"},
+            ) as resp:
+                assert resp.status == 200, await resp.text()
+
+        data = await self._wait_idle(team_id, room_id, "timeout_ms=300")
+
+        assert data["status"] == "timeout", data
+        assert data["current_turn_agent_id"] is not None or data["has_unfinished_job"] is True, data
+        assert data["waited_ms"] >= 250, data
+
+    async def test_wait_idle_timeout_returns_200_with_measured_waited_ms(self):
+        """min_messages 达不到：200 + status=timeout + 实测 waited_ms（而非请求值）。"""
+        room_id = await self._get_room_id("alice_private", _V6_TEAM)
+        team_id = await self._get_team_id(_V6_TEAM)
+        baseline = len(await self._list_messages(room_id))
+
+        data = await self._wait_idle(team_id, room_id, f"timeout_ms=300&min_messages={baseline + 999}")
+
+        assert data["status"] == "timeout", data
+        assert data["timeout_ms"] == 300, data
+        assert data["waited_ms"] >= 250, data
+        assert data["message_count"] < baseline + 999, data
+
+        # message_count 必须是真实消息条数，不能是估算/缓存值
+        assert data["message_count"] == len(await self._list_messages(room_id)), data
+
+    async def test_wait_idle_clamps_timeout_ms_and_echoes_effective_value(self):
+        """timeout_ms 超上限时夹到 30000 并回显生效值（不允许用它挂住连接）。"""
+        room_id = await self._get_room_id("alice_private", _V6_TEAM)
+        team_id = await self._get_team_id(_V6_TEAM)
+        baseline = len(await self._list_messages(room_id))
+
+        data = await self._wait_idle(team_id, room_id, f"timeout_ms=999999&min_messages={baseline + 999}")
+
+        assert data["timeout_ms"] == 30000, data
+        assert data["status"] == "timeout", data
+
+    async def test_wait_idle_does_not_block_other_requests_while_waiting(self):
+        """等待期内（尚未返回时）并行请求必须正常返回：证明没有阻塞单 IOLoop。"""
+        room_id = await self._get_room_id("alice_private", _V6_TEAM)
+        team_id = await self._get_team_id(_V6_TEAM)
+        baseline = len(await self._list_messages(room_id))
+        wait_url = (
+            f"{self.backend_base_url}/teams/{team_id}/rooms/{room_id}"
+            f"/wait_idle.json?timeout_ms=1500&min_messages={baseline + 999}"
+        )
+
+        async def _do_wait() -> dict:
+            async with aiohttp.ClientSession() as client:
+                async with client.get(wait_url) as resp:
+                    assert resp.status == 200
+                    return await resp.json()
+
+        async def _ping_during_wait() -> float:
+            await asyncio.sleep(0.3)  # 确认等待已进入轮询循环
+            started = time.time()
+            async with aiohttp.ClientSession() as client:
+                async with client.get(f"{self.backend_base_url}/system/status.json") as resp:
+                    assert resp.status == 200
+                    await resp.json()
+            return (time.time() - started) * 1000
+
+        wait_result, ping_ms = await asyncio.gather(_do_wait(), _ping_during_wait())
+
+        assert wait_result["status"] == "timeout", wait_result
+        assert ping_ms < 500, f"等待期内其它请求被阻塞：{ping_ms:.0f}ms"

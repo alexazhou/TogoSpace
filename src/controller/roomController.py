@@ -1,4 +1,6 @@
 # 标准库
+import asyncio
+import time
 from collections import Counter
 from typing import List
 
@@ -7,7 +9,9 @@ from pydantic import BaseModel, Field
 
 # 内部包
 from controller.baseController import BaseHandler
-from dal.db import gtTeamManager, gtRoomManager, gtRoomMessageManager, gtAgentManager
+from dal.db import (
+    gtTeamManager, gtRoomManager, gtRoomMessageManager, gtAgentManager, gtScheduleJobManager,
+)
 from model.dbModel.gtRoom import GtRoom
 from service import roomService, teamService, agentService
 from service.roomService import ChatRoom
@@ -139,6 +143,94 @@ async def _get_team_room_or_404(team_id: int, room_id: int) -> GtRoom:
     )
     assertUtil.assertNotNull(room, error_message=f"Room ID '{room_id}' not found", error_code="room_not_found")
     return room
+
+
+# ── wait_idle（#491）：测试专用同步点的参数与探测 ────────────────────
+_WAIT_IDLE_DEFAULT_TIMEOUT_MS = 15_000
+_WAIT_IDLE_MAX_TIMEOUT_MS = 30_000
+_WAIT_IDLE_POLL_INTERVAL_S = 0.05
+
+
+def _parse_wait_idle_timeout_ms(raw: str | None) -> int:
+    """解析并夹紧 `timeout_ms`：缺省取默认值，负值归 0，超过上限夹到上限。"""
+    if not raw:
+        return _WAIT_IDLE_DEFAULT_TIMEOUT_MS
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        assertUtil.assertTrue(False, name="timeout_ms", error_message=f"timeout_ms '{raw}' 不是整数",
+                              error_code="invalid_timeout_ms")
+        return _WAIT_IDLE_DEFAULT_TIMEOUT_MS
+    return max(0, min(value, _WAIT_IDLE_MAX_TIMEOUT_MS))
+
+
+def _parse_wait_idle_min_messages(raw: str | None) -> int:
+    """解析 `min_messages`：缺省 0，负数按 0 处理。"""
+    if not raw:
+        return 0
+    try:
+        value = int(raw)
+    except (TypeError, ValueError):
+        assertUtil.assertTrue(False, name="min_messages", error_message=f"min_messages '{raw}' 不是整数",
+                              error_code="invalid_min_messages")
+        return 0
+    return max(0, value)
+
+
+def _read_runtime_room_snapshot(runtime_room: ChatRoom) -> tuple[str, int | None, int]:
+    """读取一次房间运行时快照（纯内存、无 await）：状态、当前发言人、消息条数。"""
+    return runtime_room.state.name, runtime_room.current_turn_agent_id, len(runtime_room.messages)
+
+
+async def _probe_room_idle(room_id: int, min_messages: int) -> dict:
+    """探测一次「房间是否已停止调度」。
+
+    **未初始化 ⇒ 先当「没等到」继续等，不当空闲**。识别条件三条任一成立即未初始化：
+    运行时房间不存在、`state == INIT`、`message_count == 0`。
+    第三条是关键：房间激活完成时必然会写入那条系统开场消息，所以「IDLE 且 0 条消息」
+    只出现在激活流程中间（`enter_idle_from_init()` 之后、首条消息落库之前）。
+    把它判成空闲的话，调用方会在「首轮 agent 回复马上开始」的瞬间拿到 idle，
+    正是 #446 那条 flaky 的同一赛跑。
+
+    同一时刻取值：`state` / `current_turn_agent_id` / `message_count` 来自同一个运行时
+    对象的一次内存读；唯一的 await 是 `schedule_jobs` 查库，因此查库后再复核一次内存
+    快照——两次不一致说明期间状态又变了，本轮一律判「未就绪」。
+    """
+    runtime_room = roomService.get_room(room_id)
+    if runtime_room is None:
+        messages, _ = await roomService.get_room_messages_from_db(room_id)
+        has_unfinished_job = await gtScheduleJobManager.has_unfinished_room_job(room_id)
+        return {
+            "idle": False,
+            "initialized": False,
+            "state": RoomState.INIT.name,
+            "current_turn_agent_id": None,
+            "message_count": len(messages),
+            "has_unfinished_job": has_unfinished_job,
+        }
+
+    state, current_turn, message_count = _read_runtime_room_snapshot(runtime_room)
+    has_unfinished_job = await gtScheduleJobManager.has_unfinished_room_job(room_id)
+    state_after, current_turn_after, message_count_after = _read_runtime_room_snapshot(runtime_room)
+
+    stable = (state, current_turn, message_count) == (state_after, current_turn_after, message_count_after)
+    initialized = state_after != RoomState.INIT.name and message_count_after > 0
+    idle = (
+        initialized
+        and stable
+        and state_after == RoomState.IDLE.name
+        and current_turn_after is None
+        and not has_unfinished_job
+        and message_count_after >= min_messages
+    )
+    return {
+        "idle": idle,
+        "initialized": initialized,
+        "state": state_after,
+        "current_turn_agent_id": current_turn_after,
+        "message_count": message_count_after,
+        "has_unfinished_job": has_unfinished_job,
+    }
 
 
 class RoomListHandler(BaseHandler):
@@ -334,6 +426,68 @@ class TeamRoomDetailHandler(BaseHandler):
             "agent_ids": room.agent_ids or [],
         }
         self.return_json(data)
+
+
+class TeamRoomWaitIdleHandler(BaseHandler):
+    """GET /teams/{team_id}/rooms/{room_id}/wait_idle.json — 阻塞到房间停止调度。
+
+    **测试专用同步点，不是产品能力**（响应固定带 `test_only: true`）。
+    存在理由：agent 回复是后台异步产生的，「消息列表」在任意时刻都可能是中间态；
+    测试要断言列表内容/条数之前，需要一个「房间已经彻底停下来」的确定时刻。
+    客户端用固定 sleep（负载一变就失效）或自己轮询（会漏掉中间态）都不稳。
+
+    就绪判据（必须同时成立，且在同一轮探测内取值）：
+    1. 已初始化：运行时房间存在、`state != INIT`、且**已有消息**（首条系统开场消息落库）
+    2. `state == IDLE`
+    3. `current_turn_agent_id is None`
+    4. 房间没有 PENDING / RUNNING 的 `schedule_jobs`（房间类任务取不出 `room_id` 时
+       按「无法证明空闲」处理，宁可超时也不假 idle）
+    外加 `message_count >= min_messages`。
+
+    Query:
+        timeout_ms：最长等待毫秒数，默认 15000，服务端夹到 [0, 30000] 并回显生效值
+        min_messages：消息数达到该值才算就绪，默认 0
+
+    返回 200：`status` 为 `idle` 或 `timeout` —— 超时**也用 200**，
+    用字段区分而不是 4xx，否则客户端会把「等待超时」当错误重试。
+    """
+
+    async def get(self, team_id_str: str, room_id_str: str) -> None:
+        team_id = int(team_id_str)
+        room_id = int(room_id_str)
+        assertUtil.assertNotNull(
+            await gtTeamManager.get_team_by_id(team_id),
+            error_message=f"Team ID '{team_id}' not found",
+            error_code="team_not_found",
+        )
+        await _get_team_room_or_404(team_id, room_id)
+
+        timeout_ms = _parse_wait_idle_timeout_ms(self.get_query_argument("timeout_ms", None))
+        min_messages = _parse_wait_idle_min_messages(self.get_query_argument("min_messages", None))
+
+        started_at = time.monotonic()
+        deadline = started_at + timeout_ms / 1000.0
+
+        snapshot = await _probe_room_idle(room_id, min_messages)
+        while not snapshot["idle"]:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            # 必须 await：route.py 是 tornado 单 IOLoop，time.sleep 会把整个后端阻塞到超时
+            await asyncio.sleep(min(_WAIT_IDLE_POLL_INTERVAL_S, remaining))
+            snapshot = await _probe_room_idle(room_id, min_messages)
+
+        self.return_json({
+            "status": "idle" if snapshot["idle"] else "timeout",
+            "state": snapshot["state"],
+            "initialized": snapshot["initialized"],
+            "current_turn_agent_id": snapshot["current_turn_agent_id"],
+            "message_count": snapshot["message_count"],
+            "has_unfinished_job": snapshot["has_unfinished_job"],
+            "timeout_ms": timeout_ms,
+            "waited_ms": int((time.monotonic() - started_at) * 1000),
+            "test_only": True,
+        })
 
 
 class TeamRoomModifyHandler(BaseHandler):

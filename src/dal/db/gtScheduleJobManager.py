@@ -48,6 +48,64 @@ async def has_pending_room_job(
     return any(job.task_data.get("room_id") == room_id for job in jobs)
 
 
+def job_room_id(job: GtScheduleJob) -> int | None:
+    """从 `task_data` 里取出该 job 所属的房间 id；不含房间信息时返回 None。
+
+    房间信息在 JSON 的 `task_data["room_id"]`（`schedule_jobs` 没有 room_id 列）。
+    取值做 **int 容错**：历史数据 / 手工写入可能是字符串 `"12"`，直接与 int 比较会漏判，
+    而「漏判」在这里等价于「假 idle」，正是这个函数最不能犯的错。
+    非数字或缺失一律视为「与任何房间无关」，不参与房间维度判定（如 `TODO_TASK`
+    只有 `agent_task_id`）。
+    """
+    raw = (job.task_data or {}).get("room_id")
+    if raw is None:
+        return None
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+#: 「按房间归属」的任务类型。只有这类任务的 `task_data` 里**必须**带 `room_id`；
+#: 其余类型（如 `TODO_TASK` 只带 `agent_task_id`）与房间无关，不参与房间维度判定。
+_ROOM_SCOPED_JOB_TYPES = (ScheduleJobType.ROOM_MESSAGE,)
+
+
+async def has_unfinished_room_job(room_id: int) -> bool:
+    """检查房间是否存在未完成（PENDING / RUNNING）的调度任务。
+
+    与 `has_pending_room_job` 的区别：那个按 **agent** 维度查 PENDING，
+    这里是按 **room** 维度查「还没被消费完」的任务（含已在执行的 RUNNING）。
+    用途是 `wait_idle` 判定「房间确实停下来了」：只看房间状态 IDLE 不够——
+    消息入库到 job 被消费之间存在「状态已回 IDLE、job 还在队列里」的空隙。
+
+    **退化方向必须是「宁可超时，不可假 idle」**：房间类任务（`ROOM_MESSAGE`）如果
+    `task_data` 里取不到 `room_id`（字段改名、脏数据），一律按**无法证明空闲**返回
+    True。否则哪天字段改名，本函数会静默退化成「永远空闲」，把 flaky 藏回去而不是
+    暴露出来。反过来，与房间无关的任务类型（`TODO_TASK` 等）按定义被排除，
+    不算误判——它们本来就不描述房间回合。
+
+    成本：取回 PENDING/RUNNING 候选行后在内存按房间过滤（`schedule_jobs` 无 room_id 列，
+    与既有实现同款）。实测最坏（全扫、未命中）5k/20k/50k 候选行 ≈ 0.7 / 2.7 / 7.0 ms
+    （sqlite+json 代理测量，不含 ORM 开销）。
+    """
+    jobs = await (
+        GtScheduleJob
+        .select()
+        .where(
+            GtScheduleJob.status.in_([ScheduleJobStatus.PENDING, ScheduleJobStatus.RUNNING]),  # type: ignore[attr-defined]
+        )
+        .aio_execute()
+    )
+    for job in jobs:
+        if job.job_type not in _ROOM_SCOPED_JOB_TYPES:
+            continue
+        parsed_room_id = job_room_id(job)
+        if parsed_room_id is None or parsed_room_id == room_id:
+            return True   # 取不出房间 ⇒ 无法证明本房间空闲，按忙碌处理
+    return False
+
+
 async def get_first_unfinished_job(agent_id: int) -> GtScheduleJob | None:
     """获取 Agent 最早的未完成调度任务，按优先级排序。
 

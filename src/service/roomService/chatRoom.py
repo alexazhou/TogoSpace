@@ -48,6 +48,15 @@ class ChatRoom:
         return self._scheduler.state
 
     @property
+    def current_turn_agent_id(self) -> int | None:
+        """当前发言人 Agent ID；房间不在 SCHEDULING 时为 None。
+
+        与 `to_dict()["current_turn_agent_id"]` 同源（同一 `_build_current_turn_agent_id`），
+        单列一个属性是为了让「等房间空闲」这类高频探测不必每次构造整个 dict（#491）。
+        """
+        return self._build_current_turn_agent_id()
+
+    @property
     def _state(self) -> RoomState:
         return self._scheduler.state
 

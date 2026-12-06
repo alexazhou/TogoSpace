@@ -109,3 +109,92 @@ async def test_empty_input_returns_empty_set_without_query(job_db):
     await _seed([(1, ScheduleJobStatus.PENDING)])
 
     assert await gtScheduleJobManager.get_agent_ids_with_unfinished_jobs([]) == set()
+
+
+# ── #491：`has_unfinished_room_job` / `job_room_id`（wait_idle 的判据数据源）──
+#
+# 这两个函数的错法都很安静：漏判 ⇒ `wait_idle` 返回「假 idle」⇒ #446 那条
+# 「断言房间第 N 条消息」的 flaky 原样复发，而且表现为「偶尔还红」。
+# 所以必须真跑 SQL，覆盖：int / 字符串 room_id、缺失 room_id、别的房间、
+# 以及只有 COMPLETED 时不得误判为未完成。
+
+
+async def test_room_job_detected_for_int_and_string_room_id(job_db):
+    """int 与字符串两种写法都必须命中：`"7"` 漏判就是假 idle。"""
+    await GtScheduleJob.aio_create(
+        agent_id=1, job_type=ScheduleJobType.ROOM_MESSAGE, task_data={"room_id": 7},
+        status=ScheduleJobStatus.PENDING,
+    )
+    await GtScheduleJob.aio_create(
+        agent_id=2, job_type=ScheduleJobType.ROOM_MESSAGE, task_data={"room_id": "8"},
+        status=ScheduleJobStatus.RUNNING,
+    )
+
+    assert await gtScheduleJobManager.has_unfinished_room_job(7) is True
+    assert await gtScheduleJobManager.has_unfinished_room_job(8) is True
+
+
+async def test_room_job_not_detected_for_other_room(job_db):
+    """别的房间的任务不得算到本房间头上。"""
+    await GtScheduleJob.aio_create(
+        agent_id=1, job_type=ScheduleJobType.ROOM_MESSAGE, task_data={"room_id": 11},
+        status=ScheduleJobStatus.PENDING,
+    )
+
+    assert await gtScheduleJobManager.has_unfinished_room_job(11) is True
+    assert await gtScheduleJobManager.has_unfinished_room_job(12) is False
+
+
+async def test_room_scoped_job_without_room_id_is_treated_as_busy(job_db):
+    """**fail-safe**：房间类任务取不到 `room_id` ⇒ 按「无法证明空闲」处理，不得返回空闲。
+
+    退化方向必须是「宁可超时，不可假 idle」：`schedule_jobs` 没有 room_id 列，房间信息
+    在 `task_data["room_id"]`；哪天这个字段改名/写脏，若这里判成「没有本房间的 job」，
+    `wait_idle` 会静默退化成「永远 idle」，把 flaky 藏回去而不是暴露出来。
+    """
+    await GtScheduleJob.aio_create(
+        agent_id=1, job_type=ScheduleJobType.ROOM_MESSAGE,
+        task_data={"roomId": 7},   # 故意写错字段名
+        status=ScheduleJobStatus.PENDING,
+    )
+
+    assert await gtScheduleJobManager.has_unfinished_room_job(7) is True
+    assert await gtScheduleJobManager.has_unfinished_room_job(8) is True
+
+
+async def test_non_room_scoped_job_is_ignored(job_db):
+    """`TODO_TASK` 天生不含 room_id（只有 `agent_task_id`）⇒ 与房间判定无关，不算误判。"""
+    await GtScheduleJob.aio_create(
+        agent_id=1, job_type=ScheduleJobType.TODO_TASK, task_data={"agent_task_id": 99},
+        status=ScheduleJobStatus.PENDING,
+    )
+
+    assert await gtScheduleJobManager.has_unfinished_room_job(1) is False
+
+
+async def test_room_job_ignores_finished_statuses(job_db):
+    """只剩 COMPLETED / CANCELLED / FAILED 时房间算「已停」：FAILED 不再有消费者会跑。"""
+    for agent_id, status in (
+        (1, ScheduleJobStatus.COMPLETED),
+        (2, ScheduleJobStatus.CANCELLED),
+        (3, ScheduleJobStatus.FAILED),
+    ):
+        await GtScheduleJob.aio_create(
+            agent_id=agent_id, job_type=ScheduleJobType.ROOM_MESSAGE,
+            task_data={"room_id": 21}, status=status,
+        )
+
+    assert await gtScheduleJobManager.has_unfinished_room_job(21) is False
+
+
+def test_job_room_id_tolerates_dirty_task_data():
+    """`job_room_id` 对脏数据只返回 None，不抛异常（它跑在每次轮询的热路径上）。"""
+    def _job(task_data):  # 只用到 `task_data` 字段
+        return GtScheduleJob(agent_id=1, task_data=task_data)
+
+    assert gtScheduleJobManager.job_room_id(_job({"room_id": 5})) == 5
+    assert gtScheduleJobManager.job_room_id(_job({"room_id": "5"})) == 5
+    assert gtScheduleJobManager.job_room_id(_job({"room_id": None})) is None
+    assert gtScheduleJobManager.job_room_id(_job({"room_id": "abc"})) is None
+    assert gtScheduleJobManager.job_room_id(_job({})) is None
+    assert gtScheduleJobManager.job_room_id(_job(None)) is None
