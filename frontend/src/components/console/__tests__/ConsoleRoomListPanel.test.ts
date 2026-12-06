@@ -84,11 +84,11 @@ describe('ConsoleRoomListPanel 置顶标记收敛（#475）', () => {
     expect(actions.find('[data-testid="room-pin-unpin"]').exists()).toBe(true);
     expect(actions.find('[data-testid="room-pin-move-up"]').exists()).toBe(true);
     expect(actions.find('[data-testid="room-pin-move-down"]').exists()).toBe(true);
-    // 顺序固定为「上移 → 下移 → 取消置顶」：先调顺序，破坏性动作放最右
+    // 顺序固定为「取消置顶 → 上移 → 下移」：拔钉紧挨着收起态那枚图钉，原地换形，视线不用横跳
     expect(actions.findAll('.room-pin-action').map((el) => el.attributes('data-testid'))).toEqual([
+      'room-pin-unpin',
       'room-pin-move-up',
       'room-pin-move-down',
-      'room-pin-unpin',
     ]);
   });
 

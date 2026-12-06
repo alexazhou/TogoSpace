@@ -324,20 +324,13 @@ function handleMovePin(room: RoomState, delta: number): void {
                 <div class="room-head">
                   <div class="room-title">
                     <strong>{{ i18nText(room.i18n, 'display_name', room.room_name) }}</strong>
-                    <span
-                      v-if="privateRoomAgent(room) && (privateRoomAgent(room)!.status === 'active' || privateRoomAgent(room)!.status === 'failed')"
-                      class="room-avatar-status"
-                      :class="`status-${privateRoomAgent(room)!.status}`"
-                    ></span>
-                    <span v-if="isDeptRoom(room)" class="room-tag room-tag-dept">
-                      <span class="room-tag-dept__label">{{ t('room.deptGroup') }}</span>
-                    </span>
-                  </div>
-                  <!-- #475：置顶入口与标记合并成一个 cluster。
+                    <!-- #475：置顶入口与标记合并成一个 cluster，紧跟在房间名后面 —— 图钉是这个名字
+                         的状态标记，放在行尾（时间戳旁边）会被读成另一条信息。状态圆点排在图钉之后：
+                         图钉答「这个名字被钉住了吗」，圆点答「这个房间现在跑得怎么样」，先身份后状态。
                          原来的结构是「`room-pin-mark`（带框图钉）+ 常驻 ↑↓ + `room-pin-toggle`（第二个图钉）」，
                          一行里出现两枚图钉、四个置顶元素。现在：
                          - 未置顶：只有一个「置顶」入口（hover/聚焦出现，行为与 #465 一致）；
-                         - 已置顶：只有一枚无边框图钉（人被钉住的语义色），hover/聚焦到它才展开
+                         - 已置顶：只有一枚无边框图钉，hover/聚焦到它才展开
                            「取消置顶 / 上移 / 下移」三个同风格操作，移开恢复单图标。 -->
                     <span
                       v-if="!isPinned(room)"
@@ -381,10 +374,35 @@ function handleMovePin(room: RoomState, delta: number): void {
                           />
                         </svg>
                       </span>
-                      <!-- 展开态：上移 / 下移 / 取消置顶。三者同一套尺寸与色板，不再「灰箭头 + 金图钉」混搭。
-                           顺序按使用频率和代价排：先调顺序（可逆、hover 过来多半是想挪位置），
-                           把「取消置顶」这种一次性、会丢状态的动作用放最右，避免误触。 -->
+                      <!-- 展开态：取消置顶 / 上移 / 下移。三者同一套尺寸与色板，不再「灰箭头 + 金图钉」混搭。
+                           顺序：取消置顶放最左 —— 它就是收起态那枚图钉换个样子，展开时原地变成可点的「拔钉」，
+                           视线不用横跳；上移 / 下移 是调顺序，排在后面。 -->
                       <span class="room-pin-actions" data-testid="room-pin-actions">
+                        <span
+                          class="room-pin-action"
+                          role="button"
+                          tabindex="0"
+                          :title="t('room.unpinRoom')"
+                          :aria-label="t('room.unpinRoom')"
+                          data-testid="room-pin-unpin"
+                          @click.stop="handleTogglePin(room)"
+                          @keydown.enter.stop.prevent="handleTogglePin(room)"
+                          @keydown.space.stop.prevent="handleTogglePin(room)"
+                        >
+                          <svg viewBox="0 0 24 24" aria-hidden="true">
+                            <path
+                              fill="currentColor"
+                              d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3Z"
+                            />
+                            <path
+                              d="M4 3.6L20.4 20"
+                              fill="none"
+                              stroke="currentColor"
+                              stroke-width="2"
+                              stroke-linecap="round"
+                            />
+                          </svg>
+                        </span>
                         <span
                           class="room-pin-action"
                           :class="{ 'is-disabled': !canMoveUp(room) }"
@@ -419,33 +437,17 @@ function handleMovePin(room: RoomState, delta: number): void {
                             <path fill="currentColor" d="M12 20l-7-8.5h4.4V4h5.2v7.5H19L12 20Z" />
                           </svg>
                         </span>
-                        <span
-                          class="room-pin-action"
-                          role="button"
-                          tabindex="0"
-                          :title="t('room.unpinRoom')"
-                          :aria-label="t('room.unpinRoom')"
-                          data-testid="room-pin-unpin"
-                          @click.stop="handleTogglePin(room)"
-                          @keydown.enter.stop.prevent="handleTogglePin(room)"
-                          @keydown.space.stop.prevent="handleTogglePin(room)"
-                        >
-                          <svg viewBox="0 0 24 24" aria-hidden="true">
-                            <path
-                              fill="currentColor"
-                              d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3Z"
-                            />
-                            <path
-                              d="M4 3.6L20.4 20"
-                              fill="none"
-                              stroke="currentColor"
-                              stroke-width="2"
-                              stroke-linecap="round"
-                            />
-                          </svg>
-                        </span>
                       </span>
                     </div>
+                    <span
+                      v-if="privateRoomAgent(room) && (privateRoomAgent(room)!.status === 'active' || privateRoomAgent(room)!.status === 'failed')"
+                      class="room-avatar-status"
+                      :class="`status-${privateRoomAgent(room)!.status}`"
+                    ></span>
+                    <span v-if="isDeptRoom(room)" class="room-tag room-tag-dept">
+                      <span class="room-tag-dept__label">{{ t('room.deptGroup') }}</span>
+                    </span>
+                  </div>
                   <div v-if="formatRoomListTime(room.last_message_time) || room.unread > 0" class="room-head-right">
                     <span v-if="formatRoomListTime(room.last_message_time)" class="room-time">
                       {{ formatRoomListTime(room.last_message_time) }}
@@ -910,7 +912,10 @@ function handleMovePin(room: RoomState, delta: number): void {
 /* #475 置顶标记：一枚**无边框、无底色**的图钉（原来带圆角方框 + 底色的那个已被 Operator 否掉）。
    颜色走中性灰（`--text-secondary`，与时间戳、未置顶时的置顶入口同一级），
    整条置顶区不出现任何彩色 —— 「已置顶」靠图钉本身表意，不靠颜色强调。
-   视觉重量与同行的状态圆点、时间戳相当，不再为「可点」造一个框：可点区域由外层的 cluster 承担。 */
+   视觉重量与同行的状态圆点、时间戳相当，不再为「可点」造一个框：可点区域由外层的 cluster 承担。
+
+   图形斜 45°：正视图钉（针尖朝正下方）看着像一枚「向上」的箭头，跟紧挨着的上移/下移混在一起；
+   转成斜插进桌面的样子后，一眼就读出「被钉住了」。 */
 .room-pin-mark {
   display: inline-flex;
   align-items: center;
@@ -923,8 +928,9 @@ function handleMovePin(room: RoomState, delta: number): void {
 }
 
 .room-pin-mark svg {
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
+  transform: rotate(45deg);
 }
 
 /* 已置顶房间的置顶区：收起态只有上面那枚图钉，hover / 键盘聚焦时换成三个操作。
@@ -936,6 +942,12 @@ function handleMovePin(room: RoomState, delta: number): void {
   align-items: center;
   flex: 0 0 auto;
   height: 20px;
+  /* 图标本体 12px，热区 18~20px，盒子两侧各余 3~4px 空白；再叠上 `.room-title` 的
+     5px gap，视觉间距就变成 8~9px 了。往回缩 6px 抵掉这段 padding，让图钉真正贴着名字。 */
+  margin-left: -6px;
+  /* 右侧同理：标记盒子里 12px 图标居中留出的 3px 空白 + `.room-title` 的 5px gap，
+     会让图钉和后面那颗状态圆点隔出 8px，比「名字→图钉」「名字→圆点」都宽。往回缩 3px 拉平。 */
+  margin-right: -3px;
   border-radius: 6px;
   outline: none;
 }
@@ -944,11 +956,17 @@ function handleMovePin(room: RoomState, delta: number): void {
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--text-secondary) 45%, transparent 55%);
 }
 
-/* 展开态默认不占位：收起时宽度就是一枚图钉，列表常态不变吵。 */
+/* 展开态收起时宽度为 0：常态只占一枚图钉，列表不吵。
+   不用 display 切换，是因为置顶标记后面紧跟状态圆点 —— display 一换，整行会在 hover 的瞬间
+   跳位；用 max-width + overflow 收起，圆点是平滑滑开的，视线跟得上。 */
 .room-pin-actions {
-  display: none;
+  display: inline-flex;
   align-items: center;
   gap: 2px;
+  max-width: 0;
+  overflow: hidden;
+  opacity: 0;
+  transition: max-width 140ms ease, opacity 120ms ease;
 }
 
 .room-pin-cluster:hover .room-pin-mark,
@@ -958,7 +976,8 @@ function handleMovePin(room: RoomState, delta: number): void {
 
 .room-pin-cluster:hover .room-pin-actions,
 .room-pin-cluster:focus-within .room-pin-actions {
-  display: inline-flex;
+  max-width: 64px;
+  opacity: 1;
 }
 
 /* 三个操作同一套尺寸与色板：不再「灰色细箭头 + 金色图钉」混搭（Operator 明确点名观感割裂）。
@@ -998,29 +1017,40 @@ function handleMovePin(room: RoomState, delta: number): void {
   pointer-events: none;
 }
 
-/* 未置顶房间的「置顶」入口：#465 行为不变 —— 平时不占视觉，指针进入卡片或键盘聚焦时出现。 */
+/* 未置顶房间的「置顶」入口：#465 行为不变 —— 指针进入卡片或键盘聚焦时出现。
+   但它夹在房间名和状态圆点之间，静止时必须不占位：宽度 0、负 margin 抵掉 `.room-title` 的 gap，
+   圆点才会贴着名字。hover / 聚焦时展开成热区，圆点平滑右移，而不是被永久推开 18px。
+   展开后的 18px 与已置顶的标记同宽同偏移，钉上 / 取消置顶时图标不左右跳。 */
 .room-pin-toggle {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   flex: 0 0 auto;
-  width: 20px;
+  width: 0;
   height: 20px;
+  margin-left: -6px;
+  overflow: hidden;
   border-radius: 6px;
   color: var(--text-secondary);
   opacity: 0;
   cursor: pointer;
-  transition: opacity 120ms ease, color 120ms ease, background 120ms ease;
+  transition: width 140ms ease, margin-right 140ms ease, opacity 120ms ease, color 120ms ease,
+    background 120ms ease;
 }
 
 .room-pin-toggle svg {
-  width: 13px;
-  height: 13px;
+  width: 12px;
+  height: 12px;
+  /* 与已置顶的标记同一姿态，钉上前后的图标不换形。 */
+  transform: rotate(45deg);
 }
 
 .room-card:hover .room-pin-toggle,
 .room-card:focus-visible .room-pin-toggle,
 .room-pin-toggle:focus-visible {
+  width: 18px;
+  /* 与已置顶的标记同一套左右间距：展开后图钉到圆点也是 5px，不随状态变宽变窄。 */
+  margin-right: -3px;
   opacity: 1;
 }
 
@@ -1034,7 +1064,8 @@ function handleMovePin(room: RoomState, delta: number): void {
 @media (prefers-reduced-motion: reduce) {
   .room-pin-toggle,
   .room-pin-mark,
-  .room-pin-action {
+  .room-pin-action,
+  .room-pin-actions {
     transition: none;
   }
 }
