@@ -8,12 +8,54 @@
  * 3) 交互按原生 App 的手感来：禁双击缩放延迟、禁 tap 高亮、overscroll 不外溢。
  */
 
+/* 手机端自己的颜色锚点挂在 :root（= html）而不是 body：
+ * html 自己也要用 `--mx-page-bg` 当底色，而自定义属性只在「定义它的元素及其后代」上可见，
+ * 挂在 body 上时 html 取不到值（`var()` 在 html 上是无效值 → 计算值 transparent）。
+ * 根元素的底色在 iOS 上就是状态栏 / 底部工具栏背后那一条的颜色，取不到值就会露出 PC 的灰。
+ * 挂到 :root 后 html 与 body 同色，状态栏那条和内容区才连成一片。 */
+:root {
+  /* 顶到刘海下沿：页面自身负责 padding，这里给出可用的安全区变量 */
+  --mx-safe-top: env(safe-area-inset-top, 0px);
+  --mx-safe-bottom: env(safe-area-inset-bottom, 0px);
+  /* 列表行之间的分割线色（设计稿取样，不用 PC 的 `--border-subtle`）：
+     浅色版设计稿取样 #dfe3e6（比 PC token #ebebeb 暗一档，通栏列表要靠它分出行）；
+     深色版设计稿底色比我们的深色底浅一档，直接抄它的 #292d38 会偏亮，
+     按「与底色同样的相对对比度（≈1.34:1）」换算成 #242b38。 */
+  --mx-row-divider: #dfe3e6;
+  /* 页面/列表底色：设计稿浅色版是**纯白**（不是 PC 的 #f2f2f2），深色版 #070e18。
+     不用 PC 的 `--surface-page`——PC 的浅色底偏灰，通栏行铺上去整页是灰的，
+     和参考图"白底 + 细分割线"的观感差很远。 */
+  --mx-page-bg: #ffffff;
+  /* 选中行：设计稿是**内缩约 7px 的圆角淡蓝卡片**（#eaf4fe），不是通栏染色。 */
+  --mx-row-selected-bg: #eaf4fe;
+}
+
+:root[data-theme='dark'] {
+  --mx-row-divider: #242b38;
+  --mx-page-bg: #070e18;
+  --mx-row-selected-bg: #28303b;
+}
+
+/* 把**根元素**的背景压成页面纯色。
+ * tokens.css 给 PC 在 `:root` 上画了「环境光斑 + 上浅下深的渐变」整页底，权重还不低：
+ * `:root` = (0,1,0) 压得住 `html`(0,0,1)，浅色主题那条 `:root[data-theme='light']` 更是 (0,2,0)。
+ * 只改 `html` 选择器是**盖不住**的（实测 computed background-color 仍是 transparent，
+ * 渐变照样画到 canvas 上）。手机端不套 PC 的装饰底，所以这里用同级/更高权重的选择器覆盖，
+ * 靠「mobile.css 在 tokens.css 之后引入」胜出。否则状态栏、底部工具栏背后
+ * （以及任何没被 .mx-page 铺满的地方）会露出 PC 的灰渐变。 */
+:root,
+:root[data-theme='light'],
+:root[data-theme='dark'] {
+  background: var(--mx-page-bg);
+}
+
 html,
 body {
   height: 100%;
   margin: 0;
   padding: 0;
-  background: var(--surface-page);
+  /* 与 .mx-page 同一底色：iOS 上这条就是状态栏 / 底部工具栏背后那层的颜色 */
+  background: var(--mx-page-bg);
   color: var(--text-primary);
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Noto Sans CJK SC',
     'Microsoft YaHei', sans-serif;
@@ -28,12 +70,6 @@ body {
   height: 100%;
 }
 
-body {
-  /* 顶到刘海下沿：页面自身负责 padding，这里给出可用的安全区变量 */
-  --mx-safe-top: env(safe-area-inset-top, 0px);
-  --mx-safe-bottom: env(safe-area-inset-bottom, 0px);
-}
-
 /* ---------- 页面骨架 ---------- */
 
 .mx-page {
@@ -41,7 +77,7 @@ body {
   flex: 1 1 auto;
   flex-direction: column;
   min-height: 0;
-  background: var(--surface-page);
+  background: var(--mx-page-bg);
 }
 
 .mx-page--detail {

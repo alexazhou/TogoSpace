@@ -98,7 +98,8 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: center;
   padding: 24px;
-  background: var(--surface-page);
+  /* 盖在页面上的加载/报错层用页面底色，否则会先闪一屏 PC 灰（#f2f2f2） */
+  background: var(--mx-page-bg);
   color: var(--text-secondary);
   font-size: 0.92rem;
   text-align: center;

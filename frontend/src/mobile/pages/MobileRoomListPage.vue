@@ -5,6 +5,7 @@ import { useRouter } from 'vue-router';
 import MobileNewRoomSheet from '../components/MobileNewRoomSheet.vue';
 import MobileRoomRow from '../components/MobileRoomRow.vue';
 import MobileTopBar from '../components/MobileTopBar.vue';
+import { useLastOpenedRoom } from '../composables/useLastOpenedRoom';
 import { useMobileRuntime } from '../composables/useMobileRuntime';
 import { useTeamAgents, useTeamRooms } from '../../realtime/selectors';
 import { loadTeamRooms } from '../../realtime/runtimeActions';
@@ -51,21 +52,23 @@ const searching = computed(() => normalizedQuery.value.length > 0);
 
 /**
  * 刚打开的会话：列表 ↔ 聊天之间来回时高亮该行（对应设计稿里首行的选中底色）。
- * 只存在内存里，刷新页面后没有"当前会话"语义，也就不高亮——不落盘、不伪造状态。
+ * **状态在模块作用域**（见 `useLastOpenedRoom`）——列表页从聊天页 back 回来会重新挂载，
+ * 放组件 ref 里会归零、高亮永远不出现（#492 李哥实测钉死）。
+ * 整页刷新后仍清空：没有「当前会话」语义就不高亮，不落盘、不伪造。
  */
-const lastOpenedRoomId = ref<number | null>(null);
+const { lastOpenedRoomId, markRoomOpened, clearLastOpenedRoom } = useLastOpenedRoom();
 
 const sheetOpen = ref(false);
 
 const teamAgents = computed(() => agents.value.filter((agent) => typeof agent.id === 'number' && agent.id > 0));
 
 function openRoom(room: RoomState): void {
-  lastOpenedRoomId.value = room.room_id;
+  markRoomOpened(room.room_id);
   void router.push({ name: 'mobile-chat', params: { roomId: String(room.room_id) } });
 }
 
 async function onTeamSwitch(nextTeamId: number): Promise<void> {
-  lastOpenedRoomId.value = null;
+  clearLastOpenedRoom();
   await switchTeam(nextTeamId);
 }
 
@@ -140,5 +143,37 @@ function rowActive(room: RoomState): boolean {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+/* 行间 1px 分割线（设计稿要点 1；色值见 `styles/mobile.css` 的 `--mx-row-divider`）。
+ *
+ * 两条容易踩的坑，都按实测钉住了：
+ * 1. **不能写在 `.mx-row` 上**：`<li><button class="mx-row">` 里 `.mx-row` 是每个 li 的
+ *    唯一子元素，行上任何 `:last-child` 都会命中全部行（= 一条线都不显示）；放 `<li>` 上才对。
+ * 2. **左侧要内缩到文字列**：设计稿实测分割线从 x=108 设计 px 起（≈87 CSS px），
+ *    正好等于 左内边距16 + 头像58 + 间距14 = 88px，也就是"线从文字列开始、不穿过头像"。
+ *    所以用 li 的 `::after` 画线（绝对定位，不影响行高）：left 88px、right 0。
+ */
+.mx-rooms > li {
+  position: relative;
+}
+
+.mx-rooms > li::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 88px;
+  height: 1px;
+  background: var(--mx-row-divider);
+}
+
+.mx-rooms > li:last-child::after {
+  display: none;
+}
+
+/* 选中行是卡片（内缩 + 圆角），它自己就是分隔符，不画细线。 */
+.mx-rooms > li:has(.mx-row--active)::after {
+  display: none;
 }
 </style>

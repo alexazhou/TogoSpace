@@ -186,16 +186,21 @@ function avatarUrl(agent: AgentInfo): string {
 </template>
 
 <style scoped>
-/* 通栏行：没有卡片边框和圆角，只用 1px 分割线与相邻行分开（设计稿要点 1）。 */
+/* 通栏行：没有卡片边框和圆角，只用 1px 分割线与相邻行分开（设计稿要点 1）。
+ *
+ * 尺寸全部按设计稿实测换算（`docs/design/2026-12-06-mobile-ui-redesign/mobile_ui_light_concept.jpg`，
+ * 屏幕内容宽 490px ↔ 393 CSS px ⇒ 1 CSS px = 1.2468 设计 px）：
+ *   行距 102px→82、头像直径 73px→58、头像左内边距 19px→15、头像-文字间距 18px→14、
+ *   标题字高 18px→14.4（⇒ 17px 字号）、摘要字高 16px→12.8（⇒ 15px 字号）。
+ */
 .mx-row {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
   width: 100%;
-  min-height: 68px;
-  padding: 11px 16px;
+  min-height: 82px;
+  padding: 12px 16px;
   border: 0;
-  border-bottom: 1px solid var(--border-subtle);
   background: transparent;
   color: inherit;
   font-family: inherit;
@@ -204,24 +209,30 @@ function avatarUrl(agent: AgentInfo): string {
   transition: background 0.12s ease;
 }
 
-.mx-row:last-child {
-  border-bottom: 0;
-}
+/* 行与行之间的分割线由列表容器的 `<li>` 负责（见 `MobileRoomListPage` 的 `.mx-rooms > li`）：
+   写在这里的 `:last-child` 会命中**每一行**，因为 `.mx-row` 在各自的 `<li>` 里恒为唯一子元素。 */
 
 .mx-row:active {
   background: var(--surface-panel-muted);
 }
 
-/* 选中行：设计稿用淡蓝底（浅色版）/ 稍亮的深底（深色版），靠 token 自动跟随主题。 */
+/* 选中行（设计稿首行那种）：**内缩约 7px 的圆角卡片 + 淡蓝底**，
+   不是通栏染色——设计稿实测 x 内缩 9 设计 px（≈7 CSS px）、圆角 ≈16 CSS px、
+   底色 #eaf4fe（浅色）/ #28303b（深色）。 */
 .mx-row--active {
-  background: color-mix(in srgb, var(--interactive-selected) 22%, transparent);
+  /* 不能写 `width: auto`：行内是 nowrap 的摘要，shrink-to-fit 会把按钮撑到内容宽度
+     （实测 11394px，右侧时间/未读直接被推出屏幕）。按可用宽度减两侧 7px 内缩。 */
+  width: calc(100% - 14px);
+  margin: 0 7px;
+  border-radius: 16px;
+  background: var(--mx-row-selected-bg);
 }
 
 .mx-row__avatar {
   position: relative;
   flex: 0 0 auto;
-  width: 46px;
-  height: 46px;
+  width: 58px;
+  height: 58px;
   border-radius: 50%;
   overflow: visible;
 }
@@ -273,15 +284,17 @@ function avatarUrl(agent: AgentInfo): string {
   object-fit: cover;
 }
 
-/* 状态点：贴头像右下角，描边用页面底色把点从头像上「抠」出来。 */
+/* 状态点：贴头像右下角，描边用**行底色**把点从头像上「抠」出来。
+ * 底色必须是 `--mx-page-bg`（页面白/深底）——用 PC 的 `--surface-page` 会在白底行上
+ * 画出一圈 #f2f2f2 灰边。选中行是 #eaf4fe 卡片，两者差一点点，这里按页面底色取。 */
 .mx-row__dot {
   position: absolute;
   right: -1px;
   bottom: -1px;
-  width: 11px;
-  height: 11px;
+  width: 13px;
+  height: 13px;
   border-radius: 50%;
-  border: 2px solid var(--surface-page);
+  border: 2px solid var(--mx-page-bg);
 }
 
 .mx-row__dot--active {
@@ -309,7 +322,7 @@ function avatarUrl(agent: AgentInfo): string {
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: 3px;
+  gap: 4px;
   min-width: 0;
 }
 
@@ -323,7 +336,7 @@ function avatarUrl(agent: AgentInfo): string {
 .mx-row__name {
   overflow: hidden;
   color: var(--text-primary);
-  font-size: 1rem;
+  font-size: 1.0625rem; /* 17px */
   font-weight: 600;
   letter-spacing: 0.01em;
   text-overflow: ellipsis;
@@ -352,7 +365,7 @@ function avatarUrl(agent: AgentInfo): string {
   flex: 0 0 auto;
   margin-left: auto;
   color: var(--text-tertiary);
-  font-size: 0.72rem;
+  font-size: 0.75rem; /* 12px */
   white-space: nowrap;
 }
 
@@ -367,7 +380,7 @@ function avatarUrl(agent: AgentInfo): string {
   flex: 1 1 auto;
   overflow: hidden;
   color: var(--text-secondary);
-  font-size: 0.84rem;
+  font-size: 0.9375rem; /* 15px */
   text-overflow: ellipsis;
   white-space: nowrap;
 }
