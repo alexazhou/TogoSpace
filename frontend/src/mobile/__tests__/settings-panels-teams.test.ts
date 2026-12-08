@@ -97,7 +97,15 @@ function detail(id: number, name: string, extra: Partial<TeamDetail> = {}): Team
 beforeEach(() => {
   vi.clearAllMocks();
   teamsRef.value = [team(1, 'Alpha', true), team(2, 'Beta', false)];
-  getTeamDetail.mockResolvedValue(detail(1, 'Alpha', { config: { slogan: '老口号', rules: '老规则', keep_me: 'x' } }));
+  getTeamDetail.mockResolvedValue(detail(1, 'Alpha', {
+    config: {
+      slogan: '老口号',
+      rules: '老规则',
+      keep_me: 'x',
+      // 嵌套对象：浅合并也必须整块留住（验收人要求的加强断言）
+      nested_extra: { a: 1, b: { c: 2 } },
+    },
+  }));
   getAgentsByTeamId.mockResolvedValue([]);
   getDeptTree.mockResolvedValue(null);
   getRoleTemplates.mockResolvedValue([]);
@@ -161,6 +169,8 @@ describe('#512 设置面板 · 团队管理（详情与信息保存）', () => {
     // 关键：原有但表单没碰的键必须还在
     expect(payload.config.keep_me).toBe('x');
     expect(payload.config.rules).toBe('老规则');
+    // 嵌套对象也要整块留住（浅合并的典型破法：把嵌套键替换成 undefined / 空对象）
+    expect(payload.config.nested_extra).toEqual({ a: 1, b: { c: 2 } });
   });
 
   it('没有改动时保存按钮禁用；改动后可用，重置可退回', async () => {

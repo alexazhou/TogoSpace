@@ -117,7 +117,6 @@ async function disableTeamForEdit(): Promise<void> {
   if (enablingPending.value) {
     return;
   }
-  closeConfirmDialog();
   enablingPending.value = true;
   try {
     await setTeamEnabled(props.teamId, false);
@@ -136,8 +135,13 @@ function onAction(key: string): void {
 }
 
 function onConfirm(): void {
-  // composable 的 confirmDangerAction 会按 action.type 走：disable-team / cancel-edit / remove-member …
-  if (confirmState.value.action && confirmState.value.action.type === 'disable-team') {
+  const action = confirmState.value.action;
+  // composable 的 confirmDangerAction 会按 action.type 走：disable-team / cancel-edit / remove-member。
+  // 「停用后自动进入编辑态」依赖它内部置位的 `pendingEditAfterDisable` —— 所以这条路径
+  // **必须先走 confirmDangerAction**，再自己调接口；绕过它会变成「停用了但没进编辑态，
+  // 用户得再点一次编辑」。
+  if (action && action.type === 'disable-team') {
+    confirmDangerAction();
     void disableTeamForEdit();
     return;
   }
