@@ -30,7 +30,9 @@ import ThemePresetPicker from '../components/settings/ThemePresetPicker.vue';
 // #512：对齐 PC 设置分区（每批新增的面板都在这里挂上）
 import AdvancedPanel from '../components/settings/panels/AdvancedPanel.vue';
 import MaintenancePanel from '../components/settings/panels/MaintenancePanel.vue';
+import McpServersPanel from '../components/settings/panels/McpServersPanel.vue';
 import ModelsPanel from '../components/settings/panels/ModelsPanel.vue';
+import ThirdPartyPanel from '../components/settings/panels/ThirdPartyPanel.vue';
 import SkillsPanel from '../components/settings/panels/SkillsPanel.vue';
 import TokenUsagePanel from '../components/settings/panels/TokenUsagePanel.vue';
 
@@ -69,6 +71,8 @@ type Panel =
   | 'advanced'
   | 'maintenance'
   | 'models'
+  | 'thirdParty'
+  | 'mcp'
   | 'skills'
   | 'tokenUsage';
 const panel = ref<Panel>('root');
@@ -95,6 +99,10 @@ const panelTitle = computed(() => {
     case 'models':
       // PC 导航里这一项叫「大模型服务管理」
       return t('settings.nav.models');
+    case 'thirdParty':
+      return t('settings.nav.thirdPartyServices');
+    case 'mcp':
+      return t('settings.nav.mcpServers');
     default:
       return '';
   }
@@ -497,6 +505,14 @@ onMounted(async () => {
         <ModelsPanel @notify="showNotice" />
       </template>
 
+      <template v-else-if="panel === 'thirdParty'">
+        <ThirdPartyPanel @notify="showNotice" />
+      </template>
+
+      <template v-else-if="panel === 'mcp'">
+        <McpServersPanel @notify="showNotice" />
+      </template>
+
       <template v-else-if="panel === 'advanced'">
         <AdvancedPanel @notify="showNotice" />
       </template>
@@ -562,6 +578,20 @@ onMounted(async () => {
             :label="t('settings.nav.models')"
             :value="t('settings.nav.modelsNote')"
             @select="openPanel('models')"
+          />
+          <SettingsRow
+            icon="thirdParty"
+            tone="blue"
+            :label="t('settings.nav.thirdPartyServices')"
+            :value="t('settings.nav.thirdPartyServicesNote')"
+            @select="openPanel('thirdParty')"
+          />
+          <SettingsRow
+            icon="mcp"
+            tone="green"
+            :label="t('settings.nav.mcpServers')"
+            :value="t('settings.nav.mcpServersNote')"
+            @select="openPanel('mcp')"
           />
           <!-- 参考图该组的三项（LLM Providers & API Keys / Default Model / Agent Sandbox & Runtime）
                本轮#507 明确不做；这里只放一行**只读**的真实状态，不可点、无箭头。 -->

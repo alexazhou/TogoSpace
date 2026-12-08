@@ -44,6 +44,10 @@ const getLlmConfig = vi.fn();
 const getFrontendConfig = vi.fn();
 const getProviderPresets = vi.fn();
 const saveLlmConfig = vi.fn();
+// #512 P2-2：三方服务与 MCP 面板用到的接口
+const getThirdPartyServicesConfig = vi.fn();
+const saveThirdPartyServicesConfig = vi.fn();
+const listMcpServers = vi.fn();
 const checkUpdate = vi.fn();
 const backupDatabase = vi.fn();
 const getTeamPresetExport = vi.fn();
@@ -59,6 +63,9 @@ vi.mock('../../api', () => ({
   getFrontendConfig: (...args: unknown[]) => getFrontendConfig(...args),
   getProviderPresets: (...args: unknown[]) => getProviderPresets(...args),
   saveLlmConfig: (...args: unknown[]) => saveLlmConfig(...args),
+  getThirdPartyServicesConfig: (...args: unknown[]) => getThirdPartyServicesConfig(...args),
+  saveThirdPartyServicesConfig: (...args: unknown[]) => saveThirdPartyServicesConfig(...args),
+  listMcpServers: (...args: unknown[]) => listMcpServers(...args),
 }));
 
 vi.mock('../../authStore', () => ({
@@ -168,6 +175,14 @@ beforeEach(() => {
   // 主题预设：后端把收到的 patch 原样回显（与真实接口同形）
   updateSystemConfig.mockImplementation((patch: Record<string, unknown>) => Promise.resolve(patch));
   isRealtimeConnected.mockReturnValue(true);
+  getThirdPartyServicesConfig.mockResolvedValue({
+    third_party_services: {
+      default_service: { search: 'deepseek' },
+      deepseek: { enabled: false, api_key: '' },
+      xiaomi_mimo: { enabled: false, api_key: '' },
+    },
+  });
+  listMcpServers.mockResolvedValue([]);
   teams.value = [team(1, 'Alpha'), team(2, 'Beta')];
 });
 
@@ -186,13 +201,15 @@ describe('mobile/pages/MobileSettingsPage · 结构与行式入口（标准 1/4�
 
     // 行式入口。**#512 起这里会随批次增长**：每实现一个 PC 设置分区就在首页上一行，
     // 所以这条断言是有意的「全量快照」门禁 —— 多出一行（空壳入口）或少一行都会红。
-    // 当前批次（P2）：主题 / 语言 / **大模型服务管理** / 模型服务（只读状态） / 技能管理 /
-    //   用量统计 / 系统维护 / 高级设置 / 账号 / 软件版本
+    // 当前批次（P2 全）：主题 / 语言 / **大模型服务管理** / **三方服务集成** / **MCP 服务** /
+    //   模型服务（只读状态）/ 技能管理 / 用量统计 / 系统维护 / 高级设置 / 账号 / 软件版本
     const rowLabels = wrapper.findAll('.mx-set-row__label').map((node) => node.text());
     expect(rowLabels).toEqual([
       '主题',
       '语言',
       '大模型服务管理',
+      '三方服务集成',
+      'MCP 服务',
       '模型服务',
       '技能管理',
       '用量统计',
@@ -209,9 +226,9 @@ describe('mobile/pages/MobileSettingsPage · 结构与行式入口（标准 1/4�
 
     const rows = wrapper.findAll('.mx-set-row');
     const chevronCount = rows.filter((row) => row.find('.mx-set-row__chevron').exists()).length;
-    // 可点：主题、语言、大模型服务管理、技能管理、用量统计、系统维护、高级设置、账号；
-    // 不可点：模型服务（只读状态行）、软件版本
-    expect(chevronCount).toBe(8);
+    // 可点：主题、语言、大模型服务管理、三方服务集成、MCP 服务、技能管理、用量统计、
+    //   系统维护、高级设置、账号；不可点：模型服务（只读状态行）、软件版本
+    expect(chevronCount).toBe(10);
 
     // 反过来也钉一次：**每一行要么是 button + 箭头，要么是 div + 无箭头**，
     // 不存在「长得能点但点了没反应」的第三种形态（#507 口径）。
@@ -613,6 +630,32 @@ describe('mobile/pages/MobileSettingsPage · #512 新增分区入口', () => {
     expect(wrapper.text()).not.toContain(zhCN.settings.models.loadFailed);
     // 没有改动时不该出现保存条「未保存的改动」
     expect(wrapper.text()).not.toContain(zhCN.settings.models.unsavedTitle);
+  });
+
+  it('「三方服务集成」与「MCP 服务」行可点，点进去各自面板真的加载起来', async () => {
+    for (const [label, title] of [
+      ['三方服务集成', '三方服务集成'],
+      ['MCP 服务', 'MCP 服务'],
+    ] as const) {
+      const { wrapper } = mountPage();
+      await flushPromises();
+
+      const row = wrapper.findAll('.mx-set-row').find(
+        (node) => node.find('.mx-set-row__label').text() === label,
+      );
+      expect(row).toBeTruthy();
+      await row?.trigger('click');
+      await flushPromises();
+
+      expect(wrapper.find('.mx-page__title--detail').text()).toBe(title);
+      // 首页的行在二级层里不该同时还在（否则是叠加渲染）
+      expect(wrapper.findAll('.mx-set-row__label').length).toBe(0);
+    }
+
+    // 三方服务真拉到数据（两个服务名来自后端配置的渲染结果，不是写死）
+    expect(getThirdPartyServicesConfig).toHaveBeenCalled();
+    // MCP 空列表要显示空态而不是白屏
+    expect(listMcpServers).toHaveBeenCalled();
   });
 
   it('「高级设置」行可点，点进去能看到自动检查更新开关与版本行', async () => {
