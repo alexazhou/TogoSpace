@@ -205,9 +205,9 @@ describe('mobile/pages/MobileSettingsPage · 结构与行式入口（标准 1/4�
 
     // 行式入口。**#512 起这里会随批次增长**：每实现一个 PC 设置分区就在首页上一行，
     // 所以这条断言是有意的「全量快照」门禁 —— 多出一行（空壳入口）或少一行都会红。
-    // 当前批次（P2 全 + P3 首项）：主题 / 语言 / 大模型服务管理 / 三方服务集成 / MCP 服务 /
-    //   模型服务（只读状态）/ **角色管理** / 技能管理 / 用量统计 / 系统维护 / 高级设置 /
-    //   账号 / 软件版本
+    // 当前批次（P2 全 + P3）：主题 / 语言 / 大模型服务管理 / 三方服务集成 / MCP 服务 /
+    //   模型服务（只读状态）/ **团队管理** / 角色管理 / 技能管理 / 用量统计 / 系统维护 /
+    //   高级设置 / 账号 / 软件版本
     const rowLabels = wrapper.findAll('.mx-set-row__label').map((node) => node.text());
     expect(rowLabels).toEqual([
       '主题',
@@ -216,6 +216,7 @@ describe('mobile/pages/MobileSettingsPage · 结构与行式入口（标准 1/4�
       '三方服务集成',
       'MCP 服务',
       '模型服务',
+      '团队管理',
       '角色管理',
       '技能管理',
       '用量统计',
@@ -232,9 +233,9 @@ describe('mobile/pages/MobileSettingsPage · 结构与行式入口（标准 1/4�
 
     const rows = wrapper.findAll('.mx-set-row');
     const chevronCount = rows.filter((row) => row.find('.mx-set-row__chevron').exists()).length;
-    // 可点：主题、语言、大模型服务管理、三方服务集成、MCP 服务、角色管理、技能管理、
-    //   用量统计、系统维护、高级设置、账号；不可点：模型服务（只读状态行）、软件版本
-    expect(chevronCount).toBe(11);
+    // 可点：主题、语言、大模型服务管理、三方服务集成、MCP 服务、团队管理、角色管理、
+    //   技能管理、用量统计、系统维护、高级设置、账号；不可点：模型服务（只读状态行）、软件版本
+    expect(chevronCount).toBe(12);
 
     // 反过来也钉一次：**每一行要么是 button + 箭头，要么是 div + 无箭头**，
     // 不存在「长得能点但点了没反应」的第三种形态（#507 口径）。

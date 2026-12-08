@@ -33,6 +33,7 @@ import MaintenancePanel from '../components/settings/panels/MaintenancePanel.vue
 import McpServersPanel from '../components/settings/panels/McpServersPanel.vue';
 import ModelsPanel from '../components/settings/panels/ModelsPanel.vue';
 import RolesPanel from '../components/settings/panels/RolesPanel.vue';
+import TeamsPanel from '../components/settings/panels/TeamsPanel.vue';
 import ThirdPartyPanel from '../components/settings/panels/ThirdPartyPanel.vue';
 import SkillsPanel from '../components/settings/panels/SkillsPanel.vue';
 import TokenUsagePanel from '../components/settings/panels/TokenUsagePanel.vue';
@@ -75,6 +76,7 @@ type Panel =
   | 'thirdParty'
   | 'mcp'
   | 'roles'
+  | 'teams'
   | 'skills'
   | 'tokenUsage';
 const panel = ref<Panel>('root');
@@ -107,6 +109,8 @@ const panelTitle = computed(() => {
       return t('settings.nav.mcpServers');
     case 'roles':
       return t('settings.nav.roles');
+    case 'teams':
+      return t('settings.nav.teams');
     default:
       return '';
   }
@@ -521,6 +525,10 @@ onMounted(async () => {
         <RolesPanel @notify="showNotice" />
       </template>
 
+      <template v-else-if="panel === 'teams'">
+        <TeamsPanel @notify="showNotice" />
+      </template>
+
       <template v-else-if="panel === 'advanced'">
         <AdvancedPanel @notify="showNotice" />
       </template>
@@ -615,6 +623,13 @@ onMounted(async () => {
         <SettingsSection :title="t('settings.section.collab')">
           <!-- #512 P3：按 PC 导航顺序落位（teams → roles → skills → resources）；
                尚未实现的项不上入口，避免「点了没反应」的空壳 -->
+          <SettingsRow
+            icon="team"
+            tone="blue"
+            :label="t('settings.nav.teams')"
+            :value="t('settings.nav.teamsNote')"
+            @select="openPanel('teams')"
+          />
           <SettingsRow
             icon="roles"
             tone="violet"
