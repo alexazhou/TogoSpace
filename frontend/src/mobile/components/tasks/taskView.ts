@@ -11,32 +11,47 @@ import type { AgentTask, AgentTaskStatus } from '../../../types';
 export const PAGE_STEP = 30;
 
 /**
- * 列表筛选档（#508）：固定三档，**每档都直接对应真实 `status`**，不做模糊匹配。
+ * 列表筛选档（#508 定三档，#515 把第二档从「进行中」改成「在办」）。
  *
  * - `all`：全部（含已结束）
- * - `in_progress`：`status === 'IN_PROGRESS'`
+ * - `open`：**未结束**（`!isClosedStatus`，即除 `DONE`/`CANCELLED` 外的全部状态，含 `ON_HOLD`/`TODO`/`PENDING`）
  * - `review`：`WAIT_REVIEW` / `REVIEWING`（#466 拆出来的两个验收态，用户视角是同一件事）
  *
- * 其余状态（`TODO` / `PENDING` / `ON_HOLD` / `DONE` / `CANCELLED`）不单独设档，只在 `all` 里出现——
+ * 为什么第二档是「在办」而不是「进行中」（#515 修的真实缺陷）：分组标题用的是
+ * `isClosedStatus`（在办 = 未结束），而旧 chips 用的是 `status === 'IN_PROGRESS'`——
+ * 于是一条 `ON_HOLD` 任务会让 chips 显示「进行中 (0) / 验收 (0)」、分组却写「在办 1 个」。
+ * 两个数各自都真，但用户看到的是矛盾。修法是让 chips **复用分组同一处判定**，
+ * 而不是再加一档（加档＝改需求）。
+ *
+ * 其余状态（`TODO` / `PENDING` / `ON_HOLD` / `DONE` / `CANCELLED`）不单独设档，只在 `all` / `open` 里出现——
  * 参考图只有三档，我不自己加档（加档＝改需求，要 PM 定）。
  */
-export type TaskFilter = 'all' | 'in_progress' | 'review';
+export type TaskFilter = 'all' | 'open' | 'review';
 
-export const TASK_FILTERS: TaskFilter[] = ['all', 'in_progress', 'review'];
+export const TASK_FILTERS: TaskFilter[] = ['all', 'open', 'review'];
 
-/** 路由 query 的 `filter` 可能被手改成任意串，统一收敛到三档之一（兜底 `all`）。 */
+/**
+ * 路由 query 的 `filter` 可能被手改成任意串，统一收敛到三档之一（兜底 `all`）。
+ *
+ * `in_progress` 是 #508 的旧值（当时第二档叫「进行中」），**保留为别名**映射到 `open`：
+ * 老书签/老链接进来仍然可用，不会因为改名而掉回「全部任务」。
+ */
 export function normalizeTaskFilter(raw: unknown): TaskFilter {
   const value = Array.isArray(raw) ? raw[0] : raw;
-  if (value === 'in_progress' || value === 'review') {
-    return value;
+  if (value === 'open' || value === 'in_progress') {
+    return 'open';
+  }
+  if (value === 'review') {
+    return 'review';
   }
   return 'all';
 }
 
 /** 某档是否命中该状态。三档共用这一处判定，避免「chip 数字」与「列表过滤」各写一套。 */
 export function matchesTaskFilter(status: AgentTaskStatus, filter: TaskFilter): boolean {
-  if (filter === 'in_progress') {
-    return status === 'IN_PROGRESS';
+  if (filter === 'open') {
+    // 与分组标题同一个判定（`isClosedStatus`）：chip 的「在办 N」必须等于该组真实行数。
+    return !isClosedStatus(status);
   }
   if (filter === 'review') {
     return status === 'WAIT_REVIEW' || status === 'REVIEWING';
@@ -58,10 +73,10 @@ export function filterTasks(tasks: AgentTask[], filter: TaskFilter): AgentTask[]
  * 所以 chip 上的数字与切档后列表的条数天然一致（单测对这条做等值断言）。
  */
 export function taskFilterCounts(tasks: AgentTask[]): Record<TaskFilter, number> {
-  const counts: Record<TaskFilter, number> = { all: tasks.length, in_progress: 0, review: 0 };
+  const counts: Record<TaskFilter, number> = { all: tasks.length, open: 0, review: 0 };
   for (const task of tasks) {
-    if (matchesTaskFilter(task.status, 'in_progress')) {
-      counts.in_progress += 1;
+    if (matchesTaskFilter(task.status, 'open')) {
+      counts.open += 1;
     }
     if (matchesTaskFilter(task.status, 'review')) {
       counts.review += 1;

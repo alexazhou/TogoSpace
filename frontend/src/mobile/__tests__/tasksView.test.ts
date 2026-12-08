@@ -148,7 +148,7 @@ describe('mobile 任务页 · 任务说明的符号清洗', () => {
   });
 });
 
-describe('mobile 任务页 · 筛选档（#508）', () => {
+describe('mobile 任务页 · 筛选档（#508 定三档，#515 第二档改为「在办」）', () => {
   const sample: AgentTask[] = [
     task({ id: 1, status: 'IN_PROGRESS' }),
     task({ id: 2, status: 'IN_PROGRESS' }),
@@ -162,19 +162,29 @@ describe('mobile 任务页 · 筛选档（#508）', () => {
   ];
 
   it('三档固定、无第四档（加档＝改需求，不在本单自增）', () => {
-    expect(TASK_FILTERS).toEqual(['all', 'in_progress', 'review']);
+    expect(TASK_FILTERS).toEqual(['all', 'open', 'review']);
   });
 
-  it('in_progress 只命中 IN_PROGRESS；review 命中 WAIT_REVIEW + REVIEWING；其余状态只在 all 里出现', () => {
-    expect(filterTasks(sample, 'in_progress').map((item) => item.id)).toEqual([1, 2]);
+  /**
+   * #515 的核心判据：第二档必须与**分组标题**同一口径（未结束）。
+   *
+   * 修前这里是 `status === 'IN_PROGRESS'`，于是只有 `ON_HOLD`/`TODO`/`PENDING` 任务时，
+   * chips 显示 0、分组却写「在办 1 个」——两个数各自真、合起来是矛盾（参考图就是这个形态）。
+   */
+  it('open = 未结束（含 ON_HOLD/TODO/PENDING）；review = 验收两态；已结束只在 all 里出现', () => {
+    expect(filterTasks(sample, 'open').map((item) => item.id)).toEqual([1, 2, 3, 4, 5, 6, 7]);
     expect(filterTasks(sample, 'review').map((item) => item.id)).toEqual([3, 4]);
     expect(filterTasks(sample, 'all')).toHaveLength(sample.length);
-    // 三档都不含 TODO/PENDING/ON_HOLD/DONE/CANCELLED 之外的错配
-    const ids = new Set([
-      ...filterTasks(sample, 'in_progress').map((i) => i.id),
-      ...filterTasks(sample, 'review').map((i) => i.id),
-    ]);
-    expect(ids.has(5) || ids.has(6) || ids.has(7) || ids.has(8) || ids.has(9)).toBe(false);
+    const ids = new Set(filterTasks(sample, 'open').map((i) => i.id));
+    expect(ids.has(8) || ids.has(9)).toBe(false);
+  });
+
+  it('「在办」档的条数与 groupTasks().open 完全一致（chips 与分组标题不会各算一套）', () => {
+    expect(filterTasks(sample, 'open').length).toBe(groupTasks(sample).open.length);
+    // 单条 ON_HOLD（参考图 #446 的形态）：旧口径 0 条，新口径 1 条
+    const onlyHold = [task({ id: 446, status: 'ON_HOLD' })];
+    expect(filterTasks(onlyHold, 'open').map((i) => i.id)).toEqual([446]);
+    expect(groupTasks(onlyHold).open).toHaveLength(1);
   });
 
   it('chip 上的数字与切档后列表条数一致（同一处判定，不会各算一套）', () => {
@@ -182,7 +192,7 @@ describe('mobile 任务页 · 筛选档（#508）', () => {
     for (const filter of TASK_FILTERS) {
       expect(counts[filter], filter).toBe(filterTasks(sample, filter).length);
     }
-    expect(counts).toEqual({ all: 9, in_progress: 2, review: 2 });
+    expect(counts).toEqual({ all: 9, open: 7, review: 2 });
   });
 
   it('all 返回浅拷贝：过滤结果被就地排序/裁剪也不会改到入参顺序', () => {
@@ -193,18 +203,20 @@ describe('mobile 任务页 · 筛选档（#508）', () => {
   });
 
   it('空列表时三档都是 0，不出现负值或 NaN', () => {
-    expect(taskFilterCounts([])).toEqual({ all: 0, in_progress: 0, review: 0 });
+    expect(taskFilterCounts([])).toEqual({ all: 0, open: 0, review: 0 });
     for (const filter of TASK_FILTERS) {
       expect(filterTasks([], filter)).toEqual([]);
     }
   });
 
-  it('query 里的脏值一律收敛到 all（不因为 ?filter=xxx 就让列表空掉）', () => {
+  it('query 里的脏值一律收敛到 all；`in_progress` 作为 #508 旧值保留为 open 的别名', () => {
     expect(normalizeTaskFilter(undefined)).toBe('all');
     expect(normalizeTaskFilter('')).toBe('all');
     expect(normalizeTaskFilter('done')).toBe('all');
     expect(normalizeTaskFilter(['review', 'all'])).toBe('review');
-    expect(normalizeTaskFilter('in_progress')).toBe('in_progress');
+    expect(normalizeTaskFilter('open')).toBe('open');
+    // 老链接/老书签写的是 in_progress，改名后不能掉回「全部任务」
+    expect(normalizeTaskFilter('in_progress')).toBe('open');
     expect(normalizeTaskFilter('review')).toBe('review');
   });
 
