@@ -7,6 +7,7 @@ import { deleteResource, listResources, type ResourceItem } from '../../api/reso
 import { showGlobalSuccessToast } from '../../appUiState';
 import type { AgentInfo, TeamSummary } from '../../types';
 import ConfirmDialog from '../ui/ConfirmDialog.vue';
+import CustomSelect from '../ui/CustomSelect.vue';
 import SettingsBreadcrumb from './SettingsBreadcrumb.vue';
 import ResourcePreviewModal from './ResourcePreviewModal.vue';
 import ResourceUploadDialog from './ResourceUploadDialog.vue';
@@ -63,6 +64,24 @@ const agentNamesById = computed(() => {
   }
   return map;
 });
+
+const teamOptions = computed(() => teams.value.map((team) => ({
+  value: String(team.id),
+  label: team.name,
+})));
+
+/** CustomSelect 只吃 string，团队 id 是 number：这里做双向转换，watch(selectedTeamId) 照旧触发重载。 */
+const teamSelectValue = computed({
+  get: () => (selectedTeamId.value === null ? '' : String(selectedTeamId.value)),
+  set: (value: string) => {
+    selectedTeamId.value = value === '' ? null : Number(value);
+  },
+});
+
+const mimeOptions = computed(() => MIME_FILTERS.map((option) => ({
+  value: option.value,
+  label: t(option.labelKey),
+})));
 
 const creatorOptions = computed(() => [
   { value: '', label: t('settings.resources.creatorAll') },
@@ -253,11 +272,9 @@ onBeforeUnmount(() => {
 
     <div class="resources-toolbar">
       <div class="resources-toolbar__left">
-        <label class="resources-field">
+        <label class="resources-field resources-field--team">
           <span class="resources-field__label">{{ t('settings.resources.teamLabel') }}</span>
-          <select v-model="selectedTeamId" class="resources-select">
-            <option v-for="team in teams" :key="team.id" :value="team.id">{{ team.name }}</option>
-          </select>
+          <CustomSelect v-model="teamSelectValue" :options="teamOptions" class="resources-select" />
         </label>
       </div>
 
@@ -285,20 +302,12 @@ onBeforeUnmount(() => {
 
       <label class="resources-field resources-field--mime">
         <span class="resources-field__label">{{ t('settings.resources.filterMime') }}</span>
-        <select v-model="mimeFilter" class="resources-select">
-          <option v-for="option in MIME_FILTERS" :key="option.value" :value="option.value">
-            {{ t(option.labelKey) }}
-          </option>
-        </select>
+        <CustomSelect v-model="mimeFilter" :options="mimeOptions" class="resources-select" />
       </label>
 
       <label class="resources-field resources-field--creator">
         <span class="resources-field__label">{{ t('settings.resources.filterCreator') }}</span>
-        <select v-model="creatorFilter" class="resources-select">
-          <option v-for="option in creatorOptions" :key="option.value" :value="option.value">
-            {{ option.label }}
-          </option>
-        </select>
+        <CustomSelect v-model="creatorFilter" :options="creatorOptions" class="resources-select" />
       </label>
 
       <label class="resources-field resources-field--grow">
@@ -450,6 +459,8 @@ onBeforeUnmount(() => {
 
 .resources-field {
   display: grid;
+  /* 单元格宽度跟标签走：自绘下拉的按钮是 width:100%，列宽不钉死会被内容收缩，和 input 对不齐 */
+  grid-template-columns: minmax(0, 1fr);
   gap: 6px;
   min-width: 0;
 }
@@ -460,6 +471,12 @@ onBeforeUnmount(() => {
  */
 .resources-field--prefix {
   flex: 0 1 220px;
+}
+
+.resources-field--team {
+  flex: 0 1 200px;
+  /* 按钮是绝对宽度撑不开的百分比宽度，flex-basis 在固有尺寸阶段会被算成内容宽度，这里钉死下限 */
+  min-width: 200px;
 }
 
 .resources-field--mime {
@@ -480,13 +497,14 @@ onBeforeUnmount(() => {
 }
 
 /*
- * 统一 32px 高：`<input>` 与 `<select>` 的固有高度差 2px（基线实测 29 vs 31），
- * 只给同一个 padding 不会齐；标签行也会跟着错位。用 border-box 把高度钉死，
+ * 统一 32px 高：`<input>` 与自绘下拉的按钮拉齐，标签行才不会错位。用 border-box 把高度钉死，
  * 但**不改全局** —— `.ghost-button` 在全局被覆写成 24px，全仓 45 处在用。
  */
 .resources-input,
-.resources-select {
+.resources-field :deep(.custom-select__button) {
   height: 32px;
+  /* CustomSelect 自带 min-height: 48px，不归零的话 height 会被顶回去 */
+  min-height: 0;
   /* 32px = 内容 30 + 上下 border 各 1；padding 只负责左右 */
   padding: 0 10px;
   box-sizing: border-box;
@@ -495,6 +513,27 @@ onBeforeUnmount(() => {
   background: var(--surface-input, var(--surface-subtle, transparent));
   color: var(--text-primary);
   font-size: 0.84rem;
+}
+
+/*
+ * 自绘下拉在网格里要撑满单元格，否则按钮宽度按内容收缩、和同排 input 不齐；
+ * 团队名过长时省略，避免把工具条撑开。
+ */
+.resources-select {
+  width: 100%;
+}
+
+.resources-field :deep(.custom-select__label) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.resources-field :deep(.custom-select__icon) {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 auto;
+  stroke: var(--text-secondary);
 }
 
 /* 本页工具条/筛选栏里的按钮：与 32px 控件同高（全局 ghost 是 24px、primary 是 34px） */
@@ -522,8 +561,7 @@ onBeforeUnmount(() => {
   margin-left: auto;
 }
 
-.resources-input:focus,
-.resources-select:focus {
+.resources-input:focus {
   outline: none;
   border-color: var(--accent, #6aa9ff);
 }
