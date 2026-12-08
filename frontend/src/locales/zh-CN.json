@@ -1296,6 +1296,8 @@
     "groupBadge": "群组",
     "noPreviewText": "无文字内容",
     "unreadCount": "未读 {count}",
-    "closeSearch": "关闭搜索"
+    "closeSearch": "关闭搜索",
+    "messagesTab": "消息",
+    "agentChatsAllHidden": "已隐藏 {count} 个 Agent 间对话"
   }
 }

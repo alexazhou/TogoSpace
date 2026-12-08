@@ -7,12 +7,27 @@ import MobileRoomRow from '../components/MobileRoomRow.vue';
 import MobileTopBar from '../components/MobileTopBar.vue';
 import { useLastOpenedRoom } from '../composables/useLastOpenedRoom';
 import { useMobileRuntime } from '../composables/useMobileRuntime';
+import { useLocalStorageState } from '../../composables/useLocalStorageState';
 import { useTeamAgents, useTeamRooms } from '../../realtime/selectors';
 import { loadTeamRooms } from '../../realtime/runtimeActions';
 import { sortRoomsForSidebar } from '../../realtime/roomOrdering';
 import { i18nText } from '../../utils';
 import { teams } from '../../teamStore';
 import type { RoomState } from '../../types';
+
+/**
+ * 「隐藏 Agent 间对话」开关（#513，对齐 PC）。
+ *
+ * 三处刻意与 PC **同源**，而不是各写一套：
+ * 1. **存储键**：`console-show-agent-chats`，与 `ConsoleSidebarPanel.vue` 是同一个 localStorage 项
+ *    （PC 的开关就是纯本地存储，没有后端字段）⇒ 任一端改过，另一端进入页面即读到同一值；
+ *    本单不新增后端字段，也不做「跨设备同步」（PC 本来也没有）。
+ * 2. **解析规则**：只有 `'true'` / `'false'` 是可用的落盘值，其它一律当没存过（默认显示）——
+ *    与 PC 的 `parse` 逐字一致，避免两端对脏值判定不同。
+ * 3. **「全机器人房间」口径**：`!room.agents.includes(-1)`，即成员里没有 `-1`（当前用户）的房间。
+ *    PC 的 `ConsoleSidebarPanel.hiddenAgentChatCount` 与 `ConsoleRoomListPanel` 的过滤都用这一条。
+ */
+const SHOW_AGENT_CHATS_STORAGE_KEY = 'console-show-agent-chats';
 
 /**
  * 手机端会话列表（#492）。
@@ -30,6 +45,41 @@ const agents = useTeamAgents(teamId);
 
 const orderedRooms = computed<RoomState[]>(() => sortRoomsForSidebar(rooms.value, agents.value));
 
+const showAgentChatsStorage = useLocalStorageState<boolean>(SHOW_AGENT_CHATS_STORAGE_KEY, {
+  parse: (raw) => (raw === 'true' ? true : raw === 'false' ? false : null),
+});
+const showAgentChats = ref(showAgentChatsStorage.read() ?? true);
+
+/** 与 PC 同口径：成员里没有 `-1`（当前用户）的房间 = Agent 之间的对话。 */
+const hiddenAgentChatCount = computed(() => rooms.value.filter((room) => !room.agents.includes(-1)).length);
+
+/**
+ * 开关文案直接复用 PC 的两个键，且语义与 PC 一致：
+ * - 显示中（`showAgentChats=true`）→ 显示「隐藏 Agent 间对话」（下一步动作是隐藏）；
+ * - 隐藏中（`false`）→ 显示「显示 Agent 间对话（已隐藏 N 个）」。
+ * 手机端没有 hover title，所以这段文案是**可见**的——正好承担「已隐藏 N 个」的可读反馈。
+ */
+const agentChatToggleLabel = computed(() =>
+  showAgentChats.value
+    ? t('console.hideAgentChats')
+    : t('console.showAgentChats', { count: hiddenAgentChatCount.value }),
+);
+
+function toggleAgentChats(): void {
+  showAgentChats.value = !showAgentChats.value;
+  showAgentChatsStorage.write(showAgentChats.value);
+}
+
+/**
+ * 开关过滤与搜索是**两级**：先按「是否隐藏 Agent 间对话」筛，再按关键词筛。
+ * 顺序不能反——搜索的「无匹配」提示只该在用户输了关键词时出现，而「全被隐藏」是开关态的结果。
+ */
+const agentChatFilteredRooms = computed<RoomState[]>(() =>
+  showAgentChats.value
+    ? orderedRooms.value
+    : orderedRooms.value.filter((room) => room.agents.includes(-1)),
+);
+
 const query = ref('');
 const normalizedQuery = computed(() => query.value.trim().toLowerCase());
 
@@ -41,9 +91,9 @@ const normalizedQuery = computed(() => query.value.trim().toLowerCase());
 const visibleRooms = computed<RoomState[]>(() => {
   const needle = normalizedQuery.value;
   if (!needle) {
-    return orderedRooms.value;
+    return agentChatFilteredRooms.value;
   }
-  return orderedRooms.value.filter((room) => (
+  return agentChatFilteredRooms.value.filter((room) => (
     i18nText(room.i18n, 'room_name', room.room_name).toLowerCase().includes(needle)
   ));
 });
@@ -104,9 +154,39 @@ function rowActive(room: RoomState): boolean {
     />
 
     <div class="mx-page__body mx-page__body--flush">
+      <!-- #513「隐藏 Agent 间对话」：一条整行可点的开关，文案与 PC 的 title 同源
+           （显示中 = 「隐藏 Agent 间对话」；隐藏中 = 「显示 Agent 间对话（已隐藏 N 个）」）。 -->
+      <button
+        v-if="ready && !error"
+        type="button"
+        class="mx-agent-chat-toggle"
+        :class="{ 'mx-agent-chat-toggle--on': !showAgentChats }"
+        :aria-pressed="!showAgentChats"
+        :aria-label="agentChatToggleLabel"
+        data-testid="agent-chat-toggle"
+        @click="toggleAgentChats"
+      >
+        <span class="mx-agent-chat-toggle__icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" width="17" height="17">
+            <path
+              d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8A2.5 2.5 0 0 1 17.5 16H9l-5 4v-4.2A2.5 2.5 0 0 1 4 13.5z"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="1.6"
+              stroke-linejoin="round"
+            />
+            <path v-if="!showAgentChats" d="M4 20 20 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+          </svg>
+        </span>
+        <span class="mx-agent-chat-toggle__label">{{ agentChatToggleLabel }}</span>
+      </button>
+
       <p v-if="!ready && !error" class="mx-hint">{{ t('room.syncing') }}</p>
       <p v-else-if="error" class="mx-hint mx-hint--error">{{ error }}</p>
       <p v-else-if="visibleRooms.length === 0 && searching" class="mx-hint">{{ t('console.noMatchingRooms') }}</p>
+      <p v-else-if="visibleRooms.length === 0 && !showAgentChats" class="mx-hint">
+        {{ t('mobile.agentChatsAllHidden', { count: hiddenAgentChatCount }) }}
+      </p>
       <p v-else-if="orderedRooms.length === 0" class="mx-hint">{{ t('room.noRooms') }}</p>
 
       <ul v-else class="mx-rooms">
@@ -143,6 +223,43 @@ function rowActive(room: RoomState): boolean {
   margin: 0;
   padding: 0;
   list-style: none;
+}
+
+/* #513 开关行：整行可点（触控区足够大），底色与列表区分但不抢眼。
+ * 隐藏态（--on）用 info 色描边提示「列表被筛过」，避免用户以为房间消失了。 */
+.mx-agent-chat-toggle {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  margin: 0;
+  padding: 11px 16px;
+  border: 0;
+  border-bottom: 1px solid var(--mx-row-divider);
+  background: transparent;
+  color: var(--text-tertiary);
+  font-family: inherit;
+  font-size: 0.8rem;
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mx-agent-chat-toggle:active {
+  background: var(--surface-panel-muted);
+}
+
+.mx-agent-chat-toggle--on {
+  color: var(--state-info);
+}
+
+.mx-agent-chat-toggle__icon {
+  display: flex;
+  flex: 0 0 auto;
+}
+
+.mx-agent-chat-toggle__label {
+  flex: 1 1 auto;
+  min-width: 0;
 }
 
 /* 行间 1px 分割线（设计稿要点 1；色值见 `styles/mobile.css` 的 `--mx-row-divider`）。

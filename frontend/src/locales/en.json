@@ -1296,6 +1296,8 @@
     "groupBadge": "Group",
     "noPreviewText": "No text content",
     "unreadCount": "{count} unread",
-    "closeSearch": "Close search"
+    "closeSearch": "Close search",
+    "messagesTab": "Messages",
+    "agentChatsAllHidden": "{count} agent-only conversation(s) hidden"
   }
 }

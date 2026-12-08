@@ -23,7 +23,10 @@ const unreadTotal = computed(() => rooms.value.reduce((sum, room) => sum + (room
 type TabKey = 'rooms' | 'tasks' | 'settings';
 
 const tabs: { key: TabKey; labelKey: string; routeName: string }[] = [
-  { key: 'rooms', labelKey: 'room.chatRooms', routeName: 'mobile-rooms' },
+  // #513：底部 tab 文案从「聊天室」改成「消息」（Operator 2026-12-09 定）。
+  // 用移动端专用键而不是改 `room.chatRooms`：那个键 PC 侧还在用（`RoomListSection` /
+  // `ConsolePage` 三处标题），改值会顺带改掉 PC 端文案，越过本单「不改 PC 端」的边界。
+  { key: 'rooms', labelKey: 'mobile.messagesTab', routeName: 'mobile-rooms' },
   { key: 'tasks', labelKey: 'console.viewTasks', routeName: 'mobile-tasks' },
   { key: 'settings', labelKey: 'settings.title', routeName: 'mobile-settings' },
 ];
