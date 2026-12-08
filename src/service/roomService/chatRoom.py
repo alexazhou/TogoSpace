@@ -12,7 +12,7 @@ from model.dbModel.gtRoomMessage import GtRoomMessage
 from model.dbModel.gtTeam import GtTeam
 from model.dbModel.gtAgent import GtAgent
 from model.dbModel.gtRoom import GtRoom
-from constants import RoomState, MessageBusTopic, RoomType, SpecialAgent
+from constants import RoomState, MessageBusTopic, RoomType, SpecialAgent, OPERATOR_READ_INDEX_KEY
 from .messageStore import RoomMessageStore
 from .roomScheduler import RoomScheduler
 
@@ -34,11 +34,20 @@ class ChatRoom:
         # 内存运行时态（消息/读游标/_next_seq）是否已与 DB 对齐过。
         # 「读了但 DB 是空的」也算就绪；不能用 `if not self.messages` 代替。
         self._runtime_state_ready: bool = False
+        # Operator（人类）的读游标：下一条待读的 seq；None = 尚无游标（新房间/未打开过）。
+        #
+        # **刻意不放进 `RoomMessageStore._agent_seq_read`**：那份字典是 Agent 排队/注入
+        # 逻辑的输入，塞一个非 Agent 的负数键进去会污染「每个键都是一个房间 Agent」这个前提。
+        # 这里做层内隔离，只在「导出给外部/持久化」时把两者合并到同一个
+        # `agent_read_index` 字典里（#516 的存储口径）。
+        self._operator_read_index: int | None = None
         self._store = RoomMessageStore(gt_room=room)
         self._scheduler = RoomScheduler(
             room_key=self.key,
             gt_room=room,
-            get_read_index=self._store.get_read_index,
+            # 持久化/广播用的是「房间读游标」整体（Agent + Operator），
+            # 因此注入合并后的导出函数，而不是 store 的裸字典。
+            get_read_index=self.export_agent_read_index,
         )
 
     # ─── 属性 delegation ─────────────────────────────────────
@@ -285,16 +294,52 @@ class ChatRoom:
         agent_read_index: Dict[str, int] | None = None,
         speaker_index: int | None = None,
     ) -> None:
-        self._store.inject(messages=messages, agent_read_index=agent_read_index)
+        # 持久化字典里 `"-1"` 是 Operator 游标，其余键才是 Agent 游标：
+        # 拆开后分别注入，store 里保持「只有 Agent 读游标」这条不变量。
+        agent_only_index: Dict[str, int] | None = None
+        if agent_read_index is not None:
+            agent_only_index = {}
+            for key, value in agent_read_index.items():
+                if str(key) == OPERATOR_READ_INDEX_KEY:
+                    try:
+                        self._operator_read_index = int(value)
+                    except (TypeError, ValueError):
+                        # 脏数据（null / 非数字）按「没有游标」处理，不能让它把房间装载打挂
+                        self._operator_read_index = None
+                else:
+                    agent_only_index[str(key)] = value
+        self._store.inject(messages=messages, agent_read_index=agent_only_index)
         if speaker_index is not None:
             self._scheduler._current_speaker_index = speaker_index
 
+    @property
+    def operator_read_index(self) -> int | None:
+        """Operator 的读游标（下一条待读的 seq）；None = 尚无游标。"""
+        return self._operator_read_index
+
+    def mark_operator_read(self, next_seq: int) -> bool:
+        """推进 Operator 读游标到 `next_seq`，返回是否真的前进了。
+
+        **只增不减**：并发/乱序到达的「标记已读」请求（多端、或请求晚于切房间到达）
+        不会把游标写回旧值 —— 否则已清掉的未读会被重新点亮。
+        """
+        if not isinstance(next_seq, int) or next_seq < 0:
+            return False
+        if self._operator_read_index is not None and self._operator_read_index >= next_seq:
+            return False
+        self._operator_read_index = next_seq
+        return True
+
     def export_agent_read_index(self) -> Dict[int, int]:
-        return dict(self._store.get_read_index().items())
+        """房间读游标的内部形态（int key）：Agent 游标 + Operator 游标（`-1`）。"""
+        index: Dict[int, int] = dict(self._store.get_read_index().items())
+        if self._operator_read_index is not None:
+            index[int(SpecialAgent.OPERATOR.value)] = self._operator_read_index
+        return index
 
     def export_agent_read_index_str(self) -> Dict[str, int]:
         """读游标的对外形态：key 统一为 str，供 API / WS 事件透传给前端。"""
-        return {str(k): v for k, v in self._store.get_read_index().items()}
+        return {str(k): v for k, v in self.export_agent_read_index().items()}
 
     def mark_all_messages_read(self) -> None:
         self._store.mark_all_read()

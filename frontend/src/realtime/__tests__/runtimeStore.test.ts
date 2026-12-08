@@ -18,6 +18,7 @@ import {
   getTeamTasks,
   mergeTaskEvents,
   prependTaskEvents,
+  registerRoomReadHandler,
   seedAgentContextUsage,
   seedRoomMessages,
   seedTeamAgents,
@@ -558,3 +559,83 @@ function createTask(overrides: Partial<AgentTask> & Pick<AgentTask, 'id'>): Agen
     updated_at: null,
   };
 }
+
+/**
+ * #516：房间已读游标的持久化触发点。
+ *
+ * store 不直接发请求（P4 分层），只把「哪个房间、本地已见的最大 seq」交给注册进来的
+ * handler；这里验证**触发时机**与**带的 seq**是否正确 —— 游标错位会让「刷新后未读」
+ * 要么丢、要么凭空多出来。
+ */
+describe('runtimeStore 房间已读游标（#516）', () => {
+  const calls: Array<[number, number | undefined]> = [];
+
+  function record(roomId: number, readSeq?: number): void {
+    calls.push([roomId, readSeq]);
+  }
+
+  beforeEach(() => {
+    clearRuntimeStore();
+    calls.length = 0;
+    registerRoomReadHandler(record);
+  });
+
+  afterEach(() => {
+    registerRoomReadHandler(null);
+    clearRuntimeStore();
+  });
+
+  it('进入房间时把本地已见的最大 seq 交给 handler', () => {
+    seedTeamRooms(2, [createRoom({ room_id: 3, unread: 2 })]);
+    seedRoomMessages(3, [
+      createMessage({ db_id: 1, seq: 4 }),
+      createMessage({ db_id: 2, seq: 7 }),
+    ]);
+
+    setActiveRealtimeContext(2, 3);
+
+    expect(getTeamRooms(2)[0]?.unread).toBe(0);
+    expect(calls).toEqual([[3, 7]]);
+  });
+
+  it('本地没有该房间消息时传 undefined（交给服务端按最新推进）', () => {
+    seedTeamRooms(2, [createRoom({ room_id: 5 })]);
+
+    setActiveRealtimeContext(2, 5);
+
+    expect(calls).toEqual([[5, undefined]]);
+  });
+
+  it('前台房间收到消息时推进游标', () => {
+    seedTeamRooms(2, [createRoom({ room_id: 4 })]);
+    setActiveRealtimeContext(2, 4);
+    calls.length = 0;
+
+    applyRealtimeEvent({
+      type: 'message',
+      teamId: 2,
+      roomId: 4,
+      roomName: 'general',
+      message: createMessage({ db_id: 22, content: '前台新消息', seq: 9 }),
+    });
+
+    expect(calls).toEqual([[4, 9]]);
+  });
+
+  it('非前台房间收到消息时不动游标（未读要留着）', () => {
+    seedTeamRooms(2, [createRoom({ room_id: 4 }), createRoom({ room_id: 6 })]);
+    setActiveRealtimeContext(2, 4);
+    calls.length = 0;
+
+    applyRealtimeEvent({
+      type: 'message',
+      teamId: 2,
+      roomId: 6,
+      roomName: 'other',
+      message: createMessage({ db_id: 31, content: '后台新消息', seq: 11 }),
+    });
+
+    expect(calls).toEqual([]);
+    expect(getTeamRooms(2).find((room) => room.room_id === 6)?.unread).toBe(1);
+  });
+});

@@ -16,6 +16,7 @@ const apiMocks = vi.hoisted(() => ({
   getAgentActivities: vi.fn(),
   getDeptTree: vi.fn(),
   getRoleTemplates: vi.fn(),
+  markRoomRead: vi.fn(),
 }));
 
 vi.mock('../../api', async (importOriginal) => {
@@ -24,12 +25,14 @@ vi.mock('../../api', async (importOriginal) => {
 });
 
 import {
+  ROOM_READ_FLUSH_DELAY_MS,
   loadAgentActivities,
   loadDeptTree,
   loadRoleTemplates,
   loadRoomMessagesState,
   loadTeamAgents,
   loadTeamRooms,
+  queueRoomRead,
 } from '../runtimeActions';
 import {
   clearRuntimeStore,
@@ -106,8 +109,7 @@ describe('runtimeActions：load* 的写库与返回值契约', () => {
     expect(getTeamRooms(TEAM_ID)).toEqual(rooms);
   });
 
-  it('loadAgentActivities / loadDeptTree / loadRoleTemplates：写库并返回', async () => {
-    apiMocks.getAgentActivities.mockResolvedValue([]);
+  it('loadAgentActivities / loadDeptTree / loadRoleTemplates：写库并返回', async () => {    apiMocks.getAgentActivities.mockResolvedValue([]);
     apiMocks.getDeptTree.mockResolvedValue(null);
     apiMocks.getRoleTemplates.mockResolvedValue([{ id: 1, name: 'R', i18n: {} }]);
 
@@ -139,3 +141,97 @@ describe('runtimeStore 源码护栏：不直接 import 业务 fetch', () => {
     expect(rawSources['../runtimeActions.ts']).toContain("from '../api'");
   });
 });
+
+/** #516：服务端未读初值 + 「标记已读」请求的合并节流。 */
+describe('runtimeActions Operator 读游标（#516）', () => {
+  beforeEach(() => {
+    clearRuntimeStore();
+    for (const mock of Object.values(apiMocks)) {
+      mock.mockReset();
+    }
+  });
+
+  it('loadTeamRooms：unread 取服务端 operator_unread（刷新后不丢未读）', async () => {
+    apiMocks.getRooms.mockResolvedValue([
+      createRoomInfo({ room_id: 3, operator_unread: 5 }),
+      createRoomInfo({ room_id: 4 }),
+    ]);
+    apiMocks.getRoomLastMessages.mockResolvedValue([]);
+
+    const rooms = await loadTeamRooms(TEAM_ID);
+
+    expect(rooms.map((room) => room.unread)).toEqual([5, 0]);
+    expect(getTeamRooms(TEAM_ID).map((room) => room.unread)).toEqual([5, 0]);
+  });
+
+  it('queueRoomRead：同房间窗口内合并成一次请求，取最大 seq', async () => {
+    vi.useFakeTimers();
+    try {
+      apiMocks.markRoomRead.mockResolvedValue({ room_id: 3, operator_read_index: 8, operator_unread: 0 });
+
+      queueRoomRead(3, 5);
+      queueRoomRead(3, 8);
+      queueRoomRead(3, 6);
+      expect(apiMocks.markRoomRead).not.toHaveBeenCalled();
+
+      await vi.advanceTimersByTimeAsync(ROOM_READ_FLUSH_DELAY_MS);
+
+      expect(apiMocks.markRoomRead).toHaveBeenCalledTimes(1);
+      expect(apiMocks.markRoomRead).toHaveBeenCalledWith(3, 8);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('queueRoomRead：不同房间各发一次；「无 seq」在已有具体 seq 时不覆盖', async () => {
+    vi.useFakeTimers();
+    try {
+      apiMocks.markRoomRead.mockResolvedValue({ room_id: 3, operator_read_index: 0, operator_unread: 0 });
+
+      queueRoomRead(3, 4);
+      queueRoomRead(3, undefined);
+      queueRoomRead(9, undefined);
+
+      await vi.advanceTimersByTimeAsync(ROOM_READ_FLUSH_DELAY_MS);
+
+      expect(apiMocks.markRoomRead).toHaveBeenCalledTimes(2);
+      expect(apiMocks.markRoomRead).toHaveBeenCalledWith(3, 4);
+      expect(apiMocks.markRoomRead).toHaveBeenCalledWith(9, undefined);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('queueRoomRead：请求失败只记日志，不抛出（不能打断聊天）', async () => {
+    vi.useFakeTimers();
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      apiMocks.markRoomRead.mockRejectedValue(new Error('network down'));
+
+      queueRoomRead(3, 4);
+      await expect(
+        vi.advanceTimersByTimeAsync(ROOM_READ_FLUSH_DELAY_MS),
+      ).resolves.not.toThrow();
+      expect(apiMocks.markRoomRead).toHaveBeenCalledTimes(1);
+    } finally {
+      consoleError.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+});
+
+function createRoomInfo(overrides: Partial<RoomInfo>): RoomInfo {
+  return {
+    room_id: 3,
+    room_name: 'Room',
+    i18n: {},
+    room_type: 'group',
+    state: 'idle',
+    need_scheduling: false,
+    agents: [],
+    tags: [],
+    current_turn_agent_id: null,
+    agent_read_index: {},
+    ...overrides,
+  };
+}

@@ -16,7 +16,7 @@ from model.dbModel.gtRoomMessage import GtRoomMessage
 from model.dbModel.gtScheduleJob import GtScheduleJob
 from model.dbModel.gtTeam import GtTeam
 from model.dbModel.gtAgent import GtAgent
-from constants import MessageBusTopic, RoomState, RoomTag, RoomType, SpecialAgent
+from constants import MessageBusTopic, RoomState, RoomTag, RoomType, SpecialAgent, OPERATOR_READ_INDEX_KEY
 from .chatRoom import ChatRoom
 from .messageStore import RoomMessageStore
 
@@ -332,14 +332,17 @@ async def update_room_agents(room_id: int, agent_ids: list[int]) -> None:
 
     room.agent_ids = agent_ids
     await gtRoomManager.save_room(room)
-    await gtRoomManager.update_room_state(
-        room.id,
-        {
-            str(agent_id): (persisted_read_index or {}).get(str(agent_id), join_read_index) # 如果不存在 index，则用最新的替换（新加入成员只能看到加入之后的消息）
-            for agent_id in agent_ids
-        },
-        speaker_index,
-    )
+    # 非 Agent 键（`"-1"` = Operator 读游标）必须原样保留，否则改一次成员就把
+    # 「刷新后不丢未读」的游标抹平（#516）。
+    next_read_index = {
+        key: value for key, value in (persisted_read_index or {}).items()
+        if key == OPERATOR_READ_INDEX_KEY
+    }
+    next_read_index.update({
+        str(agent_id): (persisted_read_index or {}).get(str(agent_id), join_read_index)  # 如果不存在 index，则用最新的替换（新加入成员只能看到加入之后的消息）
+        for agent_id in agent_ids
+    })
+    await gtRoomManager.update_room_state(room.id, next_read_index, speaker_index)
 
 
 async def overwrite_dept_rooms(team_id: int, rooms: Sequence[DeptRoomSpec]) -> None:

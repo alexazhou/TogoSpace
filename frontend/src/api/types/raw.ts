@@ -19,6 +19,8 @@ export type RawRoomInfo = {
   current_turn_agent_id?: unknown;
   agents?: unknown;
   agent_read_index?: unknown;
+  /** #516：Operator 未读数（服务端按持久化读游标算）。缺省 = 0。 */
+  operator_unread?: unknown;
 };
 
 export type RawAgentInfo = Partial<AgentInfo> & {

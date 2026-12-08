@@ -68,12 +68,14 @@ export {
   getRoomLastMessages,
   postRoomMessage,
   escalateMessageToImmediate,
+  markRoomRead,
   createEventsSocket,
 } from './rooms';
 
 export type {
   GetRoomMessagesOptions,
   RoomMessagesPage,
+  RoomReadResult,
 } from './rooms';
 
 export {

@@ -6,12 +6,14 @@ import {
   getRoomLastMessages as fetchRoomLastMessages,
   getRoomMessages as fetchRoomMessages,
   getRooms as fetchRooms,
+  markRoomRead as postRoomRead,
 } from '../api';
 import type { AgentActivity, AgentInfo, DeptTreeNode, MessageInfo, RoleTemplateSummary, RoomState } from '../types';
 import { formatPreview } from '../utils';
 import { resolveRoomLastMessageTime, resolveRoomPreview } from './roomPreview';
 import {
   ROOM_MESSAGES_PAGE_SIZE,
+  registerRoomReadHandler,
   registerTeamReloadHandler,
   resolveOldestLoadedMessageId,
   getRoomEntry,
@@ -80,7 +82,9 @@ export async function loadTeamRooms(teamId: number): Promise<RoomState[]> {
         previousRoom,
         lastMessageTime: timeMap.get(room.room_id),
       }),
-      unread: 0,
+      // #516：未读数的初值来自服务端（按持久化的 Operator 读游标算出），
+      // 不再硬编码 0 —— 否则刷新页面就把未读丢光了。
+      unread: room.operator_unread ?? 0,
       current_turn_agent_id: room.current_turn_agent_id ?? null,
     };
   });
@@ -145,6 +149,54 @@ export async function loadRoleTemplates(): Promise<RoleTemplateSummary[]> {
 }
 
 /**
+ * #516：把「房间已读」游标持久化到服务端。
+ *
+ * 为什么要合并节流：触发点是「进入房间」和「前台房间每收到一条消息」，聊天室一次刷新
+ * 可能连着来好几条，逐条打 HTTP 没必要。同一房间在窗口内多次调用只发一次，取最大 seq。
+ * 失败只打日志：本地未读已经清零，最坏结果是刷新后少恢复一次未读，不该打断聊天。
+ */
+export const ROOM_READ_FLUSH_DELAY_MS = 200;
+
+/** roomId -> 待发送的最大 seq；`null` 表示「本地无该房间消息，按服务端最新推进」。 */
+const pendingRoomReads = new Map<number, number | null>();
+let roomReadTimer: ReturnType<typeof setTimeout> | null = null;
+
+async function flushRoomReads(): Promise<void> {
+  roomReadTimer = null;
+  const batch = [...pendingRoomReads.entries()];
+  pendingRoomReads.clear();
+  await Promise.all(batch.map(async ([roomId, readSeq]) => {
+    try {
+      await postRoomRead(roomId, readSeq ?? undefined);
+    } catch (error) {
+      console.error(error);
+    }
+  }));
+}
+
+/** 排队一次「标记已读」；同一房间的多次调用会在一个窗口内合并。 */
+export function queueRoomRead(roomId: number, readSeq?: number): void {
+  const previous = pendingRoomReads.get(roomId);
+  if (readSeq === undefined) {
+    // 「按服务端最新推进」只用于本地确实没有任何 seq 的时刻；已有具体 seq 时保留具体值。
+    if (previous === undefined) {
+      pendingRoomReads.set(roomId, null);
+    }
+  } else if (previous === null || previous === undefined) {
+    pendingRoomReads.set(roomId, readSeq);
+  } else {
+    pendingRoomReads.set(roomId, Math.max(previous, readSeq));
+  }
+
+  if (roomReadTimer !== null) {
+    return;
+  }
+  roomReadTimer = setTimeout(() => {
+    void flushRoomReads();
+  }, ROOM_READ_FLUSH_DELAY_MS);
+}
+
+/**
  * 把 `team_reloaded` 热更新所需的三个重拉动作注册给 store。
  *
  * 为什么需要显式安装：原实现里这三个 load 就写在 `applyRealtimeEvent` 内，store 因此直接
@@ -152,6 +204,7 @@ export async function loadRoleTemplates(): Promise<RoleTemplateSummary[]> {
  * （App.vue 调用 `startRealtimeClient()` 之前）装配，保证事件到达时处理器已就位。
  */
 export function installRuntimeActions(): void {
+  registerRoomReadHandler(queueRoomRead);
   registerTeamReloadHandler((teamId) => {
     loadTeamRooms(teamId);
     loadTeamAgents(teamId, { includeSpecial: true });
