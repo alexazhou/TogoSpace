@@ -1,13 +1,19 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { getSystemStatus, setLanguage } from '../../api';
+import { getSystemStatus, setLanguage, updateSystemConfig } from '../../api';
 import { isAppLocale } from '../../i18n';
 import { getToken } from '../../authStore';
 import { teams } from '../../teamStore';
 import { displayName } from '../../utils';
 import { getAgentAvatarUrl } from '../../avatar';
-import { connectionState } from '../../appUiState';
+import { connectionState, darkTheme, lightTheme } from '../../appUiState';
+import {
+  getPresetsByMode,
+  normalizeDarkTheme,
+  normalizeLightTheme,
+  type ThemePresetMeta,
+} from '../../theme/presets';
 import { isRealtimeConnected } from '../../realtime/wsClient';
 import { useMobileRuntime } from '../composables/useMobileRuntime';
 import { useMobileAuth } from '../composables/useMobileAuth';
@@ -20,6 +26,18 @@ import SettingsOptionGroup, { type SettingsOption } from '../components/settings
 import SettingsTeamList from '../components/settings/SettingsTeamList.vue';
 import SettingsAccountCard from '../components/settings/SettingsAccountCard.vue';
 import SettingsToast from '../components/settings/SettingsToast.vue';
+import ThemePresetPicker from '../components/settings/ThemePresetPicker.vue';
+// #512：对齐 PC 设置分区（每批新增的面板都在这里挂上）
+import AdvancedPanel from '../components/settings/panels/AdvancedPanel.vue';
+import MaintenancePanel from '../components/settings/panels/MaintenancePanel.vue';
+import McpServersPanel from '../components/settings/panels/McpServersPanel.vue';
+import ModelsPanel from '../components/settings/panels/ModelsPanel.vue';
+import ResourcesPanel from '../components/settings/panels/ResourcesPanel.vue';
+import RolesPanel from '../components/settings/panels/RolesPanel.vue';
+import TeamsPanel from '../components/settings/panels/TeamsPanel.vue';
+import ThirdPartyPanel from '../components/settings/panels/ThirdPartyPanel.vue';
+import SkillsPanel from '../components/settings/panels/SkillsPanel.vue';
+import TokenUsagePanel from '../components/settings/panels/TokenUsagePanel.vue';
 
 /**
  * 手机端「设置」tab。
@@ -45,7 +63,24 @@ const { mode: themeMode, isDark, setMode: setThemeMode } = useMobileTheme();
 const operatorAvatar = getAgentAvatarUrl('operator');
 
 // ── 页内二级层（不新增路由）──
-type Panel = 'root' | 'theme' | 'language' | 'team' | 'account';
+type Panel =
+  | 'root'
+  | 'theme'
+  | 'language'
+  | 'team'
+  | 'account'
+  // #512 起逐批对齐 PC 的 12 个设置分区。**只列已实现的面板**：
+  // 没实现的分区不在首页出现，避免出现「点了没反应」的空入口（#507 已定的口径）。
+  | 'advanced'
+  | 'maintenance'
+  | 'models'
+  | 'thirdParty'
+  | 'mcp'
+  | 'roles'
+  | 'teams'
+  | 'skills'
+  | 'resources'
+  | 'tokenUsage';
 const panel = ref<Panel>('root');
 
 const panelTitle = computed(() => {
@@ -58,6 +93,28 @@ const panelTitle = computed(() => {
       return t('settings.team.title');
     case 'account':
       return t('settings.account.title');
+    // #512：PC 分区标题直接复用 PC 侧 `settings.nav.*`，不另造一份文案
+    case 'advanced':
+      return t('settings.nav.advanced');
+    case 'maintenance':
+      return t('settings.nav.maintenance');
+    case 'skills':
+      return t('settings.nav.skills');
+    case 'tokenUsage':
+      return t('settings.nav.tokenUsage');
+    case 'models':
+      // PC 导航里这一项叫「大模型服务管理」
+      return t('settings.nav.models');
+    case 'thirdParty':
+      return t('settings.nav.thirdPartyServices');
+    case 'mcp':
+      return t('settings.nav.mcpServers');
+    case 'roles':
+      return t('settings.nav.roles');
+    case 'teams':
+      return t('settings.nav.teams');
+    case 'resources':
+      return t('settings.nav.resources');
     default:
       return '';
   }
@@ -166,6 +223,55 @@ function chooseTheme(value: string): void {
   }
   applyTheme(value as MobileThemeMode);
   closePanel();
+}
+
+// ── 主题预设（#512 对齐 PC `appearance` 分区）──
+/**
+ * PC 的「外观」分区只有一件事：选浅色预设（`light-white` 默认 / `light-blue`）
+ * 与深色预设（`dark-blue` 默认），写入后端 `light_theme` / `dark_theme`。
+ * 手机端把这两组并入已有的「主题」面板 —— 同一个面板里先选「用哪种模式」，
+ * 再选「这个模式下用哪套配色」。
+ *
+ * 三处与 PC 的差异（都写在这里，验收时对得上）：
+ * 1. **不弹确认框**：PC 切预设时会弹 `ConfirmDialog`；手机端用户已经点在某张预设卡片上了，
+ *    再加一层弹窗只是多点一次，改成 toast 回报结果。
+ * 2. **`system` 模式下只写预设、不切模式**：PC 没有 system 模式，而在手机端「跟随系统」下
+ *    浅色/深色两套预设都该能提前选好；强行切到 light/dark 会违背用户刚选的「跟随系统」。
+ * 3. **非 system 且预设的 mode 与当前 mode 不同**（如深色模式下点浅色预设）→ 与 PC 一致，
+ *    连模式一起切过去。
+ */
+const lightPresets = computed(() => getPresetsByMode('light'));
+const darkPresets = computed(() => getPresetsByMode('dark'));
+const presetBusy = ref(false);
+
+async function choosePreset(preset: ThemePresetMeta): Promise<void> {
+  if (presetBusy.value) {
+    return;
+  }
+  const label = t(preset.labelKey);
+  presetBusy.value = true;
+  try {
+    // 先写后端：失败时界面不动，避免「显示成功、刷新又回退」的假成功。
+    if (preset.mode === 'light') {
+      if (lightTheme.value !== preset.id) {
+        const result = await updateSystemConfig({ light_theme: preset.id });
+        lightTheme.value = normalizeLightTheme(result.light_theme);
+      }
+    } else if (darkTheme.value !== preset.id) {
+      const result = await updateSystemConfig({ dark_theme: preset.id });
+      darkTheme.value = normalizeDarkTheme(result.dark_theme);
+    }
+    // 非 system 模式下，模式与预设不一致就一起切（PC 的语义）
+    if (themeMode.value !== 'system' && themeMode.value !== preset.mode) {
+      setThemeMode(preset.mode);
+    }
+    showNotice(t('settings.feedback.preset', { name: label }));
+  } catch (error) {
+    console.error('[mobile][settings] update theme preset failed', error);
+    showNotice(t('settings.feedback.presetFailed', { reason: reasonOf(error) }), 'error');
+  } finally {
+    presetBusy.value = false;
+  }
 }
 
 /**
@@ -354,6 +460,31 @@ onMounted(async () => {
         <SettingsSection :hint="t('settings.theme.hint')">
           <SettingsOptionGroup :model-value="themeMode" :options="themeOptions" @select="chooseTheme" />
         </SettingsSection>
+
+        <!-- #512：PC `appearance` 分区的两组预设（浅色 / 深色），写后端，跨端同源 -->
+        <SettingsSection
+          :title="t('settings.appearance.lightGroupTitle')"
+          :hint="t('settings.appearance.lightGroupDesc')"
+        >
+          <ThemePresetPicker
+            :presets="lightPresets"
+            :selected-id="lightTheme"
+            :disabled="presetBusy"
+            @select="choosePreset"
+          />
+        </SettingsSection>
+
+        <SettingsSection
+          :title="t('settings.appearance.darkGroupTitle')"
+          :hint="t('settings.appearance.darkGroupDesc')"
+        >
+          <ThemePresetPicker
+            :presets="darkPresets"
+            :selected-id="darkTheme"
+            :disabled="presetBusy"
+            @select="choosePreset"
+          />
+        </SettingsSection>
       </template>
 
       <template v-else-if="panel === 'language'">
@@ -380,6 +511,46 @@ onMounted(async () => {
             </template>
           </SettingsTeamList>
         </SettingsSection>
+      </template>
+
+      <template v-else-if="panel === 'models'">
+        <ModelsPanel @notify="showNotice" />
+      </template>
+
+      <template v-else-if="panel === 'thirdParty'">
+        <ThirdPartyPanel @notify="showNotice" />
+      </template>
+
+      <template v-else-if="panel === 'mcp'">
+        <McpServersPanel @notify="showNotice" />
+      </template>
+
+      <template v-else-if="panel === 'roles'">
+        <RolesPanel @notify="showNotice" />
+      </template>
+
+      <template v-else-if="panel === 'teams'">
+        <TeamsPanel @notify="showNotice" />
+      </template>
+
+      <template v-else-if="panel === 'advanced'">
+        <AdvancedPanel @notify="showNotice" />
+      </template>
+
+      <template v-else-if="panel === 'tokenUsage'">
+        <TokenUsagePanel />
+      </template>
+
+      <template v-else-if="panel === 'skills'">
+        <SkillsPanel />
+      </template>
+
+      <template v-else-if="panel === 'resources'">
+        <ResourcesPanel @notify="showNotice" />
+      </template>
+
+      <template v-else-if="panel === 'maintenance'">
+        <MaintenancePanel @notify="showNotice" />
       </template>
 
       <template v-else-if="panel === 'account'">
@@ -424,6 +595,28 @@ onMounted(async () => {
         </SettingsSection>
 
         <SettingsSection :title="t('settings.section.ai')">
+          <!-- #512 P2：PC 导航第二项「大模型服务管理」；「三方服务」「MCP 服务」随后补 -->
+          <SettingsRow
+            icon="server"
+            tone="violet"
+            :label="t('settings.nav.models')"
+            :value="t('settings.nav.modelsNote')"
+            @select="openPanel('models')"
+          />
+          <SettingsRow
+            icon="thirdParty"
+            tone="blue"
+            :label="t('settings.nav.thirdPartyServices')"
+            :value="t('settings.nav.thirdPartyServicesNote')"
+            @select="openPanel('thirdParty')"
+          />
+          <SettingsRow
+            icon="mcp"
+            tone="green"
+            :label="t('settings.nav.mcpServers')"
+            :value="t('settings.nav.mcpServersNote')"
+            @select="openPanel('mcp')"
+          />
           <!-- 参考图该组的三项（LLM Providers & API Keys / Default Model / Agent Sandbox & Runtime）
                本轮#507 明确不做；这里只放一行**只读**的真实状态，不可点、无箭头。 -->
           <SettingsRow
@@ -435,7 +628,80 @@ onMounted(async () => {
           />
         </SettingsSection>
 
+        <SettingsSection :title="t('settings.section.collab')">
+          <!-- #512 P3：按 PC 导航顺序落位（teams → roles → skills → resources）；
+               尚未实现的项不上入口，避免「点了没反应」的空壳 -->
+          <SettingsRow
+            icon="team"
+            tone="blue"
+            :label="t('settings.nav.teams')"
+            :value="t('settings.nav.teamsNote')"
+            @select="openPanel('teams')"
+          />
+          <SettingsRow
+            icon="roles"
+            tone="violet"
+            :label="t('settings.nav.roles')"
+            :value="t('settings.nav.rolesNote')"
+            @select="openPanel('roles')"
+          />
+          <SettingsRow
+            icon="skills"
+            tone="amber"
+            :label="t('settings.nav.skills')"
+            :value="t('settings.nav.skillsNote')"
+            @select="openPanel('skills')"
+          />
+          <SettingsRow
+            icon="resources"
+            tone="green"
+            :label="t('settings.nav.resources')"
+            :value="t('settings.nav.resourcesNote')"
+            data-test="open-resources"
+            @select="openPanel('resources')"
+          />
+        </SettingsSection>
+
         <SettingsSection :title="t('settings.section.system')">
+          <!-- #512：按 PC 导航顺序落位（tokenUsage → maintenance → advanced） -->
+          <SettingsRow
+            icon="token"
+            tone="blue"
+            :label="t('settings.nav.tokenUsage')"
+            :value="t('settings.nav.tokenUsageNote')"
+            @select="openPanel('tokenUsage')"
+          />
+          <SettingsRow
+            icon="maintenance"
+            tone="amber"
+            :label="t('settings.nav.maintenance')"
+            :value="t('settings.nav.maintenanceNote')"
+            @select="openPanel('maintenance')"
+          />
+          <SettingsRow
+            icon="advanced"
+            tone="gray"
+            :label="t('settings.nav.advanced')"
+            :value="t('settings.nav.advancedNote')"
+            @select="openPanel('advanced')"
+          />
+          <!-- #512 / PC 导航第 12 项 `quickInit`。
+               PC 侧 `useSettingsRouting.openSection()` 对 `quickInit` 有单独分支：不路由、
+               直接 `openQuickInit()` 弹 `QuickInitModal`（宿主挂在 PC 的 `App.vue`）。
+               手机是独立 UI 树（`MobileApp.vue`），没有那个宿主，硬搬即「PC 布局硬塞」。
+               所以这里给**等价入口**：未初始化（后端 `is_initialized()` 为 false）时出现，
+               点进去落到「大模型服务管理」—— 新增服务商 + 填 Key + 选默认模型 + 保存，
+               正是向导要完成的同一件事（同一份 `saveLlmConfig` 落库）。
+               已初始化时不出现：不在正常用户眼前摆一个「一键初始化」的迷惑入口。 -->
+          <SettingsRow
+            v-if="modelConfigured === false"
+            icon="models"
+            tone="violet"
+            :label="t('settings.nav.quickInit')"
+            :value="t('settings.nav.quickInitNote')"
+            data-test="quick-init-row"
+            @select="openPanel('models')"
+          />
           <SettingsRow
             icon="account"
             tone="amber"

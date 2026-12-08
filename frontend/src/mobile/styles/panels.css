@@ -1,0 +1,332 @@
+/*
+ * 复用 PC 组件所需的**别名变量**（#512 P1 缺陷修复）。
+ *
+ * 起因：`TokenUsageTrendChart.vue` 是 PC 组件、手机端直接复用，它写的是 PC 的老名字
+ * （`--accent` / `--muted` / `--divider` / `--panel-bg` / `--panel-border` / `--text-strong`
+ * / `--focus-border`）。这些名字不是定义在 `theme/tokens.css`，而是定义在 PC 的
+ * `theme/legacy-aliases.css` —— 那份文件只有 PC 入口（`pages/ConsolePage.vue` /
+ * `pages/SettingsPage.vue`）import，手机入口（`mobile/main.ts`）**有意不 import**
+ * （见 `ChatMessageItem.vue:149` 的注释）。
+ *
+ * 后果（不是样式偏差，是**看不见的数据**）：`var(--accent)` 未定义 ⇒ `background` 声明在
+ * 计算值阶段失效 ⇒ 趋势图的柱子整根透明。单元测试只断言 DOM/高度，全绿；393px 截图才看出来。
+ *
+ * 所以这里按 PC `legacy-aliases.css` 的同一份映射补上**只有被复用组件用到的那几个**，
+ * 每一条都写清来源，便于比对（不整份 import，避免 PC 那套表格/气泡变量渗进手机端）。
+ */
+:root {
+  /* PC: `--accent: var(--text-secondary)`（注意不是绿色：PC 的柱子就是次文本色） */
+  --accent: var(--text-secondary);
+  --accent-soft: rgba(127, 145, 164, 0.14);
+  --muted: var(--text-secondary);
+  --text-strong: var(--text-primary);
+  --divider: var(--border-subtle);
+  --panel-bg: var(--surface-panel);
+  --panel-border: var(--border-subtle);
+  --focus-border: var(--interactive-focus-border);
+}
+
+/*
+ * 设置面板共用控件样式（#512）。
+ *
+ * 为什么单独一个文件、而不是每个面板各写一份 scoped：
+ * 12 个分区面板都要「行内左文右控件」「按钮」「输入框」「空态/加载态」这几样，
+ * scoped 样式没法跨组件复用，抄 12 遍必然走形（同一颗按钮在 12 个面板里 12 种圆角）。
+ * 这里的类一律 `mx-` 前缀、只依赖 `theme/tokens.css` 的两端共用变量（与 `mobile.css` 同一条
+ * 边界：只放控件级别的东西，分区自己的排版仍写在各面板的 scoped style 里）。
+ *
+ * 触摸目标：所有可点元素最小 44px 高（iOS HIG），不做「视觉 28px、实际 28px」的抠门尺寸。
+ */
+
+/* ---------- 卡片内纵向容器 ---------- */
+
+/* 放在 `SettingsSection` 的卡片里，让内部各行自己画分割线。 */
+.mx-panel-block {
+  display: flex;
+  flex-direction: column;
+}
+
+/* 一行 = 左侧文字块 + 右侧控件；与 `SettingsRow` 共用内边距，拼在一起看不出两种组件 */
+.mx-panel-line {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.mx-panel-line:first-child {
+  border-top: 0;
+}
+
+.mx-panel-line--stack {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.mx-panel-line__text {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.mx-panel-line__label {
+  color: var(--text-primary);
+  font-size: 0.94rem;
+}
+
+.mx-panel-line__note {
+  color: var(--text-tertiary);
+  font-size: 0.78rem;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 按钮 ---------- */
+
+.mx-panel-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.mx-panel-actions:first-child {
+  border-top: 0;
+}
+
+.mx-btn {
+  width: 100%;
+  min-height: 44px;
+  padding: 11px 14px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--surface-panel-muted);
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.94rem;
+  cursor: pointer;
+  transition: background-color 0.16s ease;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mx-btn:active:not(:disabled) {
+  background: var(--surface-panel-hover, var(--surface-panel-muted));
+}
+
+.mx-btn:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.mx-btn--primary {
+  border-color: transparent;
+  background: var(--state-success);
+  color: #fff;
+  font-weight: 600;
+}
+
+.mx-btn--danger {
+  border-color: transparent;
+  background: var(--state-danger);
+  color: #fff;
+  font-weight: 600;
+}
+
+/* ---------- 表单控件 ---------- */
+
+.mx-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.mx-field:first-child {
+  border-top: 0;
+}
+
+.mx-field__label {
+  color: var(--text-tertiary);
+  font-size: 0.78rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+
+.mx-input,
+.mx-textarea,
+.mx-select {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 44px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--surface-panel-muted);
+  color: var(--text-primary);
+  font-family: inherit;
+  /* 16px 是 iOS Safari 的分水岭：小于 16px 聚焦时会自动放大页面 */
+  font-size: 1rem;
+}
+
+.mx-textarea {
+  min-height: 96px;
+  line-height: 1.5;
+  resize: vertical;
+}
+
+.mx-select {
+  appearance: none;
+  background-image: linear-gradient(45deg, transparent 50%, currentColor 50%),
+    linear-gradient(135deg, currentColor 50%, transparent 50%);
+  background-position: calc(100% - 18px) 20px, calc(100% - 13px) 20px;
+  background-repeat: no-repeat;
+  background-size: 5px 5px, 5px 5px;
+  padding-right: 34px;
+}
+
+.mx-input:disabled,
+.mx-textarea:disabled,
+.mx-select:disabled {
+  opacity: 0.6;
+}
+
+/* ---------- 状态 ---------- */
+
+.mx-empty {
+  margin: 0;
+  padding: 28px 14px;
+  color: var(--text-tertiary);
+  font-size: 0.88rem;
+  line-height: 1.6;
+  text-align: center;
+}
+
+.mx-inline-error {
+  margin: 0;
+  padding: 12px 14px;
+  color: var(--state-danger);
+  font-size: 0.84rem;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+/* 加载骨架：不用 spinner，列表/卡片用灰块占位更接近原生 */
+.mx-skeleton {
+  display: block;
+  border-radius: 10px;
+  background: var(--surface-panel-muted);
+  animation: mx-skeleton-pulse 1.2s ease-in-out infinite;
+}
+
+@keyframes mx-skeleton-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+
+  50% {
+    opacity: 0.55;
+  }
+}
+
+/* ---------- 指标卡（Token 用量等） ---------- */
+
+.mx-metric-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.mx-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--surface-panel-muted);
+}
+
+.mx-metric__label {
+  color: var(--text-tertiary);
+  font-size: 0.74rem;
+}
+
+.mx-metric__value {
+  color: var(--text-primary);
+  font-size: 1.06rem;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- 分段选择器 / chips ---------- */
+
+.mx-segmented {
+  display: flex;
+  gap: 4px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border-subtle);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.mx-segmented::-webkit-scrollbar {
+  display: none;
+}
+
+.mx-segmented__item {
+  flex: none;
+  min-height: 36px;
+  padding: 8px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.84rem;
+  white-space: nowrap;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mx-segmented__item.is-active {
+  border-color: transparent;
+  background: var(--state-success);
+  color: #fff;
+  font-weight: 600;
+}
+
+.mx-chip-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 10px 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.mx-chip {
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--surface-panel-muted);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+}
+
+/* 选中态 chip（#512 P2：provider/model 的输入类型多选、启用态胶囊） */
+.mx-chip.is-on {
+  background: var(--text-primary, #1f2328);
+  color: var(--surface-panel, #fff);
+  border-color: transparent;
+}
+
+.mx-chip:disabled {
+  cursor: default;
+}

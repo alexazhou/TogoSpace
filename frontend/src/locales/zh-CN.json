@@ -607,7 +607,14 @@
       "languageFailed": "语言切换失败：{reason}",
       "theme": "主题已切换：{name}",
       "team": "已切换到团队「{name}」",
-      "teamFailed": "团队切换失败：{reason}"
+      "teamFailed": "团队切换失败：{reason}",
+      "saved": "已保存",
+      "saveFailed": "保存失败：{reason}",
+      "refreshFailed": "刷新失败：{reason}",
+      "actionFailed": "操作失败：{reason}",
+      "preset": "已应用主题「{name}」",
+      "presetFailed": "主题预设切换失败：{reason}",
+      "retry": "重试"
     },
     "title": "系统设置",
     "back": "返回主界面",
@@ -751,7 +758,22 @@
         "video": "视频 (V)"
       },
       "inputHint": "文本始终启用。声明\"图片\"的模型可接收图片消息。",
-      "visionBadge": "视觉"
+      "visionBadge": "视觉",
+      "newModelTitle": "新增模型",
+      "contextReset": "恢复默认值",
+      "unsavedTitle": "未保存的改动",
+      "unsavedHint": "服务商与模型的增删改都要点保存才对后端生效。",
+      "discard": "放弃改动",
+      "testOk": "连通正常",
+      "testFailed": "连接失败",
+      "advancedFields": "高级选项",
+      "addUrl": "添加地址",
+      "addHeader": "添加 Header",
+      "providerRequireHint": "服务名称与 API Key 均为必填",
+      "showKey": "显示",
+      "hideKey": "隐藏",
+      "unexposedKeptHint": "未在此处展示的字段（开关、温度等）会按原值保留。",
+      "typeOther": "其他"
     },
     "thirdParty": {
       "loading": "正在加载...",
@@ -888,6 +910,7 @@
       "uploadTitle": "上传资源",
       "uploadDropTitle": "拖拽文件到此处，或点击选择",
       "uploadDropHint": "支持多文件，单文件不超过 {max}，空文件会被拒绝",
+      "chooseFile": "选择文件",
       "uploadEmptyFile": "「{name}」是空文件，无法上传。",
       "uploadTooLarge": "「{name}」（{detail}）超过单文件上限 {max}。",
       "uploadPathLabel": "资源路径（可选）",
@@ -1006,7 +1029,8 @@
         "type": "类型",
         "soul": "角色 Soul",
         "actions": "操作"
-      }
+      },
+      "systemReadonlyHint": "系统模板为只读，不能在此修改名称与 Soul。"
     },
     "skills": {
       "title": "技能管理",
@@ -1243,12 +1267,14 @@
       "checking": "检查中...",
       "updateAvailable": "发现新版本: v{version}",
       "upToDate": "已是最新版本",
-      "goToDownload": "前往下载"
+      "goToDownload": "前往下载",
+      "hint": "自动检查更新的开关状态写入后端配置，PC 端刷新后同样生效。"
     },
     "section": {
       "appearance": "外观与通用",
       "ai": "AI 与模型",
-      "system": "系统"
+      "system": "系统",
+      "collab": "团队与协作"
     },
     "connection": {
       "connected": "已连接",

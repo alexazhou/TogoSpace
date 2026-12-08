@@ -11,12 +11,13 @@
  * 而设计稿要求的是统一的线性图标观感。
  */
 import { computed } from 'vue';
+import type { SettingsIconName, SettingsIconTone } from './types';
 
 const props = withDefaults(defineProps<{
   /** 图标语义名，决定画哪个字形。 */
-  name: 'appearance' | 'language' | 'team' | 'system' | 'version' | 'account' | 'server';
+  name: SettingsIconName;
   /** 色相语义，决定底色与描边颜色。 */
-  tone?: 'blue' | 'green' | 'amber' | 'violet' | 'gray';
+  tone?: SettingsIconTone;
   /** 视觉尺寸（px），默认与参考图的行高比例一致。 */
   size?: number;
 }>(), {
@@ -77,6 +78,50 @@ const style = computed(() => {
       <g v-else-if="name === 'account'">
         <circle cx="12" cy="8.5" r="3.4" />
         <path d="M5 19.5c.8-3.4 3.6-5.2 7-5.2s6.2 1.8 7 5.2" />
+      </g>
+      <!-- 模型服务：芯片（对外接脚 + 内方块） -->
+      <g v-else-if="name === 'models'">
+        <rect x="7" y="7" width="10" height="10" rx="2.2" />
+        <path d="M10.2 4v3M13.8 4v3M10.2 17v3M13.8 17v3M4 10.2h3M4 13.8h3M17 10.2h3M17 13.8h3" />
+      </g>
+      <!-- 第三方服务：拼图块 -->
+      <g v-else-if="name === 'thirdParty'">
+        <path d="M5 9.5h3.2V7.2a2.3 2.3 0 1 1 4.6 0v2.3h3.2a1 1 0 0 1 1 1v3.1h2.3a2.3 2.3 0 1 1 0 4.6h-2.3v3.1a1 1 0 0 1-1 1H5.5a1.2 1.2 0 0 1-1.2-1.2V10.5A1 1 0 0 1 5 9.5z" />
+      </g>
+      <!-- MCP：节点连接（中心节点 + 两条支线） -->
+      <g v-else-if="name === 'mcp'">
+        <circle cx="8" cy="8" r="2.4" />
+        <circle cx="16" cy="8" r="2.4" />
+        <circle cx="12" cy="16.5" r="2.4" />
+        <path d="M10.2 9.4 11.2 14.4M13.8 9.4 12.8 14.4" />
+      </g>
+      <!-- 角色：徽章（盾 + 星） -->
+      <g v-else-if="name === 'roles'">
+        <path d="M12 4.2 19 6.6v5.2c0 4-2.9 7-7 8.2-4.1-1.2-7-4.2-7-8.2V6.6z" />
+        <path d="m12 9.4 1.1 2.2 2.4.35-1.75 1.7.42 2.4L12 14.95l-2.17 1.12.42-2.4L8.5 11.95l2.4-.35z" />
+      </g>
+      <!-- 技能：闪电 -->
+      <g v-else-if="name === 'skills'">
+        <path d="M13.5 3.5 6.8 13h4.2l-.9 7.5 6.9-9.6h-4.4z" />
+      </g>
+      <!-- 资源：文件夹 -->
+      <g v-else-if="name === 'resources'">
+        <path d="M4 7.2A1.8 1.8 0 0 1 5.8 5.4h3.4l1.8 2.2h7.2A1.8 1.8 0 0 1 20 9.4v8.4a1.8 1.8 0 0 1-1.8 1.8H5.8A1.8 1.8 0 0 1 4 17.8z" />
+      </g>
+      <!-- Token 用量：柱状图 -->
+      <g v-else-if="name === 'token'">
+        <path d="M4.5 19.5h15" />
+        <path d="M7.5 19.5v-5.2M12 19.5V8.6M16.5 19.5v-8" />
+      </g>
+      <!-- 数据维护：扳手 -->
+      <g v-else-if="name === 'maintenance'">
+        <path d="M14.8 4.6a4.6 4.6 0 0 0-5.9 5.9L4.4 15a2 2 0 0 0 2.8 2.8l4.5-4.5a4.6 4.6 0 0 0 5.9-5.9l-2.6 2.6-2.2-.6-.6-2.2z" />
+      </g>
+      <!-- 高级：滑杆 -->
+      <g v-else-if="name === 'advanced'">
+        <path d="M5 9h9M18 9h1M5 15h4M13 15h6" />
+        <circle cx="16" cy="9" r="2" />
+        <circle cx="11" cy="15" r="2" />
       </g>
       <!-- 服务端 / 主机：机架 -->
       <g v-else>

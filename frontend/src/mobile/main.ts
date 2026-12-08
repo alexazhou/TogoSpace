@@ -11,6 +11,9 @@ import { installThemeColorSync } from './utils/themeColor';
 import { resolveStoredTheme } from './composables/useMobileTheme';
 import '../theme/tokens.css';
 import './styles/mobile.css';
+// #512：设置分区面板共用控件样式（.mx-btn / .mx-field / .mx-metric …），
+// 与 mobile.css 同一条边界（只放控件级别，分区排版在各面板 scoped style 里）。
+import './styles/panels.css';
 
 // 主题：读手机端自己的键（`mobile-theme-mode`，三态），首次没有该键时继承 PC 的 `theme-mode`；
 // 解析规则与 `useMobileTheme` 是同一份实现（`resolveStoredTheme`），避免两处各写一套。

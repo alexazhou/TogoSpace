@@ -607,7 +607,14 @@
       "languageFailed": "Failed to switch language: {reason}",
       "theme": "Theme switched: {name}",
       "team": "Switched to team {name}",
-      "teamFailed": "Failed to switch team: {reason}"
+      "teamFailed": "Failed to switch team: {reason}",
+      "saved": "Saved",
+      "saveFailed": "Failed to save: {reason}",
+      "refreshFailed": "Failed to refresh: {reason}",
+      "actionFailed": "Action failed: {reason}",
+      "preset": "Applied theme: {name}",
+      "presetFailed": "Failed to switch theme preset: {reason}",
+      "retry": "Retry"
     },
     "title": "Settings",
     "back": "Back to Main",
@@ -751,7 +758,22 @@
         "video": "Video (V)"
       },
       "inputHint": "Text is always enabled. Models declaring Image can receive image messages.",
-      "visionBadge": "Vision"
+      "visionBadge": "Vision",
+      "newModelTitle": "New Model",
+      "contextReset": "Reset to defaults",
+      "unsavedTitle": "Unsaved changes",
+      "unsavedHint": "Adds, edits and removals of providers/models only take effect after saving.",
+      "discard": "Discard changes",
+      "testOk": "Connected",
+      "testFailed": "Failed",
+      "advancedFields": "Advanced options",
+      "addUrl": "Add URL",
+      "addHeader": "Add header",
+      "providerRequireHint": "Name and API key are both required",
+      "showKey": "Show",
+      "hideKey": "Hide",
+      "unexposedKeptHint": "Fields not shown here (enabled, temperature, ...) are kept as-is.",
+      "typeOther": "Other"
     },
     "thirdParty": {
       "loading": "Loading...",
@@ -888,6 +910,7 @@
       "uploadTitle": "Upload resources",
       "uploadDropTitle": "Drop files here, or click to choose",
       "uploadDropHint": "Multiple files supported, up to {max} each; empty files are rejected",
+      "chooseFile": "Choose files",
       "uploadEmptyFile": "\"{name}\" is an empty file and cannot be uploaded.",
       "uploadTooLarge": "\"{name}\" ({detail}) exceeds the {max} per-file limit.",
       "uploadPathLabel": "Resource path (optional)",
@@ -1006,7 +1029,8 @@
         "type": "Type",
         "soul": "Soul",
         "actions": "Actions"
-      }
+      },
+      "systemReadonlyHint": "System templates are read-only here (name and soul cannot be changed)."
     },
     "skills": {
       "title": "Skill Management",
@@ -1243,12 +1267,14 @@
       "checking": "Checking...",
       "updateAvailable": "New version available: v{version}",
       "upToDate": "Up to date",
-      "goToDownload": "Go to download"
+      "goToDownload": "Go to download",
+      "hint": "The auto-check setting is stored on the backend, so it takes effect on desktop after a refresh."
     },
     "section": {
       "appearance": "Appearance & General",
       "ai": "AI & Models",
-      "system": "System"
+      "system": "System",
+      "collab": "Team & Collaboration"
     },
     "connection": {
       "connected": "Connected",

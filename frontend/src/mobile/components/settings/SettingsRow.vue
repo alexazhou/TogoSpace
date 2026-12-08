@@ -10,12 +10,13 @@
  * 组件不发请求、不改状态，只把点击抛给页面，便于单测。
  */
 import SettingsIcon from './SettingsIcon.vue';
+import type { SettingsIconName, SettingsIconTone } from './types';
 
 withDefaults(defineProps<{
   /** 图标语义名（见 SettingsIcon）。 */
-  icon: 'appearance' | 'language' | 'team' | 'system' | 'version' | 'account' | 'server';
+  icon: SettingsIconName;
   /** 图标色调。 */
-  tone?: 'blue' | 'green' | 'amber' | 'violet' | 'gray';
+  tone?: SettingsIconTone;
   /** 行名称。 */
   label: string;
   /** 右侧当前值（如「深色」「English」），省略则不显示。 */
