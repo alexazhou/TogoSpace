@@ -749,7 +749,22 @@
         "video": "视频 (V)"
       },
       "inputHint": "文本始终启用。声明\"图片\"的模型可接收图片消息。",
-      "visionBadge": "视觉"
+      "visionBadge": "视觉",
+      "newModelTitle": "新增模型",
+      "contextReset": "恢复默认值",
+      "unsavedTitle": "未保存的改动",
+      "unsavedHint": "服务商与模型的增删改都要点保存才对后端生效。",
+      "discard": "放弃改动",
+      "testOk": "连通正常",
+      "testFailed": "连接失败",
+      "advancedFields": "高级选项",
+      "addUrl": "添加地址",
+      "addHeader": "添加 Header",
+      "providerRequireHint": "服务名称与 API Key 均为必填",
+      "showKey": "显示",
+      "hideKey": "隐藏",
+      "unexposedKeptHint": "未在此处展示的字段（开关、温度等）会按原值保留。",
+      "typeOther": "其他"
     },
     "thirdParty": {
       "loading": "正在加载...",

@@ -39,6 +39,11 @@ const connectionState = ref<'connected' | 'connecting' | 'reconnecting' | 'waiti
 const teams = ref<TeamSummary[]>([]);
 
 const updateSystemConfig = vi.fn();
+// #512 P2：models 面板用到的四个接口（页面级导航测试要能把面板挂起来）
+const getLlmConfig = vi.fn();
+const getFrontendConfig = vi.fn();
+const getProviderPresets = vi.fn();
+const saveLlmConfig = vi.fn();
 const checkUpdate = vi.fn();
 const backupDatabase = vi.fn();
 const getTeamPresetExport = vi.fn();
@@ -50,6 +55,10 @@ vi.mock('../../api', () => ({
   checkUpdate: (...args: unknown[]) => checkUpdate(...args),
   backupDatabase: (...args: unknown[]) => backupDatabase(...args),
   getTeamPresetExport: (...args: unknown[]) => getTeamPresetExport(...args),
+  getLlmConfig: (...args: unknown[]) => getLlmConfig(...args),
+  getFrontendConfig: (...args: unknown[]) => getFrontendConfig(...args),
+  getProviderPresets: (...args: unknown[]) => getProviderPresets(...args),
+  saveLlmConfig: (...args: unknown[]) => saveLlmConfig(...args),
 }));
 
 vi.mock('../../authStore', () => ({
@@ -177,11 +186,13 @@ describe('mobile/pages/MobileSettingsPage · 结构与行式入口（标准 1/4�
 
     // 行式入口。**#512 起这里会随批次增长**：每实现一个 PC 设置分区就在首页上一行，
     // 所以这条断言是有意的「全量快照」门禁 —— 多出一行（空壳入口）或少一行都会红。
-    // 当前批次（P1）：主题 / 语言 / 模型服务 / 系统维护 / 高级设置 / 账号 / 软件版本
+    // 当前批次（P2）：主题 / 语言 / **大模型服务管理** / 模型服务（只读状态） / 技能管理 /
+    //   用量统计 / 系统维护 / 高级设置 / 账号 / 软件版本
     const rowLabels = wrapper.findAll('.mx-set-row__label').map((node) => node.text());
     expect(rowLabels).toEqual([
       '主题',
       '语言',
+      '大模型服务管理',
       '模型服务',
       '技能管理',
       '用量统计',
@@ -192,14 +203,15 @@ describe('mobile/pages/MobileSettingsPage · 结构与行式入口（标准 1/4�
     ]);
   });
 
-  it('可点的行有箭头，不可点的行（版本 / 模型服务）没有箭头', async () => {
+  it('可点的行有箭头，不可点的行（版本 / 模型服务状态）没有箭头', async () => {
     const { wrapper } = mountPage();
     await flushPromises();
 
     const rows = wrapper.findAll('.mx-set-row');
     const chevronCount = rows.filter((row) => row.find('.mx-set-row__chevron').exists()).length;
-    // 可点：主题、语言、技能管理、用量统计、系统维护、高级设置、账号；不可点：模型服务、软件版本
-    expect(chevronCount).toBe(7);
+    // 可点：主题、语言、大模型服务管理、技能管理、用量统计、系统维护、高级设置、账号；
+    // 不可点：模型服务（只读状态行）、软件版本
+    expect(chevronCount).toBe(8);
 
     // 反过来也钉一次：**每一行要么是 button + 箭头，要么是 div + 无箭头**，
     // 不存在「长得能点但点了没反应」的第三种形态（#507 口径）。
@@ -213,9 +225,17 @@ describe('mobile/pages/MobileSettingsPage · 结构与行式入口（标准 1/4�
     expect(versionRow?.element.tagName).not.toBe('BUTTON');
     expect(versionRow?.find('.mx-set-row__chevron').exists()).toBe(false);
 
-    const modelRow = rows.find((row) => row.text().includes('模型服务'));
+    // 注意：标签要**精确**匹配。`大模型服务管理` 也含「模型服务」子串，
+    // 用 includes 会命中那一行（它是可点的入口），把这条断言测成假绿。
+    const modelRow = rows.find((row) => row.find('.mx-set-row__label').text() === '模型服务');
+    expect(modelRow).toBeTruthy();
     expect(modelRow?.element.tagName).not.toBe('BUTTON');
     expect(modelRow?.find('.mx-set-row__chevron').exists()).toBe(false);
+
+    // 正向对照：可点的「大模型服务管理」必须是 button 且有箭头
+    const modelsEntry = rows.find((row) => row.find('.mx-set-row__label').text() === '大模型服务管理');
+    expect(modelsEntry?.element.tagName).toBe('BUTTON');
+    expect(modelsEntry?.find('.mx-set-row__chevron').exists()).toBe(true);
   });
 
   it('版本行的值来自后端真实版本（标准 4）', async () => {
@@ -551,6 +571,48 @@ describe('mobile/pages/MobileSettingsPage · #512 新增分区入口', () => {
     await wrapper.find('.mx-back').trigger('click');
     await flushPromises();
     expect(wrapper.find('.mx-page__title').text()).toBe('系统设置');
+  });
+
+  it('「大模型服务管理」行可点，点进去是真实的 models 面板（不是空壳入口）', async () => {
+    getLlmConfig.mockResolvedValue({
+      llm_providers: [
+        { name: 'openai', enable: true, type: 'openai', api_key: 'sk-x', urls: {}, models: [] },
+      ],
+      default_models: { primary: '', lite: '', vision: '', advanced: '' },
+      context_config: {
+        context_window_tokens: 131072,
+        reserve_output_tokens: 24576,
+        compact_trigger_ratio: 0.85,
+        compact_summary_max_tokens: 6144,
+      },
+    });
+    getFrontendConfig.mockResolvedValue({
+      context_config_defaults: {
+        context_window_tokens: 131072,
+        reserve_output_tokens: 24576,
+        compact_trigger_ratio: 0.85,
+        compact_summary_max_tokens: 6144,
+      },
+    });
+    getProviderPresets.mockResolvedValue({ openai: { label: 'OpenAI' } });
+
+    const { wrapper } = mountPage();
+    await flushPromises();
+
+    const row = wrapper.findAll('.mx-set-row').find(
+      (node) => node.find('.mx-set-row__label').text() === '大模型服务管理',
+    );
+    expect(row).toBeTruthy();
+    await row?.trigger('click');
+    await flushPromises();
+
+    expect(wrapper.find('.mx-page__title--detail').text()).toBe('大模型服务管理');
+    // 真的把配置拉起来渲染了：服务商名出现
+    expect(wrapper.text()).toContain('openai');
+    // 加载失败的兜底不该出现
+    expect(wrapper.text()).not.toContain(zhCN.settings.models.loadFailed);
+    // 没有改动时不该出现保存条「未保存的改动」
+    expect(wrapper.text()).not.toContain(zhCN.settings.models.unsavedTitle);
   });
 
   it('「高级设置」行可点，点进去能看到自动检查更新开关与版本行', async () => {

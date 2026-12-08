@@ -749,7 +749,22 @@
         "video": "Video (V)"
       },
       "inputHint": "Text is always enabled. Models declaring Image can receive image messages.",
-      "visionBadge": "Vision"
+      "visionBadge": "Vision",
+      "newModelTitle": "New Model",
+      "contextReset": "Reset to defaults",
+      "unsavedTitle": "Unsaved changes",
+      "unsavedHint": "Adds, edits and removals of providers/models only take effect after saving.",
+      "discard": "Discard changes",
+      "testOk": "Connected",
+      "testFailed": "Failed",
+      "advancedFields": "Advanced options",
+      "addUrl": "Add URL",
+      "addHeader": "Add header",
+      "providerRequireHint": "Name and API key are both required",
+      "showKey": "Show",
+      "hideKey": "Hide",
+      "unexposedKeptHint": "Fields not shown here (enabled, temperature, ...) are kept as-is.",
+      "typeOther": "Other"
     },
     "thirdParty": {
       "loading": "Loading...",

@@ -291,3 +291,14 @@
   color: var(--text-secondary);
   font-size: 0.78rem;
 }
+
+/* 选中态 chip（#512 P2：provider/model 的输入类型多选、启用态胶囊） */
+.mx-chip.is-on {
+  background: var(--text-primary, #1f2328);
+  color: var(--surface-panel, #fff);
+  border-color: transparent;
+}
+
+.mx-chip:disabled {
+  cursor: default;
+}
