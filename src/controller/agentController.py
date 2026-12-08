@@ -1,8 +1,8 @@
 from typing import Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, StrictInt
 
-from constants import DriverType, AgentStatus
+from constants import AVATAR_INDEX_MAX, AVATAR_INDEX_MIN, DriverType, AgentStatus
 from controller.baseController import BaseHandler
 from dal.db import gtTeamManager, gtAgentManager, gtRoleTemplateManager, gtAgentTaskManager
 from service.agentService.toolRegistry import validate_tool_allow_specs
@@ -399,6 +399,39 @@ class AgentModifyPropertiesRequest(BaseModel):
     model: str | None = None
     allow_tools: list[str] | None = None
     allow_skills: list[str] | None = None
+    # 头像编号（#517）。显式传 `null` = 清除设置、回到「按 name 哈希」；
+    # 字段缺席 = 不改动（与上面三个字段一致，靠 `model_fields_set` 区分）。
+    #
+    # 用 `StrictInt` 而不是 `int`：pydantic 的宽松模式里 `true` 会被当成 1（Python 里
+    # `bool` 是 `int` 的子类），请求体里一个 `"avatar_index": true` 就会静默改成 1 号头像。
+    # 严格模式把这类类型错误挡在解析阶段（`1.5` / `"57"` 同理）。
+    avatar_index: StrictInt | None = None
+
+
+def _assert_valid_avatar_index(value: int | None) -> None:
+    """校验头像编号落在素材范围内（`None` = 清除设置，永远合法）。
+
+    为什么不放进 pydantic 的约束（`Field(ge=...)`）：pydantic 的 `None` 与「越界整型」
+    会走同一套校验报错，而本接口要区分「清除设置」与「非法值」两种语义；且范围来自
+    `constants`（素材张数会变），放在这里能给出带上下界的错误信息。
+    也拦 `bool`：Python 里 `True` 是 `int` 的子类，不加这一条会把 `true` 当成 1。
+    HTTP 入口已经由 `avatar_index: StrictInt` 挡住布尔/浮点/字符串，这里是**兜底**：
+    本函数可能被别的写入路径直接调用（不经那个请求模型）。
+    """
+    if value is None:
+        return
+    assertUtil.assertFalse(
+        isinstance(value, bool),
+        error_message=f"avatar_index 必须是整数，收到布尔值 {value!r}",
+        error_code="invalid_avatar_index",
+    )
+    assertUtil.assertTrue(
+        isinstance(value, int) and AVATAR_INDEX_MIN <= value <= AVATAR_INDEX_MAX,
+        error_message=(
+            f"avatar_index 必须在 {AVATAR_INDEX_MIN}..{AVATAR_INDEX_MAX} 之间，收到 {value!r}"
+        ),
+        error_code="invalid_avatar_index",
+    )
 
 
 class AgentModifyPropertiesHandler(BaseHandler):
@@ -422,6 +455,10 @@ class AgentModifyPropertiesHandler(BaseHandler):
         
         if "allow_skills" in request.model_fields_set:
             agent.allow_skills = request.allow_skills
+
+        if "avatar_index" in request.model_fields_set:
+            _assert_valid_avatar_index(request.avatar_index)
+            agent.avatar_index = request.avatar_index
 
         await gtAgentManager.save_agent(agent)
 

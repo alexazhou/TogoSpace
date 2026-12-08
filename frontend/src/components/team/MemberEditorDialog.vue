@@ -1,7 +1,11 @@
 <script setup lang="ts">
 import ModalDialog from '../ui/ModalDialog.vue';
-import { computed } from 'vue';
+import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { getAgentDetail, updateAgentProperties } from '../../api';
+import { showGlobalSuccessToast } from '../../appUiState';
+import { normalizeAvatarIndex } from '../../avatar';
+import AvatarPicker from '../ui/AvatarPicker.vue';
 import AgentCardBase from '../agent/AgentCardBase.vue';
 import AgentTemplateCard from '../agent/AgentTemplateCard.vue';
 import CustomSelect from '../ui/CustomSelect.vue';
@@ -69,6 +73,65 @@ const employeeNumberDisplay = computed(() => props.employeeNumber || t('member.e
 const canSaveMember = computed(() => Boolean(props.memberName.trim() && props.selectedTemplateId !== null));
 const memberTemplateSoul = computed(() => props.currentTemplateSoul.trim() || t('member.noSoul'));
 const selectedMemberAvatarSeed = computed(() => props.memberName.trim());
+
+/**
+ * 头像（#517）：这个弹窗属于**团队管理后台**入口，与「属性页」复用同一个
+ * `AvatarPicker` 组件。
+ *
+ * 保存节奏与其它字段不同 —— 其它字段进草稿树、随「保存成员」一起提交，而头像是
+ * **即时保存**：它不参与组织树的草稿模型（`useTeamOrgTree` 的 draft 里没有头像这一格，
+ * 硬塞进去要改整条 save 载荷），所以这里直接调 `modify_properties`，并明确提示
+ * 「立即生效」。好处是权限/状态无关（成员编辑要求团队停用，而 modify_properties
+ * 走 `hot_reload_agent`，停用状态下同样可用）。
+ */
+const avatarIndex = ref<number | null>(null);
+const avatarLoading = ref(false);
+const avatarSaving = ref(false);
+
+/** 当前 Agent 是否已有 id（新建成员在保存前没有 id，无法写头像）。 */
+const avatarEditable = computed(() => Boolean(props.editable) && props.agentId !== null && !avatarSaving.value && !avatarLoading.value);
+
+watch(
+  () => [props.open, props.agentId] as const,
+  async ([open, agentId]) => {
+    avatarIndex.value = null;
+    if (!open || agentId === null) {
+      return;
+    }
+    avatarLoading.value = true;
+    try {
+      // 自己取一次详情：头像不属于组织树草稿，父组件没有把它传进来。
+      // 这次请求顺带把 `avatar_index` 灌进全局注册表（见 `api/agents.ts`）。
+      const detail = await getAgentDetail(agentId);
+      avatarIndex.value = normalizeAvatarIndex(detail.avatar_index);
+    } catch (error) {
+      console.error('Failed to load agent avatar', error);
+    } finally {
+      avatarLoading.value = false;
+    }
+  },
+  { immediate: true },
+);
+
+async function saveAvatar(value: number | null): Promise<void> {
+  if (!avatarEditable.value || props.agentId === null) {
+    return;
+  }
+  const previous = avatarIndex.value;
+  // 乐观更新：选择器要立刻显示选中态；失败时回滚。
+  avatarIndex.value = value;
+  avatarSaving.value = true;
+  try {
+    const detail = await updateAgentProperties(props.agentId, { avatar_index: value });
+    avatarIndex.value = normalizeAvatarIndex(detail.avatar_index);
+    showGlobalSuccessToast(t('agent.avatarSaved'));
+  } catch (error) {
+    avatarIndex.value = previous;
+    console.error('Failed to save avatar', error);
+  } finally {
+    avatarSaving.value = false;
+  }
+}
 
 </script>
 
@@ -154,6 +217,21 @@ const selectedMemberAvatarSeed = computed(() => props.memberName.trim());
           />
           <small class="member-editor-field-note member-editor-field-note--placeholder" aria-hidden="true">{{ t('member.employeeNote') }}</small>
         </label>
+      </div>
+
+      <div class="member-editor-avatar">
+        <div class="member-editor-avatar-head">
+          <span class="panel-label">{{ t('agent.avatarSectionTitle') }}</span>
+          <small class="member-editor-field-note">
+            {{ props.agentId === null ? t('agent.avatarNewMemberHint') : t('agent.avatarImmediateHint') }}
+          </small>
+        </div>
+        <AvatarPicker
+          :model-value="avatarIndex"
+          :agent-name="memberNameModel"
+          :disabled="!avatarEditable"
+          @update:model-value="saveAvatar"
+        />
       </div>
 
       <div class="member-editor-body">
@@ -255,6 +333,25 @@ const selectedMemberAvatarSeed = computed(() => props.memberName.trim());
 </template>
 
 <style scoped>
+.member-editor-avatar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  background: var(--surface-soft);
+  margin: 12px 0;
+}
+
+.member-editor-avatar-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
 
 .member-editor-dialog {
   width: min(920px, 100%);
