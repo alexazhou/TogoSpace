@@ -20,6 +20,9 @@ import SettingsOptionGroup, { type SettingsOption } from '../components/settings
 import SettingsTeamList from '../components/settings/SettingsTeamList.vue';
 import SettingsAccountCard from '../components/settings/SettingsAccountCard.vue';
 import SettingsToast from '../components/settings/SettingsToast.vue';
+// #512：对齐 PC 设置分区（每批新增的面板都在这里挂上）
+import AdvancedPanel from '../components/settings/panels/AdvancedPanel.vue';
+import MaintenancePanel from '../components/settings/panels/MaintenancePanel.vue';
 
 /**
  * 手机端「设置」tab。
@@ -45,7 +48,16 @@ const { mode: themeMode, isDark, setMode: setThemeMode } = useMobileTheme();
 const operatorAvatar = getAgentAvatarUrl('operator');
 
 // ── 页内二级层（不新增路由）──
-type Panel = 'root' | 'theme' | 'language' | 'team' | 'account';
+type Panel =
+  | 'root'
+  | 'theme'
+  | 'language'
+  | 'team'
+  | 'account'
+  // #512 起逐批对齐 PC 的 12 个设置分区。**只列已实现的面板**：
+  // 没实现的分区不在首页出现，避免出现「点了没反应」的空入口（#507 已定的口径）。
+  | 'advanced'
+  | 'maintenance';
 const panel = ref<Panel>('root');
 
 const panelTitle = computed(() => {
@@ -58,6 +70,11 @@ const panelTitle = computed(() => {
       return t('settings.team.title');
     case 'account':
       return t('settings.account.title');
+    // #512：PC 分区标题直接复用 PC 侧 `settings.nav.*`，不另造一份文案
+    case 'advanced':
+      return t('settings.nav.advanced');
+    case 'maintenance':
+      return t('settings.nav.maintenance');
     default:
       return '';
   }
@@ -382,6 +399,14 @@ onMounted(async () => {
         </SettingsSection>
       </template>
 
+      <template v-else-if="panel === 'advanced'">
+        <AdvancedPanel @notify="showNotice" />
+      </template>
+
+      <template v-else-if="panel === 'maintenance'">
+        <MaintenancePanel @notify="showNotice" />
+      </template>
+
       <template v-else-if="panel === 'account'">
         <SettingsSection>
           <SettingsAccountCard
@@ -436,6 +461,21 @@ onMounted(async () => {
         </SettingsSection>
 
         <SettingsSection :title="t('settings.section.system')">
+          <!-- #512：按 PC 导航顺序落位；tokenUsage 面板在下一批次，未实现前不上入口 -->
+          <SettingsRow
+            icon="maintenance"
+            tone="amber"
+            :label="t('settings.nav.maintenance')"
+            :value="t('settings.nav.maintenanceNote')"
+            @select="openPanel('maintenance')"
+          />
+          <SettingsRow
+            icon="advanced"
+            tone="gray"
+            :label="t('settings.nav.advanced')"
+            :value="t('settings.nav.advancedNote')"
+            @select="openPanel('advanced')"
+          />
           <SettingsRow
             icon="account"
             tone="amber"

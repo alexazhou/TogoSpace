@@ -598,7 +598,11 @@
       "languageFailed": "Failed to switch language: {reason}",
       "theme": "Theme switched: {name}",
       "team": "Switched to team {name}",
-      "teamFailed": "Failed to switch team: {reason}"
+      "teamFailed": "Failed to switch team: {reason}",
+      "saved": "Saved",
+      "saveFailed": "Failed to save: {reason}",
+      "refreshFailed": "Failed to refresh: {reason}",
+      "actionFailed": "Action failed: {reason}"
     },
     "title": "Settings",
     "back": "Back to Main",
@@ -1234,7 +1238,8 @@
       "checking": "Checking...",
       "updateAvailable": "New version available: v{version}",
       "upToDate": "Up to date",
-      "goToDownload": "Go to download"
+      "goToDownload": "Go to download",
+      "hint": "The auto-check setting is stored on the backend, so it takes effect on desktop after a refresh."
     },
     "section": {
       "appearance": "Appearance & General",

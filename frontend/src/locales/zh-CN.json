@@ -598,7 +598,11 @@
       "languageFailed": "语言切换失败：{reason}",
       "theme": "主题已切换：{name}",
       "team": "已切换到团队「{name}」",
-      "teamFailed": "团队切换失败：{reason}"
+      "teamFailed": "团队切换失败：{reason}",
+      "saved": "已保存",
+      "saveFailed": "保存失败：{reason}",
+      "refreshFailed": "刷新失败：{reason}",
+      "actionFailed": "操作失败：{reason}"
     },
     "title": "系统设置",
     "back": "返回主界面",
@@ -1234,7 +1238,8 @@
       "checking": "检查中...",
       "updateAvailable": "发现新版本: v{version}",
       "upToDate": "已是最新版本",
-      "goToDownload": "前往下载"
+      "goToDownload": "前往下载",
+      "hint": "自动检查更新的开关状态写入后端配置，PC 端刷新后同样生效。"
     },
     "section": {
       "appearance": "外观与通用",

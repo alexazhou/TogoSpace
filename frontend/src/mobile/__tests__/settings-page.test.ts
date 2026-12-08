@@ -38,9 +38,18 @@ const connectionState = ref<'connected' | 'connecting' | 'reconnecting' | 'waiti
 
 const teams = ref<TeamSummary[]>([]);
 
+const updateSystemConfig = vi.fn();
+const checkUpdate = vi.fn();
+const backupDatabase = vi.fn();
+const getTeamPresetExport = vi.fn();
+
 vi.mock('../../api', () => ({
   setLanguage: (...args: unknown[]) => setLanguage(...args),
   getSystemStatus: (...args: unknown[]) => getSystemStatus(...args),
+  updateSystemConfig: (...args: unknown[]) => updateSystemConfig(...args),
+  checkUpdate: (...args: unknown[]) => checkUpdate(...args),
+  backupDatabase: (...args: unknown[]) => backupDatabase(...args),
+  getTeamPresetExport: (...args: unknown[]) => getTeamPresetExport(...args),
 }));
 
 vi.mock('../../authStore', () => ({
@@ -51,8 +60,20 @@ vi.mock('../../teamStore', () => ({
   teams,
 }));
 
+const appVersion = ref('0.6.14');
+const autoCheckUpdate = ref(true);
+const hasUpdate = ref(false);
+const latestVersion = ref('');
+const releaseUrl = ref('');
+
 vi.mock('../../appUiState', () => ({
   connectionState,
+  // #512：面板（advanced）用的这批共享状态
+  appVersion,
+  autoCheckUpdate,
+  hasUpdate,
+  latestVersion,
+  releaseUrl,
 }));
 
 vi.mock('../../realtime/wsClient', () => ({
@@ -142,9 +163,19 @@ describe('mobile/pages/MobileSettingsPage · 结构与行式入口（标准 1/4�
     const titles = wrapper.findAll('.mx-set-section__title').map((node) => node.text());
     expect(titles).toEqual(['外观与通用', 'AI 与模型', '系统']);
 
-    // 行式入口：主题 / 语言 / 模型 / 账号 / 版本
+    // 行式入口。**#512 起这里会随批次增长**：每实现一个 PC 设置分区就在首页上一行，
+    // 所以这条断言是有意的「全量快照」门禁 —— 多出一行（空壳入口）或少一行都会红。
+    // 当前批次（P1）：主题 / 语言 / 模型服务 / 系统维护 / 高级设置 / 账号 / 软件版本
     const rowLabels = wrapper.findAll('.mx-set-row__label').map((node) => node.text());
-    expect(rowLabels).toEqual(['主题', '语言', '模型服务', '账号', '软件版本']);
+    expect(rowLabels).toEqual([
+      '主题',
+      '语言',
+      '模型服务',
+      '系统维护',
+      '高级设置',
+      '账号',
+      '软件版本',
+    ]);
   });
 
   it('可点的行有箭头，不可点的行（版本 / 模型服务）没有箭头', async () => {
@@ -153,8 +184,16 @@ describe('mobile/pages/MobileSettingsPage · 结构与行式入口（标准 1/4�
 
     const rows = wrapper.findAll('.mx-set-row');
     const chevronCount = rows.filter((row) => row.find('.mx-set-row__chevron').exists()).length;
-    // 主题、语言、账号可点；版本与模型服务不可点
-    expect(chevronCount).toBe(3);
+    // 可点：主题、语言、系统维护、高级设置、账号；不可点：模型服务、软件版本
+    expect(chevronCount).toBe(5);
+
+    // 反过来也钉一次：**每一行要么是 button + 箭头，要么是 div + 无箭头**，
+    // 不存在「长得能点但点了没反应」的第三种形态（#507 口径）。
+    for (const row of rows) {
+      const hasChevron = row.find('.mx-set-row__chevron').exists();
+      const isButton = row.element.tagName === 'BUTTON';
+      expect(hasChevron).toBe(isButton);
+    }
 
     const versionRow = rows.find((row) => row.text().includes('软件版本'));
     expect(versionRow?.element.tagName).not.toBe('BUTTON');
@@ -476,5 +515,40 @@ describe('mobile/pages/MobileSettingsPage · 账号（沿用 #503 标准 4）', 
     await wrapper.findAll('.mx-set-row').find((row) => row.text().includes('账号'))?.trigger('click');
     await flushPromises();
     expect(wrapper.findAll('button').some((button) => button.text().includes('退出登录'))).toBe(false);
+  });
+});
+
+describe('mobile/pages/MobileSettingsPage · #512 新增分区入口', () => {
+  it('「系统维护」行可点，点进去是二级层且有返回按钮，返回后回到首页', async () => {
+    const { wrapper } = mountPage();
+    await flushPromises();
+
+    const row = wrapper.findAll('.mx-set-row').find((node) => node.text().includes('系统维护'));
+    expect(row).toBeTruthy();
+    await row?.trigger('click');
+    await flushPromises();
+
+    // 二级层：标题取自 PC 侧 `settings.nav.maintenance`，且出现备份按钮
+    expect(wrapper.find('.mx-page__title--detail').text()).toBe('系统维护');
+    expect(wrapper.findAll('button').some((b) => b.text().includes('备份数据库'))).toBe(true);
+    // 首页那 7 行在二级层里不该同时还在（否则是叠加渲染）
+    expect(wrapper.findAll('.mx-set-row__label').length).toBe(0);
+
+    await wrapper.find('.mx-back').trigger('click');
+    await flushPromises();
+    expect(wrapper.find('.mx-page__title').text()).toBe('系统设置');
+  });
+
+  it('「高级设置」行可点，点进去能看到自动检查更新开关与版本行', async () => {
+    const { wrapper } = mountPage();
+    await flushPromises();
+
+    const row = wrapper.findAll('.mx-set-row').find((node) => node.text().includes('高级设置'));
+    await row?.trigger('click');
+    await flushPromises();
+
+    expect(wrapper.find('.mx-page__title--detail').text()).toBe('高级设置');
+    expect(wrapper.find('[role="switch"]').exists()).toBe(true);
+    expect(wrapper.text()).toContain('v0.6.14');
   });
 });
