@@ -210,7 +210,6 @@ const tone = computed(() => taskStatusTone(props.task.status));
   background: var(--surface-panel-muted);
   object-fit: contain;
   object-position: center bottom;
-  image-rendering: pixelated;
 }
 
 .mx-task-row__indicator {

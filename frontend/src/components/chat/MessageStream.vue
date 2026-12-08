@@ -588,7 +588,6 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
   border-radius: 10px;
   object-fit: contain;
-  image-rendering: pixelated;
   flex-shrink: 0;
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--border-strong) 30%, transparent);
   background: color-mix(in srgb, var(--surface-elevated) 84%, var(--border-default) 16%);
@@ -766,7 +765,6 @@ onBeforeUnmount(() => {
   box-sizing: border-box;
   border-radius: 6px;
   object-fit: contain;
-  image-rendering: pixelated;
   flex-shrink: 0;
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--border-strong) 30%, transparent);
   background: color-mix(in srgb, var(--surface-elevated) 84%, var(--border-default) 16%);

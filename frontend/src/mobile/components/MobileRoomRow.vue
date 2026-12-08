@@ -245,7 +245,6 @@ function avatarUrl(agent: AgentInfo): string {
   border-radius: 50%;
   object-fit: contain;
   object-position: center bottom;
-  image-rendering: pixelated;
   background: var(--surface-chip);
 }
 

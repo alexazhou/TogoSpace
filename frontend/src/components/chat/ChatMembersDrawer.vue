@@ -183,7 +183,6 @@ const emit = defineEmits<{
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--interactive-focus-border) 22%, var(--border-default) 78%);
   object-fit: contain;
   object-position: center bottom;
-  image-rendering: pixelated;
   background: color-mix(in srgb, var(--surface-panel-muted) 76%, var(--surface-panel) 24%);
 }
 

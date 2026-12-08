@@ -355,7 +355,6 @@ onBeforeUnmount(() => {
   border-radius: 9px;
   object-fit: contain;
   object-position: center bottom;
-  image-rendering: pixelated;
   flex-shrink: 0;
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--border-strong) 28%, transparent);
   background: color-mix(in srgb, var(--surface-elevated) 84%, var(--border-default) 16%);

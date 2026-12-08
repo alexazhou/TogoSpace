@@ -632,7 +632,6 @@ function handleMovePin(room: RoomState, delta: number): void {
   height: 100%;
   border-radius: 8px;
   object-fit: contain;
-  image-rendering: pixelated;
   display: block;
 }
 
@@ -747,7 +746,6 @@ function handleMovePin(room: RoomState, delta: number): void {
   border-radius: 0;
   object-fit: contain;
   object-position: center bottom;
-  image-rendering: pixelated;
   display: block;
   background: transparent;
 }

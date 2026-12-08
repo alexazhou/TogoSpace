@@ -188,7 +188,6 @@ function containerBadgeTitle(agent: AgentInfo): string {
   flex-shrink: 0;
   object-fit: contain;
   object-position: center bottom;
-  image-rendering: pixelated;
   background: color-mix(in srgb, var(--surface-elevated) 84%, var(--border-default) 16%);
   box-shadow: 0 0 0 1px color-mix(in srgb, var(--border-strong) 30%, transparent);
 }

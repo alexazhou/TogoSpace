@@ -86,7 +86,6 @@ const avatarUrl = computed(() => getAgentAvatarUrl(senderName.value));
   border-radius: 50%;
   object-fit: contain;
   object-position: center bottom;
-  image-rendering: pixelated;
   background: var(--surface-panel-muted);
 }
 

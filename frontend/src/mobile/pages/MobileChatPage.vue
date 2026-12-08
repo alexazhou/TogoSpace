@@ -244,7 +244,6 @@ watch(
   border-radius: 10px;
   object-fit: contain;
   object-position: center bottom;
-  image-rendering: pixelated;
   background: var(--surface-chip);
 }
 

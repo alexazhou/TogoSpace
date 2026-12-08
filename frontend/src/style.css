@@ -406,8 +406,3 @@ textarea {
   }
 }
 
-/* 像素风头像统一使用最近邻缩放，避免浏览器默认插值导致边缘发糊 */
-img[src^="/avatars/"] {
-  image-rendering: pixelated;
-}
-
