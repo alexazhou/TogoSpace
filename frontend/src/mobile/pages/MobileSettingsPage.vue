@@ -32,6 +32,7 @@ import AdvancedPanel from '../components/settings/panels/AdvancedPanel.vue';
 import MaintenancePanel from '../components/settings/panels/MaintenancePanel.vue';
 import McpServersPanel from '../components/settings/panels/McpServersPanel.vue';
 import ModelsPanel from '../components/settings/panels/ModelsPanel.vue';
+import ResourcesPanel from '../components/settings/panels/ResourcesPanel.vue';
 import RolesPanel from '../components/settings/panels/RolesPanel.vue';
 import TeamsPanel from '../components/settings/panels/TeamsPanel.vue';
 import ThirdPartyPanel from '../components/settings/panels/ThirdPartyPanel.vue';
@@ -78,6 +79,7 @@ type Panel =
   | 'roles'
   | 'teams'
   | 'skills'
+  | 'resources'
   | 'tokenUsage';
 const panel = ref<Panel>('root');
 
@@ -111,6 +113,8 @@ const panelTitle = computed(() => {
       return t('settings.nav.roles');
     case 'teams':
       return t('settings.nav.teams');
+    case 'resources':
+      return t('settings.nav.resources');
     default:
       return '';
   }
@@ -541,6 +545,10 @@ onMounted(async () => {
         <SkillsPanel />
       </template>
 
+      <template v-else-if="panel === 'resources'">
+        <ResourcesPanel @notify="showNotice" />
+      </template>
+
       <template v-else-if="panel === 'maintenance'">
         <MaintenancePanel @notify="showNotice" />
       </template>
@@ -643,6 +651,14 @@ onMounted(async () => {
             :label="t('settings.nav.skills')"
             :value="t('settings.nav.skillsNote')"
             @select="openPanel('skills')"
+          />
+          <SettingsRow
+            icon="resources"
+            tone="green"
+            :label="t('settings.nav.resources')"
+            :value="t('settings.nav.resourcesNote')"
+            data-test="open-resources"
+            @select="openPanel('resources')"
           />
         </SettingsSection>
 
