@@ -146,6 +146,16 @@ class SpecialAgent(EnhanceEnum):
     OPERATOR = -1  # 人类操作者虚拟身份
 
 
+# 房间读游标（`rooms.agent_read_index`）里代表「人类 Operator」的键（#516）。
+#
+# 该字典原先是 Agent 专用（key = 正数 Agent ID 的字符串），值语义为「下一条待读的 seq」。
+# Operator 复用同一个字段与同一套语义，键取其虚拟身份 ID 的字符串 `"-1"`：
+# - 不新增列 ⇒ 存量数据零迁移；
+# - 正数键与 `"-1"` 天然不冲突（Agent ID 恒正，见 `SpecialAgent`）；
+# - Operator 的未读 = `seq >= 游标值` 的消息条数，与 Agent 侧的判定口径完全一致。
+OPERATOR_READ_INDEX_KEY = str(int(SpecialAgent.OPERATOR.value))
+
+
 class RoomState(EnhanceEnum):
     INIT = auto()        # 房间初始化态：不推送事件，不持久化
     SCHEDULING = auto()  # 房间正在调度，有事件待处理

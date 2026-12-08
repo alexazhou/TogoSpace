@@ -36,5 +36,11 @@ export function normalizeRoom(room: RawRoomInfo): RoomInfo {
       ? currentTurnAgentId
       : null,
     agent_read_index: normalizeAgentReadIndex(room.agent_read_index),
+    // #516：未读数的服务端初值。非整数 / 负数一律归 0（脏数据不该点亮角标）。
+    operator_unread: typeof room.operator_unread === 'number'
+      && Number.isInteger(room.operator_unread)
+      && room.operator_unread > 0
+      ? room.operator_unread
+      : 0,
   };
 }

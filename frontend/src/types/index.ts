@@ -276,6 +276,12 @@ export interface RoomInfo {
   current_turn_agent_id: number | null;
   /** 各 Agent 的读游标：key 为 agent_id 字符串，value 为「下一条待读的 seq」。 */
   agent_read_index?: Record<string, number>;
+  /**
+   * #516：Operator 的未读数（服务端按持久化的读游标算出）。
+   * 0 / 缺省 = 无未读；仅在房间列表刷新时作为 `RoomState.unread` 的初值，
+   * 之后的实时增减仍由 WS 事件在内存里推进。
+   */
+  operator_unread?: number;
 }
 
 export interface MessageInfo {

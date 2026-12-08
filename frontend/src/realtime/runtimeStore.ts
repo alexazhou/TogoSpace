@@ -323,6 +323,9 @@ export function setActiveRealtimeContext(teamId: number | null, roomId: number |
 
   if (teamId !== null && roomId !== null) {
     markRoomAsReadInternal(teamId, roomId);
+    // 进入房间即视为「读到当前最新」（与既有交互一致），把游标持久化到服务端：
+    // 刷新页面/换端之后，未读数仍能按服务端游标算出来（#516）。
+    roomReadHandler?.(roomId, resolveLastKnownSeq(roomId));
   }
 
   syncTotalMessageCount();
@@ -549,6 +552,30 @@ export function registerTeamReloadHandler(handler: TeamReloadHandler | null): vo
   teamReloadHandler = handler;
 }
 
+/**
+ * 「把这个房间标记为已读」的持久化处理器（#516），由 action 层注册。
+ *
+ * store 不 import 业务 fetch（P4 分层）：这里只负责在**该标记已读的时刻**把
+ * 「本房间 + 本地已看到的最大 seq」交给 action 层，由它决定怎么发请求/合并节流。
+ * `readSeq` 缺省表示本地还没有该房间的消息（刚进入、未加载），让服务端按当前最新推进。
+ */
+type RoomReadHandler = (roomId: number, readSeq?: number) => void;
+
+let roomReadHandler: RoomReadHandler | null = null;
+
+export function registerRoomReadHandler(handler: RoomReadHandler | null): void {
+  roomReadHandler = handler;
+}
+
+/** 房间已缓存消息里的最大 seq（未加载过则 undefined）。 */
+function resolveLastKnownSeq(roomId: number): number | undefined {
+  const messages = getRoomEntry(roomId).messages;
+  if (!messages.length) {
+    return undefined;
+  }
+  return messages[messages.length - 1].seq;
+}
+
 export function applyRealtimeEvent(event: FrontendRealtimeEvent): void {
   if (event.type === 'message') {
     const nextMessage: MessageInfo = event.message;
@@ -561,6 +588,12 @@ export function applyRealtimeEvent(event: FrontendRealtimeEvent): void {
 
         const shouldResetUnread =
           activeTeamId.value === event.teamId && activeRoomId.value === event.roomId;
+
+        if (shouldResetUnread) {
+          // 前台房间收到的消息即刻算已读：除了内存清零，还要把游标推到这条消息上，
+          // 否则刷新后会把这些「已经看过的」消息重新算成未读（#516）。
+          roomReadHandler?.(event.roomId, nextMessage.seq);
+        }
 
         return {
           ...room,

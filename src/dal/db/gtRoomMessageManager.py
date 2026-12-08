@@ -122,6 +122,73 @@ async def count_room_messages(room_id: int) -> int:
     )
 
 
+async def count_room_messages_since(room_id: int, seq: int) -> int:
+    """统计房间内 `seq >= seq` 的消息条数（#516：Operator 未读数）。
+
+    与 `count_room_messages` 的区别是带下界：读游标的语义是「下一条待读的 seq」，
+    所以未读 = `[游标, +∞)` 的条数。用 `COUNT(*)` 而不是 `max_seq - 游标`，
+    是因为 seq 并非永久连续（清空/删除后可能留缺口），差值会把缺口算成未读。
+    """
+    return await (
+        GtRoomMessage
+        .select()
+        .where(  # type: ignore[attr-defined]
+            (GtRoomMessage.room_id == room_id)  # type: ignore[attr-defined]
+            & (GtRoomMessage.seq >= seq)  # type: ignore[attr-defined]
+        )
+        .aio_count()
+    )
+
+
+async def count_room_messages_since_by_room_ids(read_index_by_room: dict[int, int]) -> dict[int, int]:
+    """批量统计「每个房间 `seq >= 各自游标`」的消息条数（#516）。
+
+    房间列表接口一次要算出所有房间的 Operator 未读；每房间阈值不同，逐房间
+    `COUNT(*)` 会变成 N+1 次查询，因此拼成一条带 OR 条件的 GROUP BY。
+    返回值只包含**有未读**的房间（未命中行按 0 处理）。
+    """
+    if not read_index_by_room:
+        return {}
+
+    condition = None
+    for room_id, seq in read_index_by_room.items():
+        one = (GtRoomMessage.room_id == room_id) & (GtRoomMessage.seq >= seq)  # type: ignore[attr-defined]
+        condition = one if condition is None else (condition | one)
+
+    rows = await (
+        GtRoomMessage
+        .select(  # type: ignore[attr-defined]
+            GtRoomMessage.room_id.alias("room_id"),  # type: ignore[attr-defined]
+            fn.COUNT(GtRoomMessage.id).alias("cnt"),  # type: ignore[attr-defined]
+        )
+        .where(condition)  # type: ignore[attr-defined]
+        .group_by(GtRoomMessage.room_id)  # type: ignore[attr-defined]
+        .aio_execute()
+    )
+    counts: dict[int, int] = {}
+    for row in rows:
+        room_id = getattr(row, "room_id", None)
+        count = getattr(row, "cnt", None)
+        if room_id is None or count is None:
+            continue
+        counts[int(room_id)] = int(count)
+    return counts
+
+
+async def get_last_message_seq(room_id: int) -> int | None:
+    """返回房间内最大的 seq；房间没有消息时返回 None（#516）。"""
+    row = await (
+        GtRoomMessage
+        .select(fn.MAX(GtRoomMessage.seq).alias("max_seq"))  # type: ignore[attr-defined]
+        .where(GtRoomMessage.room_id == room_id)  # type: ignore[attr-defined]
+        .aio_first()
+    )
+    if row is None:
+        return None
+    max_seq = getattr(row, "max_seq", None)
+    return int(max_seq) if max_seq is not None else None
+
+
 async def get_last_messages_by_room_ids(room_ids: list[int]) -> list[GtRoomMessage]:
     """批量获取多个房间的最后一条消息，保持 room_ids 原始顺序。"""
     if not room_ids:

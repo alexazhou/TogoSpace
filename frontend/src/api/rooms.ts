@@ -133,6 +133,28 @@ export async function escalateMessageToImmediate(roomId: number, msgId: number):
   });
 }
 
+export type RoomReadResult = {
+  room_id: number;
+  /** 持久化后的 Operator 读游标：下一条待读的 seq。 */
+  operator_read_index: number;
+  /** 按该游标算出的未读条数。 */
+  operator_unread: number;
+};
+
+/**
+ * 把 Operator 的读游标持久化到服务端（#516）。
+ *
+ * `readSeq` = 本地已经看到的最大消息 seq；省略表示「按服务端当前最新消息推进」
+ * （用于刚进入房间、本地还没有消息列表的时刻）。服务端只增不减，因此乱序/延迟到达
+ * 的请求不会把已读回退。
+ */
+export async function markRoomRead(roomId: number, readSeq?: number): Promise<RoomReadResult> {
+  return requestJson<RoomReadResult>(`/rooms/${roomId}/read.json`, {
+    method: 'POST',
+    body: JSON.stringify(readSeq === undefined ? {} : { read_seq: readSeq }),
+  });
+}
+
 export function createEventsSocket(): WebSocket {
   return new WebSocket(makeWsUrl('/ws/events.json'));
 }

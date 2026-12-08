@@ -15,7 +15,7 @@ from dal.db import (
 from model.dbModel.gtRoom import GtRoom
 from service import roomService, teamService, agentService
 from service.roomService import ChatRoom
-from constants import SpecialAgent, RoomState, RoomType
+from constants import SpecialAgent, RoomState, RoomType, OPERATOR_READ_INDEX_KEY
 from util import assertUtil
 
 
@@ -60,6 +60,17 @@ class RoomLastMessagesRequest(BaseModel):
     room_ids: List[int] = Field(default_factory=list)
 
 
+class RoomReadRequest(BaseModel):
+    """标记房间已读（#516）。
+
+    `read_seq` = 前端已经看到的最大消息 seq；缺省（None）表示「按服务端当前最新消息推进」，
+    用于「刚进入房间、本地还没有消息列表」的场景。服务端一律转成「下一条待读的 seq」存储，
+    且**只增不减**。
+    """
+
+    read_seq: int | None = None
+
+
 class RoomApiResponse(BaseModel):
     model_config = {"extra": "ignore"}
 
@@ -69,6 +80,11 @@ class RoomApiResponse(BaseModel):
     current_turn_agent_id: int | None = None
     agents: List[int] = Field(default_factory=list)
     agent_read_index: dict[str, int] = Field(default_factory=dict)
+    # #516：Operator 的读游标（下一条待读的 seq）与据此算出的未读数。
+    # None / 0 表示「尚无游标」（房间从未被 Operator 打开过），此时不算未读 ——
+    # 与改动前「刷新后未读归零」的表现一致，不会把全部历史一次性点亮。
+    operator_read_index: int | None = None
+    operator_unread: int = 0
 
     @classmethod
     def from_gt_room(cls, gt_room: GtRoom, runtime_room: ChatRoom | None = None) -> "RoomApiResponse":
@@ -248,10 +264,150 @@ async def _probe_room_idle(room_id: int, min_messages: int) -> dict:
     }
 
 
+# ── Operator 读游标（#516）────────────────────────────────────────────
+#
+# 存储位置：`rooms.agent_read_index`（JSON）里的 `"-1"` 键，值 = 「下一条待读的 seq」。
+# 与 Agent 游标同字段同语义，因此不需要新列/数据迁移，正数键（Agent）与 `-1`（Operator）
+# 天然不冲突。
+#
+# 为什么不做成「逐条已读」：进入房间即视为读到最新，与前端的既有语义一致。
+
+def _resolve_operator_read_index(gt_room: GtRoom, runtime_room: ChatRoom | None) -> int | None:
+    """取 Operator 读游标：运行时内存优先，其次持久化值；都没有则 None。"""
+    if runtime_room is not None and runtime_room.operator_read_index is not None:
+        return runtime_room.operator_read_index
+    persisted = (gt_room.agent_read_index or {}).get(OPERATOR_READ_INDEX_KEY)
+    if isinstance(persisted, int) and persisted >= 0:
+        return persisted
+    return None
+
+
+async def _resolve_operator_unread(
+    gt_room: GtRoom, runtime_room: ChatRoom | None,
+) -> int:
+    """Operator 的未读条数 = 房间内 `seq >= 游标` 的消息数。
+
+    无游标的房间（从未被打开过）一律返回 0：升级后首次刷新不会凭空出现未读，
+    之后只要进过一次房间就会有游标。
+    """
+    read_index = _resolve_operator_read_index(gt_room, runtime_room)
+    if read_index is None:
+        return 0
+    return await gtRoomMessageManager.count_room_messages_since(gt_room.id, read_index)
+
+
+def _build_room_api_response(gt_room: GtRoom, unread_by_room: dict[int, int]) -> dict:
+    """房间列表/详情响应：在既有 RoomApiResponse 上补 Operator 游标与未读数。"""
+    runtime_room = roomService.get_room(gt_room.id)
+    response = RoomApiResponse.from_gt_room(gt_room, runtime_room)
+    response.operator_read_index = _resolve_operator_read_index(gt_room, runtime_room)
+    response.operator_unread = unread_by_room.get(gt_room.id, 0)
+    return response.model_dump()
+
+
+async def _collect_operator_unread(rooms: List[GtRoom]) -> dict[int, int]:
+    """批量算 Operator 未读：每房间阈值不同，用一条带 OR 条件的 GROUP BY 查询完成。"""
+    read_index_by_room: dict[int, int] = {}
+    for gt_room in rooms:
+        read_index = _resolve_operator_read_index(gt_room, roomService.get_room(gt_room.id))
+        if read_index is not None:
+            read_index_by_room[gt_room.id] = read_index
+    return await gtRoomMessageManager.count_room_messages_since_by_room_ids(read_index_by_room)
+
+
+def _apply_operator_read_index_to_db(
+    gt_room: GtRoom, persisted_index: dict[str, int] | None, next_seq: int,
+) -> tuple[dict[str, int], int]:
+    """把 Operator 游标合并进持久化字典（只增不减），返回（新字典, 新游标）。"""
+    index = dict(persisted_index or {})
+    current = index.get(OPERATOR_READ_INDEX_KEY)
+    current_value = int(current) if isinstance(current, int) else None
+    new_value = next_seq if current_value is None else max(current_value, next_seq)
+    index[OPERATOR_READ_INDEX_KEY] = new_value
+    return index, new_value
+
+
+async def _resolve_operator_read_target(room_id: int, read_seq: int | None) -> int:
+    """把请求里的「已读到的 seq」换算成「下一条待读的 seq」。
+
+    `read_seq` 缺省 = 前端本地还没有该房间的消息，按服务端当前最新消息推进
+    （房间没有消息时就是 0）。
+    """
+    if read_seq is None:
+        last_seq = await gtRoomMessageManager.get_last_message_seq(room_id)
+        return 0 if last_seq is None else last_seq + 1
+    return max(0, int(read_seq) + 1)
+
+
+async def _persist_operator_read_index(gt_room: GtRoom, next_seq: int) -> int:
+    """把 Operator 读游标推进到 `next_seq` 并落库，返回落库后的游标值（只增不减）。"""
+    room_id = gt_room.id
+    runtime_room = roomService.get_room(room_id)
+    # 内存态已与 DB 对齐、且不在 INIT 冻结态时，以内存为权威整体落库：
+    # 只改「Operator 这一个键」需要读-改-写 DB，会和 Agent 读推进的 `persist_state`
+    # 抢同一列；内存整体写回没有这个问题（内存里的 Agent 游标本就是最新的）。
+    if (
+        runtime_room is not None
+        and runtime_room.runtime_state_ready
+        and runtime_room.state != RoomState.INIT
+    ):
+        if runtime_room.mark_operator_read(next_seq):
+            await runtime_room.persist_state()
+        runtime_room.gt_room.agent_read_index = runtime_room.export_agent_read_index_str()
+        return runtime_room.operator_read_index or 0
+
+    if runtime_room is not None:
+        runtime_room.mark_operator_read(next_seq)
+
+    persisted_index, speaker_index = await gtRoomManager.get_room_state(room_id)
+    merged, new_value = _apply_operator_read_index_to_db(gt_room, persisted_index, next_seq)
+    await gtRoomManager.update_room_state(room_id, merged, speaker_index)
+    gt_room.agent_read_index = merged
+    return new_value
+
+
+class RoomReadHandler(BaseHandler):
+    """POST /rooms/{room_id}/read.json — 持久化 Operator 的读游标（#516）。
+
+    调用时机由前端决定：进入房间、以及「房间正在前台时收到新消息」。前端带上它看到的
+    最大 seq（`read_seq`），服务端只推进不后退 —— 这样「切房间后才到达的请求」既不会把
+    旧未读点亮，也不会吞掉切走之后新消息的未读。
+    """
+
+    async def post(self, room_id_str: str) -> None:
+        room_id = int(room_id_str)
+        request = self.parse_request(RoomReadRequest)
+        gt_room = await GtRoom.aio_get_or_none(GtRoom.id == room_id)
+        assertUtil.assertNotNull(
+            gt_room,
+            error_message=f"room_id '{room_id}' not found",
+            error_code="room_not_found",
+        )
+        assert gt_room is not None
+
+        next_seq = await _resolve_operator_read_target(room_id, request.read_seq)
+        operator_read_index = await _persist_operator_read_index(gt_room, next_seq)
+
+        runtime_room = roomService.get_room(room_id)
+        if runtime_room is not None:
+            # 让其它端（手机 / 另一浏览器）实时看到未读清零，而不是等下一次全量刷新。
+            runtime_room.publish_read_status()
+
+        operator_unread = await gtRoomMessageManager.count_room_messages_since(
+            room_id, operator_read_index,
+        )
+        self.return_json({
+            "room_id": room_id,
+            "operator_read_index": operator_read_index,
+            "operator_unread": operator_unread,
+        })
+
+
 class RoomListHandler(BaseHandler):
     async def get(self) -> None:
         team_id_raw = self.get_query_argument("team_id", None)
 
+        gt_rooms: List[GtRoom] = []
         if team_id_raw:
             team_id = int(team_id_raw)
             assertUtil.assertNotNull(
@@ -259,21 +415,14 @@ class RoomListHandler(BaseHandler):
                 error_message=f"Team ID '{team_id_raw}' not found",
                 error_code="team_not_found",
             )
-            gt_rooms = await gtRoomManager.get_rooms_by_team(team_id)
-            data = [
-                RoomApiResponse.from_gt_room(gt_room, roomService.get_room(gt_room.id)).model_dump()
-                for gt_room in gt_rooms
-            ]
+            gt_rooms = list(await gtRoomManager.get_rooms_by_team(team_id))
         else:
             all_teams = await gtTeamManager.get_all_teams()
-            data = []
             for team in all_teams:
-                gt_rooms = await gtRoomManager.get_rooms_by_team(team.id)
-                data.extend(
-                    RoomApiResponse.from_gt_room(gt_room, roomService.get_room(gt_room.id)).model_dump()
-                    for gt_room in gt_rooms
-                )
+                gt_rooms.extend(await gtRoomManager.get_rooms_by_team(team.id))
 
+        unread_by_room = await _collect_operator_unread(gt_rooms)
+        data = [_build_room_api_response(gt_room, unread_by_room) for gt_room in gt_rooms]
         self.return_json({"rooms": data})
 
 
