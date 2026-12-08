@@ -1019,7 +1019,8 @@
         "type": "类型",
         "soul": "角色 Soul",
         "actions": "操作"
-      }
+      },
+      "systemReadonlyHint": "系统模板为只读，不能在此修改名称与 Soul。"
     },
     "skills": {
       "title": "技能管理",

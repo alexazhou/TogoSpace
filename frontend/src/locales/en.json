@@ -1019,7 +1019,8 @@
         "type": "Type",
         "soul": "Soul",
         "actions": "Actions"
-      }
+      },
+      "systemReadonlyHint": "System templates are read-only here (name and soul cannot be changed)."
     },
     "skills": {
       "title": "Skill Management",

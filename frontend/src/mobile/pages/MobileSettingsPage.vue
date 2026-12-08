@@ -32,6 +32,7 @@ import AdvancedPanel from '../components/settings/panels/AdvancedPanel.vue';
 import MaintenancePanel from '../components/settings/panels/MaintenancePanel.vue';
 import McpServersPanel from '../components/settings/panels/McpServersPanel.vue';
 import ModelsPanel from '../components/settings/panels/ModelsPanel.vue';
+import RolesPanel from '../components/settings/panels/RolesPanel.vue';
 import ThirdPartyPanel from '../components/settings/panels/ThirdPartyPanel.vue';
 import SkillsPanel from '../components/settings/panels/SkillsPanel.vue';
 import TokenUsagePanel from '../components/settings/panels/TokenUsagePanel.vue';
@@ -73,6 +74,7 @@ type Panel =
   | 'models'
   | 'thirdParty'
   | 'mcp'
+  | 'roles'
   | 'skills'
   | 'tokenUsage';
 const panel = ref<Panel>('root');
@@ -103,6 +105,8 @@ const panelTitle = computed(() => {
       return t('settings.nav.thirdPartyServices');
     case 'mcp':
       return t('settings.nav.mcpServers');
+    case 'roles':
+      return t('settings.nav.roles');
     default:
       return '';
   }
@@ -513,6 +517,10 @@ onMounted(async () => {
         <McpServersPanel @notify="showNotice" />
       </template>
 
+      <template v-else-if="panel === 'roles'">
+        <RolesPanel @notify="showNotice" />
+      </template>
+
       <template v-else-if="panel === 'advanced'">
         <AdvancedPanel @notify="showNotice" />
       </template>
@@ -605,7 +613,15 @@ onMounted(async () => {
         </SettingsSection>
 
         <SettingsSection :title="t('settings.section.collab')">
-          <!-- #512：本批只落 skills；roles / resources 在 P3，未实现前不上入口 -->
+          <!-- #512 P3：按 PC 导航顺序落位（teams → roles → skills → resources）；
+               尚未实现的项不上入口，避免「点了没反应」的空壳 -->
+          <SettingsRow
+            icon="roles"
+            tone="violet"
+            :label="t('settings.nav.roles')"
+            :value="t('settings.nav.rolesNote')"
+            @select="openPanel('roles')"
+          />
           <SettingsRow
             icon="skills"
             tone="amber"
@@ -637,6 +653,23 @@ onMounted(async () => {
             :label="t('settings.nav.advanced')"
             :value="t('settings.nav.advancedNote')"
             @select="openPanel('advanced')"
+          />
+          <!-- #512 / PC 导航第 12 项 `quickInit`。
+               PC 侧 `useSettingsRouting.openSection()` 对 `quickInit` 有单独分支：不路由、
+               直接 `openQuickInit()` 弹 `QuickInitModal`（宿主挂在 PC 的 `App.vue`）。
+               手机是独立 UI 树（`MobileApp.vue`），没有那个宿主，硬搬即「PC 布局硬塞」。
+               所以这里给**等价入口**：未初始化（后端 `is_initialized()` 为 false）时出现，
+               点进去落到「大模型服务管理」—— 新增服务商 + 填 Key + 选默认模型 + 保存，
+               正是向导要完成的同一件事（同一份 `saveLlmConfig` 落库）。
+               已初始化时不出现：不在正常用户眼前摆一个「一键初始化」的迷惑入口。 -->
+          <SettingsRow
+            v-if="modelConfigured === false"
+            icon="models"
+            tone="violet"
+            :label="t('settings.nav.quickInit')"
+            :value="t('settings.nav.quickInitNote')"
+            data-test="quick-init-row"
+            @select="openPanel('models')"
           />
           <SettingsRow
             icon="account"

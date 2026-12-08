@@ -48,6 +48,8 @@ const saveLlmConfig = vi.fn();
 const getThirdPartyServicesConfig = vi.fn();
 const saveThirdPartyServicesConfig = vi.fn();
 const listMcpServers = vi.fn();
+// #512 P3：角色面板
+const getRoleTemplates = vi.fn();
 const checkUpdate = vi.fn();
 const backupDatabase = vi.fn();
 const getTeamPresetExport = vi.fn();
@@ -66,6 +68,7 @@ vi.mock('../../api', () => ({
   getThirdPartyServicesConfig: (...args: unknown[]) => getThirdPartyServicesConfig(...args),
   saveThirdPartyServicesConfig: (...args: unknown[]) => saveThirdPartyServicesConfig(...args),
   listMcpServers: (...args: unknown[]) => listMcpServers(...args),
+  getRoleTemplates: (...args: unknown[]) => getRoleTemplates(...args),
 }));
 
 vi.mock('../../authStore', () => ({
@@ -183,6 +186,7 @@ beforeEach(() => {
     },
   });
   listMcpServers.mockResolvedValue([]);
+  getRoleTemplates.mockResolvedValue([]);
   teams.value = [team(1, 'Alpha'), team(2, 'Beta')];
 });
 
@@ -201,8 +205,9 @@ describe('mobile/pages/MobileSettingsPage · 结构与行式入口（标准 1/4�
 
     // 行式入口。**#512 起这里会随批次增长**：每实现一个 PC 设置分区就在首页上一行，
     // 所以这条断言是有意的「全量快照」门禁 —— 多出一行（空壳入口）或少一行都会红。
-    // 当前批次（P2 全）：主题 / 语言 / **大模型服务管理** / **三方服务集成** / **MCP 服务** /
-    //   模型服务（只读状态）/ 技能管理 / 用量统计 / 系统维护 / 高级设置 / 账号 / 软件版本
+    // 当前批次（P2 全 + P3 首项）：主题 / 语言 / 大模型服务管理 / 三方服务集成 / MCP 服务 /
+    //   模型服务（只读状态）/ **角色管理** / 技能管理 / 用量统计 / 系统维护 / 高级设置 /
+    //   账号 / 软件版本
     const rowLabels = wrapper.findAll('.mx-set-row__label').map((node) => node.text());
     expect(rowLabels).toEqual([
       '主题',
@@ -211,6 +216,7 @@ describe('mobile/pages/MobileSettingsPage · 结构与行式入口（标准 1/4�
       '三方服务集成',
       'MCP 服务',
       '模型服务',
+      '角色管理',
       '技能管理',
       '用量统计',
       '系统维护',
@@ -226,9 +232,9 @@ describe('mobile/pages/MobileSettingsPage · 结构与行式入口（标准 1/4�
 
     const rows = wrapper.findAll('.mx-set-row');
     const chevronCount = rows.filter((row) => row.find('.mx-set-row__chevron').exists()).length;
-    // 可点：主题、语言、大模型服务管理、三方服务集成、MCP 服务、技能管理、用量统计、
-    //   系统维护、高级设置、账号；不可点：模型服务（只读状态行）、软件版本
-    expect(chevronCount).toBe(10);
+    // 可点：主题、语言、大模型服务管理、三方服务集成、MCP 服务、角色管理、技能管理、
+    //   用量统计、系统维护、高级设置、账号；不可点：模型服务（只读状态行）、软件版本
+    expect(chevronCount).toBe(11);
 
     // 反过来也钉一次：**每一行要么是 button + 箭头，要么是 div + 无箭头**，
     // 不存在「长得能点但点了没反应」的第三种形态（#507 口径）。
@@ -656,6 +662,51 @@ describe('mobile/pages/MobileSettingsPage · #512 新增分区入口', () => {
     expect(getThirdPartyServicesConfig).toHaveBeenCalled();
     // MCP 空列表要显示空态而不是白屏
     expect(listMcpServers).toHaveBeenCalled();
+  });
+
+  it('quickInit：未初始化时出现「快速初始化」入口并落到模型服务面板；已初始化时不出现', async () => {
+    getLlmConfig.mockResolvedValue({
+      llm_providers: [],
+      default_models: { primary: '', lite: '', vision: '', advanced: '' },
+      context_config: {
+        context_window_tokens: 131072,
+        reserve_output_tokens: 24576,
+        compact_trigger_ratio: 0.85,
+        compact_summary_max_tokens: 6144,
+      },
+    });
+    getFrontendConfig.mockResolvedValue({
+      context_config_defaults: {
+        context_window_tokens: 131072,
+        reserve_output_tokens: 24576,
+        compact_trigger_ratio: 0.85,
+        compact_summary_max_tokens: 6144,
+      },
+    });
+    getProviderPresets.mockResolvedValue({});
+
+    // 已初始化（beforeEach 的默认桩）：入口不该出现
+    const configured = mountPage();
+    await flushPromises();
+    expect(configured.wrapper.find('[data-test="quick-init-row"]').exists()).toBe(false);
+
+    // 未初始化：入口出现，且点进去真的到模型服务面板
+    getSystemStatus.mockResolvedValue({
+      version: '0.6.14',
+      initialized: false,
+      message: '当前未配置大模型服务',
+    });
+    const fresh = mountPage();
+    await flushPromises();
+
+    const row = fresh.wrapper.find('[data-test="quick-init-row"]');
+    expect(row.exists()).toBe(true);
+    expect(row.text()).toContain('快速初始化');
+
+    await row.trigger('click');
+    await flushPromises();
+    // 落到「大模型服务管理」（= PC quickInit 向导要完成的那件事的等价承载）
+    expect(fresh.wrapper.find('.mx-page__title--detail').text()).toBe('大模型服务管理');
   });
 
   it('「高级设置」行可点，点进去能看到自动检查更新开关与版本行', async () => {
