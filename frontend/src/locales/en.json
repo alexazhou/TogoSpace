@@ -901,6 +901,7 @@
       "uploadTitle": "Upload resources",
       "uploadDropTitle": "Drop files here, or click to choose",
       "uploadDropHint": "Multiple files supported, up to {max} each; empty files are rejected",
+      "chooseFile": "Choose files",
       "uploadEmptyFile": "\"{name}\" is an empty file and cannot be uploaded.",
       "uploadTooLarge": "\"{name}\" ({detail}) exceeds the {max} per-file limit.",
       "uploadPathLabel": "Resource path (optional)",

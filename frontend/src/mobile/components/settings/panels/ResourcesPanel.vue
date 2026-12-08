@@ -674,18 +674,24 @@ onBeforeUnmount(() => {
         </div>
 
         <template v-if="uploadOpen">
-          <label class="mx-field">
-            <span class="mx-field__label">{{ t('settings.resources.uploadDropTitle') }}</span>
-            <input
-              class="mx-input"
-              data-test="upload-file"
-              type="file"
-              multiple
-              :disabled="uploadBusy"
-              @change="onFileChange"
-            />
+          <!-- 原生 `<input type="file">` 的按钮文字与配色由浏览器/系统决定（Chrome 是英文
+               「Choose Files」+ 系统灰），塞在深色卡片里像块没接上的外挂控件。所以把 input
+               **视觉隐藏**（仍可聚焦、仍可点 label 触发），外面用 `mx-btn` 做统一的可点面。
+               手机上「选择文件」这三个字还能被 i18n 控制，原生控件做不到。 -->
+          <div class="mx-field">
+            <label class="mx-file-picker">
+              <input
+                class="mx-file-input"
+                data-test="upload-file"
+                type="file"
+                multiple
+                :disabled="uploadBusy"
+                @change="onFileChange"
+              />
+              <span class="mx-btn">{{ t('settings.resources.chooseFile') }}</span>
+            </label>
             <span class="mx-field__hint">{{ t('settings.resources.uploadDropHint', { max: maxSizeLabel }) }}</span>
-          </label>
+          </div>
 
           <div v-for="(file, index) in uploadFiles" :key="`${file.name}:${file.size}`" class="mx-panel-line">
             <div class="mx-panel-line__text">
@@ -856,6 +862,31 @@ onBeforeUnmount(() => {
 .mx-resource-chips {
   padding: 0;
   border-top: 0;
+}
+
+/* 视觉隐藏但仍可点：点 label 会转发到 input */
+.mx-file-picker {
+  display: block;
+  cursor: pointer;
+}
+
+/* span 是行内元素，`mx-btn` 的 width:100% 对它不生效，必须显式撑成块 */
+.mx-file-picker .mx-btn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+}
+
+.mx-file-input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  border: 0;
+  opacity: 0;
+  overflow: hidden;
 }
 
 .mx-upload-progress {

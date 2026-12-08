@@ -1,4 +1,32 @@
 /*
+ * 复用 PC 组件所需的**别名变量**（#512 P1 缺陷修复）。
+ *
+ * 起因：`TokenUsageTrendChart.vue` 是 PC 组件、手机端直接复用，它写的是 PC 的老名字
+ * （`--accent` / `--muted` / `--divider` / `--panel-bg` / `--panel-border` / `--text-strong`
+ * / `--focus-border`）。这些名字不是定义在 `theme/tokens.css`，而是定义在 PC 的
+ * `theme/legacy-aliases.css` —— 那份文件只有 PC 入口（`pages/ConsolePage.vue` /
+ * `pages/SettingsPage.vue`）import，手机入口（`mobile/main.ts`）**有意不 import**
+ * （见 `ChatMessageItem.vue:149` 的注释）。
+ *
+ * 后果（不是样式偏差，是**看不见的数据**）：`var(--accent)` 未定义 ⇒ `background` 声明在
+ * 计算值阶段失效 ⇒ 趋势图的柱子整根透明。单元测试只断言 DOM/高度，全绿；393px 截图才看出来。
+ *
+ * 所以这里按 PC `legacy-aliases.css` 的同一份映射补上**只有被复用组件用到的那几个**，
+ * 每一条都写清来源，便于比对（不整份 import，避免 PC 那套表格/气泡变量渗进手机端）。
+ */
+:root {
+  /* PC: `--accent: var(--text-secondary)`（注意不是绿色：PC 的柱子就是次文本色） */
+  --accent: var(--text-secondary);
+  --accent-soft: rgba(127, 145, 164, 0.14);
+  --muted: var(--text-secondary);
+  --text-strong: var(--text-primary);
+  --divider: var(--border-subtle);
+  --panel-bg: var(--surface-panel);
+  --panel-border: var(--border-subtle);
+  --focus-border: var(--interactive-focus-border);
+}
+
+/*
  * 设置面板共用控件样式（#512）。
  *
  * 为什么单独一个文件、而不是每个面板各写一份 scoped：

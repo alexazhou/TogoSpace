@@ -901,6 +901,7 @@
       "uploadTitle": "上传资源",
       "uploadDropTitle": "拖拽文件到此处，或点击选择",
       "uploadDropHint": "支持多文件，单文件不超过 {max}，空文件会被拒绝",
+      "chooseFile": "选择文件",
       "uploadEmptyFile": "「{name}」是空文件，无法上传。",
       "uploadTooLarge": "「{name}」（{detail}）超过单文件上限 {max}。",
       "uploadPathLabel": "资源路径（可选）",

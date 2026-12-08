@@ -278,6 +278,11 @@ describe('#512 设置面板 · 资源管理（上传）', () => {
     await flushPromises();
     await wrapper.find('[data-test="toggle-upload"]').trigger('click');
 
+    // 原生 `<input type="file">` 的按钮文字由浏览器决定（英文 Choose Files），
+    // 所以可点面是我们自己的按钮：文案必须走 i18n，且 input 被视觉隐藏。
+    expect(wrapper.find('.mx-file-picker .mx-btn').text()).toBe(zhCN.settings.resources.chooseFile);
+    expect(wrapper.find('[data-test="upload-file"]').classes()).toContain('mx-file-input');
+
     await pickFiles(wrapper, [fakeFile('a.txt', 10), fakeFile('b.txt', 20)]);
     await wrapper.find('[data-test="upload-path"]').setValue('/docs/q4/');
     await wrapper.find('[data-test="upload-submit"]').trigger('click');
