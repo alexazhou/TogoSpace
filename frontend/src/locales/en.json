@@ -102,6 +102,14 @@
     "roomAdded": "Room created"
   },
   "agent": {
+    "avatarSectionTitle": "Avatar",
+    "avatarDefaultHint": "Not set — assigned from the name (index {index})",
+    "avatarSelectedHint": "Avatar {index} selected",
+    "avatarUseDefault": "Use default",
+    "avatarItemTitle": "Avatar {index}",
+    "avatarSaved": "Avatar updated",
+    "avatarNewMemberHint": "Save the member first, then you can pick an avatar",
+    "avatarImmediateHint": "Applies immediately — no need to press Save",
     "image": {
       "deferred": "Image (loads when scrolled into view)",
       "loading": "Loading image…",

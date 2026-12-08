@@ -53,10 +53,14 @@ describe('AgentPropertiesPanel 角色模板', () => {
     const wrapper = mountPanel(createAgent(), '架构师');
     await flushPromises();
 
-    const firstSection = wrapper.findAll('.form-section')[0];
-    expect(firstSection.find('.section-title').text()).toBe('角色模板');
-    expect(firstSection.find('.template-name').text()).toBe('架构师');
-    expect(firstSection.find('.template-view-button').text()).toBe('查看');
+    // 按标题定位而不是按下标：`#517` 在最前面插入了「头像」段，下标会漂；
+    // 这段用例要验的是「角色模板段的内容」，与它排第几无关。
+    const templateSection = wrapper
+      .findAll('.form-section')
+      .find((section) => section.find('.section-title').text() === '角色模板');
+    expect(templateSection).toBeDefined();
+    expect(templateSection!.find('.template-name').text()).toBe('架构师');
+    expect(templateSection!.find('.template-view-button').text()).toBe('查看');
   });
 
   it('未传展示名时退回「模板 #id」', async () => {

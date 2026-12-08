@@ -4,10 +4,16 @@ import { normalizeAgent, normalizeAgentActivity, normalizeAgentDetail, normalize
 import { normalizeAgentMemory } from './normalizers/agentMemory';
 import { normalizeAgentTask } from './normalizers/task';
 import type { AgentActivity, AgentDetail, AgentInfo, AgentMemory, AgentTask, ContainerRuntimeInfo } from '../types';
+import { syncAgentAvatarOverrides } from '../avatar';
 
 export async function getAgents(): Promise<AgentInfo[]> {
   const data = await requestJson<{ agents: RawAgentEntry[] }>('/agents/list.json');
-  return data.agents.map(normalizeAgent);
+  const agents = data.agents.map(normalizeAgent);
+  // 头像设置（#517）是**全局展示规则**：拿到任何一批 Agent 就把 `avatar_index` 灌进
+  // `src/avatar.ts` 的注册表，这样消息流 / 成员抽屉 / 房间列表这些只拿到名字的调用点
+  // 也能立刻用上，不需要各自改签名。见 avatar.ts 顶部注释。
+  syncAgentAvatarOverrides(agents);
+  return agents;
 }
 
 export async function getAgentsByTeamId(teamId: number, options?: { includeSpecial?: boolean }): Promise<AgentInfo[]> {
@@ -17,7 +23,9 @@ export async function getAgentsByTeamId(teamId: number, options?: { includeSpeci
       include_special: options?.includeSpecial ? 1 : undefined,
     }),
   );
-  return data.agents.map(normalizeAgent);
+  const agents = data.agents.map(normalizeAgent);
+  syncAgentAvatarOverrides(agents);
+  return agents;
 }
 
 export async function clearAgentData(agentId: number): Promise<{
@@ -59,8 +67,10 @@ export async function getAgentDetail(agentId: number): Promise<AgentDetail> {
     getAgentContainers(agentId),
     getAgentErrorMessage(agentId),
   ]);
+  const detail = normalizeAgentDetail(data);
+  syncAgentAvatarOverrides([detail]);
   return {
-    ...normalizeAgentDetail(data),
+    ...detail,
     containers,
     error_message: errorMessage,
   };
@@ -145,14 +155,26 @@ export async function compactAgentContext(agentId: number): Promise<{ success: b
 
 export async function updateAgentProperties(
   agentId: number,
-  payload: { model?: string; allow_tools?: string[] | null; allow_skills?: string[] | null }
+  payload: {
+    model?: string;
+    allow_tools?: string[] | null;
+    allow_skills?: string[] | null;
+    /**
+     * 头像编号（#517）。`null` = 清除设置、回到「按名字哈希」；字段缺席 = 不改动。
+     * 用 `in` 判空是因为这里必须能把「显式传 null」和「没传」区分开。
+     */
+    avatar_index?: number | null;
+  }
 ): Promise<AgentDetail> {
   const data = await requestJson<RawAgentEntry>(`/agents/${agentId}/modify_properties.json`, {
     method: 'POST',
     body: JSON.stringify(payload),
   });
   // 保存只改配置，容器与失败信息不由本接口负责；调用方保留已有详情即可
-  return normalizeAgentDetail(data);
+  const detail = normalizeAgentDetail(data);
+  // 头像改完要立刻反映到全局注册表，否则要等下一次列表刷新才生效（需求：设置后处处一致）。
+  syncAgentAvatarOverrides([detail]);
+  return detail;
 }
 
 export type SuperviseResponse = {

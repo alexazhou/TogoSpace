@@ -588,3 +588,10 @@ CONTAINER_LABEL_RECORD_ID = "com.togospace.container_record_id"
 # 自建容器内的两个挂载点
 CONTAINER_SELF_MOUNT_PATH = "/workspace/self"
 CONTAINER_SHARED_MOUNT_PATH = "/workspace/team_shared"
+
+# Agent 头像素材范围（#517）：对应 `frontend/public/avatars/NNN.png` 的编号区间。
+# 只在这里定义一次，写入路径（`agentController.AgentModifyPropertiesHandler`）据此校验；
+# 前端 `frontend/src/avatar.ts` 的同名常量是它的镜像，改素材时两边一起改。
+# 注意：`NULL` = 未设置（沿用按名字哈希），与「设置为某个编号」是两个不同状态。
+AVATAR_INDEX_MIN = 1
+AVATAR_INDEX_MAX = 116

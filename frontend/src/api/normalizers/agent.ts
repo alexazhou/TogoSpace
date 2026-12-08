@@ -13,6 +13,19 @@ function unwrapAgentEntry(entry: RawAgentEntry): {
   return { agent: entry as RawAgentInfo, runtime: null };
 }
 
+
+/** 头像编号收敛：`null` = 未设置。与 `src/avatar.ts::normalizeAvatarIndex` 同口径（不引前端 UI 模块，避免 normalizer 依赖 Vue）。 */
+function normalizeAvatarIndexValue(value: unknown): number | null {
+  if (value === null || value === undefined || value === '') {
+    return null;
+  }
+  const index = typeof value === 'number' ? value : Number(value);
+  if (!Number.isInteger(index) || index < 1 || index > 116) {
+    return null;
+  }
+  return index;
+}
+
 function normalizeAgentStatus(status?: string): AgentStatus {
   const normalized = status?.toLowerCase();
   if (normalized === 'active' || normalized === 'failed') {
@@ -84,6 +97,9 @@ export function normalizeAgent(entry: RawAgentEntry): AgentInfo {
     special: normalizedSpecial,
     allow_tools: Array.isArray(agent.allow_tools) ? agent.allow_tools : null,
     allow_skills: Array.isArray(agent.allow_skills) ? agent.allow_skills : null,
+    // 头像编号（#517）：非整数/越界一律收敛成 null（= 未设置），与后端写入校验同档，
+    // 避免手改库或历史脏值把 404 图片带进界面。
+    avatar_index: normalizeAvatarIndexValue(agent.avatar_index),
     exec_env: execEnv === 'container' ? 'container' : 'host',
     current_container_id: typeof currentContainerId === 'string' && currentContainerId
       ? currentContainerId
