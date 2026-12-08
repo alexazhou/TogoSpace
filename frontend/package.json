@@ -1,6 +1,6 @@
 {
   "name": "team-agent-frontend",
-  "version": "0.6.3-beta2",
+  "version": "0.7.0",
   "private": true,
   "type": "module",
   "scripts": {
