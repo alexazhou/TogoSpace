@@ -142,6 +142,7 @@ function handleSave(): void {
       <input
         v-model="form.name"
         class="mx-input"
+        data-test="provider-name"
         type="text"
         :readonly="!isCreating"
         :placeholder="t('settings.models.namePlaceholder')"
@@ -155,6 +156,7 @@ function handleSave(): void {
         <input
           v-model="form.api_key"
           class="mx-input"
+          data-test="provider-key"
           :type="apiKeyVisible ? 'text' : 'password'"
           autocomplete="off"
           spellcheck="false"
@@ -199,7 +201,7 @@ function handleSave(): void {
       <button type="button" class="mx-btn" @click="emit('cancel')">
         {{ t('common.cancel') }}
       </button>
-      <button type="button" class="mx-btn mx-btn--primary" :disabled="!canSave" @click="handleSave">
+      <button type="button" class="mx-btn mx-btn--primary" data-test="provider-save" :disabled="!canSave" @click="handleSave">
         {{ t('common.save') }}
       </button>
     </div>

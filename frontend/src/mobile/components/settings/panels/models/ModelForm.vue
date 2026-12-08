@@ -172,7 +172,7 @@ function handleSave(): void {
   <div class="mx-panel-block">
     <label class="mx-field">
       <span class="mx-field__label">{{ t('settings.models.modelNameLabel') }}</span>
-      <input v-model="form.name" class="mx-input" type="text" placeholder="e.g. gpt-4o-mini" />
+      <input v-model="form.name" class="mx-input" data-test="model-name" type="text" placeholder="e.g. gpt-4o-mini" />
     </label>
 
     <label class="mx-field">
@@ -253,7 +253,7 @@ function handleSave(): void {
       <button type="button" class="mx-btn" @click="emit('cancel')">
         {{ t('common.cancel') }}
       </button>
-      <button type="button" class="mx-btn mx-btn--primary" :disabled="!canSave" @click="handleSave">
+      <button type="button" class="mx-btn mx-btn--primary" data-test="model-save" :disabled="!canSave" @click="handleSave">
         {{ t('common.save') }}
       </button>
     </div>

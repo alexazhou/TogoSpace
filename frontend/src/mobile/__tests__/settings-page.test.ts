@@ -709,6 +709,84 @@ describe('mobile/pages/MobileSettingsPage · #512 新增分区入口', () => {
     expect(fresh.wrapper.find('.mx-page__title--detail').text()).toBe('大模型服务管理');
   });
 
+  it('quickInit 能力等价：入口能走完「新增服务商 + Key + 新增模型 + 设默认模型 + 保存」全链路', async () => {
+    // 未初始化 + 空配置起跑（向导要处理的正是这个状态）
+    getSystemStatus.mockResolvedValue({
+      version: '0.6.14',
+      initialized: false,
+      message: '当前未配置大模型服务',
+    });
+    getLlmConfig.mockResolvedValue({
+      llm_providers: [],
+      default_models: { primary: '', lite: '', vision: '', advanced: '' },
+      context_config: {
+        context_window_tokens: 131072,
+        reserve_output_tokens: 24576,
+        compact_trigger_ratio: 0.85,
+        compact_summary_max_tokens: 6144,
+      },
+    });
+    getFrontendConfig.mockResolvedValue({
+      context_config_defaults: {
+        context_window_tokens: 131072,
+        reserve_output_tokens: 24576,
+        compact_trigger_ratio: 0.85,
+        compact_summary_max_tokens: 6144,
+      },
+    });
+    getProviderPresets.mockResolvedValue({ openai: { label: 'OpenAI' } });
+    saveLlmConfig.mockResolvedValue(undefined);
+
+    const { wrapper } = mountPage();
+    await flushPromises();
+
+    // ① 入口 → 模型面板
+    await wrapper.get('[data-test="quick-init-row"]').trigger('click');
+    await flushPromises();
+
+    // ② 新增服务商（名称 + API Key）
+    await wrapper.get('[data-test="add-provider"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-test="provider-name"]').setValue('openai');
+    await wrapper.get('[data-test="provider-key"]').setValue('sk-live');
+    await wrapper.get('[data-test="provider-save"]').trigger('click');
+    await flushPromises();
+
+    // ③ 进服务商详情 → 新增模型
+    await wrapper.get('[data-test="provider-open-0"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-test="add-model"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-test="model-name"]').setValue('gpt-4o-mini');
+    await wrapper.get('[data-test="model-save"]').trigger('click');
+    await flushPromises();
+
+    // ④ 回根视图设默认模型槽位
+    await wrapper.get('[data-test="provider-detail-back"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-test="slot-primary"]').setValue('gpt-4o-mini@openai');
+
+    // ⑤ 保存（走的是与设置面板同一份 saveLlmConfig）
+    await wrapper.get('[data-test="save-button"]').trigger('click');
+    await wrapper.get('[data-test="save-confirm"]').trigger('click');
+    await flushPromises();
+
+    expect(saveLlmConfig).toHaveBeenCalledTimes(1);
+    const sent = saveLlmConfig.mock.calls[0][0] as {
+      llm_providers: { name: string; api_key: string; models: { name: string }[] }[];
+      default_models: { primary: string };
+      context_config: Record<string, unknown>;
+    };
+    // 三样都进去了：服务商（含 Key）、模型、默认模型槽位
+    expect(sent.llm_providers).toHaveLength(1);
+    expect(sent.llm_providers[0].name).toBe('openai');
+    expect(sent.llm_providers[0].api_key).toBe('sk-live');
+    expect(sent.llm_providers[0].models.map((m) => m.name)).toEqual(['gpt-4o-mini']);
+    expect(sent.default_models.primary).toBe('gpt-4o-mini@openai');
+    // 上下文配置也在（整份提交语义）
+    expect(sent.context_config.compact_trigger_ratio).toBe(0.85);
+  });
+
   it('「高级设置」行可点，点进去能看到自动检查更新开关与版本行', async () => {
     const { wrapper } = mountPage();
     await flushPromises();

@@ -79,6 +79,8 @@ describe('#512 设置面板 · MCP 服务（列表与凭据显示）', () => {
     expect(text).toContain(zhCN.settings.mcpServers.mcpServersProtocolStreamable);
     // 说明标签之外不该再裸出现 kind 原始值
     expect(wrapper.findAll('.mx-panel-line__note').some((n) => n.text() === 'mcp')).toBe(false);
+    // 反向断言（防假绿）：加载骨架必须已经消失
+    expect(text).not.toContain(zhCN.settings.thirdParty.loading);
   });
 
   it('凭据默认掩码；勾「显示完整凭证值」后出原文（两头都断言）', async () => {

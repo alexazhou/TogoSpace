@@ -125,6 +125,8 @@ describe('#512 设置面板 · 模型服务（提交语义）', () => {
     await flushPromises();
 
     expect(wrapper.find('[data-test="save-button"]').exists()).toBe(false);
+    // 反向断言（防假绿）：加载骨架必须已经消失，不能只靠「某段文字存在」
+    expect(wrapper.text()).not.toContain(zhCN.settings.models.loading);
   });
 
   it('context_config 缺失时补后端默认值，且不因此变脏', async () => {

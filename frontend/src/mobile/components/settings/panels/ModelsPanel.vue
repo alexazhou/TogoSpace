@@ -410,7 +410,7 @@ onMounted(() => {
                 <button type="button" class="mx-btn" @click="openProviderForm(view.index)">
                   {{ t('common.edit') }}
                 </button>
-                <button type="button" class="mx-btn" @click="backToRoot()">
+                <button type="button" class="mx-btn" data-test="provider-detail-back" @click="backToRoot()">
                   {{ t('settings.nav.models') }}
                 </button>
               </div>
@@ -449,7 +449,7 @@ onMounted(() => {
               </div>
             </div>
             <div class="mx-panel-actions">
-              <button type="button" class="mx-btn" @click="openModelForm(view.index, null)">
+              <button type="button" class="mx-btn" data-test="add-model" @click="openModelForm(view.index, null)">
                 {{ t('settings.models.newModelTitle') }}
               </button>
             </div>
@@ -579,7 +579,7 @@ onMounted(() => {
             </div>
           </div>
           <div class="mx-panel-actions">
-            <button type="button" class="mx-btn" @click="openProviderForm(null)">
+            <button type="button" class="mx-btn" data-test="add-provider" @click="openProviderForm(null)">
               {{ t('settings.models.addProvider') }}
             </button>
           </div>

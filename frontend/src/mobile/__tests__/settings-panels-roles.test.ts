@@ -77,6 +77,9 @@ describe('#512 设置面板 · 角色管理（列表）', () => {
     expect(text).toContain('#1');
     expect(text).toContain(zhCN.settings.roles.systemTemplate);
     expect(text).toContain(zhCN.settings.roles.userTemplate);
+    // 反向断言（防「假绿」）：只断言「有内容」是不够的 —— 渲染函数抛错时 DOM 会停在
+    // 上一帧，此时列表内容可能恰好还是旧值。这里同时钉住「加载中骨架必须已经消失」。
+    expect(text).not.toContain(zhCN.settings.roles.loading);
   });
 
   it('空列表显示空态', async () => {
