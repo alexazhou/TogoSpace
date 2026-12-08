@@ -185,6 +185,22 @@ describe('Agent 活动卡片页', () => {
     // allow_tools = null ⇒ 自动；allow_skills = ['skill-creator'] ⇒ 手动 + 一个 chip
     expect(text).toContain('自动 / 手动');
     expect(wrapper.findAll('.mx-props__chip').map((chip) => chip.text())).toEqual(['skill-creator']);
+    // 不限（null）不画计数 chip：画个 0 会被读成「一个工具都没开」，意思正好相反
+    expect(wrapper.findAll('.mx-props__count').map((chip) => chip.text())).toEqual(['1']);
+    expect(wrapper.findAll('.mx-props__mode').map((node) => node.text())).toEqual(['自动']);
+  });
+
+  it('手动但是一条没选（空数组）时，计数 chip 显示真实的 0', async () => {
+    getAgentDetailMock.mockResolvedValue(detail({ allow_tools: [], allow_skills: [] }));
+    const wrapper = mountPage();
+    await flushPromises();
+    await wrapper.findAll('.mx-agent-tabs__tab')[3].trigger('click');
+    await flushPromises();
+
+    expect(wrapper.text()).toContain('手动 / 手动');
+    expect(wrapper.findAll('.mx-props__count').map((chip) => chip.text())).toEqual(['0', '0']);
+    expect(wrapper.findAll('.mx-props__mode')).toHaveLength(0);
+    expect(wrapper.findAll('.mx-props__chip')).toHaveLength(0);
   });
 
   it('容器面板显示执行环境与容器行，不渲染 PC 的四列表格', async () => {
