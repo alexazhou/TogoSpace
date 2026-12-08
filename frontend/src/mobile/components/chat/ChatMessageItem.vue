@@ -25,28 +25,61 @@ const props = withDefaults(defineProps<{
   showAvatar: true,
 });
 
+const emit = defineEmits<{ 'open-agent': [agentId: number] }>();
+
 const side = computed(() => bubbleSide(props.message.sender_id));
 const senderName = computed(() => props.message.sender_display_name || '—');
 const timeText = computed(() => formatTime(props.message.time));
 const avatarUrl = computed(() => getAgentAvatarUrl(senderName.value));
+
+/**
+ * 只有「Agent 发的、靠左的气泡」才有活动卡片可看（#514 入口）。
+ *
+ * 分侧口径见上：`-1` 是 Operator 自己、`-2` 是系统消息，两者都不是 Agent，
+ * 点了没有卡片可开——所以头像与名字在它们上面保持纯文本，不做成按钮。
+ */
+const canOpenAgent = computed(() => side.value === 'left' && props.message.sender_id > 0);
+
+function openAgent(): void {
+  if (!canOpenAgent.value) {
+    return;
+  }
+  emit('open-agent', props.message.sender_id);
+}
 </script>
 
 <template>
   <article class="mx-msg" :class="`mx-msg--${side}`" :data-sender-id="message.sender_id" :data-db-id="message.db_id ?? ''">
-    <img
+    <button
       v-if="side === 'left' && showAvatar"
-      class="mx-msg__avatar"
-      :src="avatarUrl"
-      :alt="senderName"
-      width="28"
-      height="28"
-      loading="lazy"
-    />
+      type="button"
+      class="mx-msg__avatar-btn"
+      :aria-label="senderName"
+      :disabled="!canOpenAgent"
+      @click="openAgent"
+    >
+      <img
+        class="mx-msg__avatar"
+        :src="avatarUrl"
+        :alt="senderName"
+        width="28"
+        height="28"
+        loading="lazy"
+      />
+    </button>
     <div v-else-if="side === 'left'" class="mx-msg__avatar mx-msg__avatar--ghost" aria-hidden="true" />
 
     <div class="mx-msg__main">
       <div v-if="side !== 'center' && showSender" class="mx-msg__meta">
-        <span class="mx-msg__sender">{{ senderName }}</span>
+        <button
+          v-if="canOpenAgent"
+          type="button"
+          class="mx-msg__sender mx-msg__sender--link"
+          @click="openAgent"
+        >
+          {{ senderName }}
+        </button>
+        <span v-else class="mx-msg__sender">{{ senderName }}</span>
         <time class="mx-msg__time" :datetime="message.time">{{ timeText }}</time>
       </div>
 
@@ -87,6 +120,37 @@ const avatarUrl = computed(() => getAgentAvatarUrl(senderName.value));
   object-fit: contain;
   object-position: center bottom;
   background: var(--surface-panel-muted);
+}
+
+/* 头像按钮（#514 入口）：只承担「点开 Agent 卡片」，所以把按钮外观完全抹平，
+ * 视觉上仍是原来那个 28px 圆头像；`disabled` 时（Operator / 系统消息）不显示可点感。 */
+.mx-msg__avatar-btn {
+  flex: 0 0 auto;
+  display: block;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  line-height: 0;
+}
+
+.mx-msg__avatar-btn:disabled {
+  cursor: default;
+}
+
+.mx-msg__sender--link {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mx-msg__sender--link:active {
+  color: var(--accent);
 }
 
 .mx-msg__avatar--ghost {

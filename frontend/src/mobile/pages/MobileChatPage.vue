@@ -136,6 +136,19 @@ function goBack(): void {
 }
 
 /**
+ * 点消息里的 Agent 头像/名字 → 开该 Agent 的活动卡片（#514）。
+ *
+ * 用 `push` 而不是 `replace`：卡片是叠在聊天页之上的一层，返回时应当回到
+ * **这个房间**（`router.back()` 回到本页，`props.roomId` 不变，不需要重载消息）。
+ */
+function openAgentCard(agentId: number): void {
+  if (!Number.isInteger(agentId) || agentId <= 0) {
+    return;
+  }
+  void router.push({ name: 'mobile-agent-card', params: { agentId: String(agentId) } });
+}
+
+/**
  * 键盘/可见区域同步：`visualViewport` 在 iOS 上会随键盘缩放，布局视口不会。
  * 只在键盘真的挡住内容时（可见高度比布局高度小 80px 以上）收紧页面高度，
  * 其余情况清掉变量交回 100%，避免 PWA standalone 下把安全区算错。
@@ -223,6 +236,7 @@ watch(
       :load-error="loadError"
       @load-older="handleLoadOlder"
       @retry-load="loadInitial"
+      @open-agent="openAgentCard"
     />
 
     <MobileChatComposer

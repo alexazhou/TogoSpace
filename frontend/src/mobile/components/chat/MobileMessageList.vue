@@ -31,6 +31,8 @@ const props = withDefaults(defineProps<{
 const emit = defineEmits<{
   loadOlder: [];
   retryLoad: [];
+  /** 点某条消息的发送者（头像/名字）→ 交给页面去开该 Agent 的活动卡片（#514）。 */
+  openAgent: [agentId: number];
 }>();
 
 const { t } = useI18n();
@@ -156,6 +158,7 @@ defineExpose({ scrollToBottom, isNearBottom });
         :message="row.message"
         :show-sender="row.showSender"
         :show-avatar="row.showAvatar"
+        @open-agent="emit('openAgent', $event)"
       />
     </div>
   </div>

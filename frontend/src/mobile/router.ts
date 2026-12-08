@@ -55,6 +55,16 @@ const mobileRouter = createRouter({
       meta: { tab: 'settings' },
     },
     {
+      // #514：Agent 活动卡片。叠在当前 tab 之上的一层（隐藏底部 tab），
+      // 从聊天页点发送者头像进入，`router.back()` 回到原房间。
+      // `tab: 'rooms'` 只是兜底值——`hideTabBar` 为真时底部 tab 不渲染，不影响高亮。
+      path: '/agents/:agentId(\\d+)',
+      name: 'mobile-agent-card',
+      component: () => import('./pages/MobileAgentCardPage.vue'),
+      props: (route) => ({ agentId: Number(route.params.agentId) }),
+      meta: { tab: 'rooms', hideTabBar: true },
+    },
+    {
       // 未知路径回到列表，避免深链把用户留在空屏。
       path: '/:pathMatch(.*)*',
       redirect: () => ({ name: 'mobile-rooms' }),
