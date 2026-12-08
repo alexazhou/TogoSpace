@@ -237,8 +237,10 @@ function avatarOf(task: AgentTask): string {
 
 /** chip 文案：`all` 复用既有 `agent.taskFilterAll`，另两档不新造状态名。 */
 function filterLabel(filter: TaskFilter): string {
-  if (filter === 'in_progress') {
-    return t('agent.taskStatus.IN_PROGRESS');
+  if (filter === 'open') {
+    // 「在办」与分组标题同一口径（未结束）；#515 之前这里用 `agent.taskStatus.IN_PROGRESS`
+    // （进行中），与分组「在办 N 个」不是同一集合，会自相矛盾。
+    return t('agent.taskFilterOpen');
   }
   if (filter === 'review') {
     return t('agent.taskChipReview');
@@ -396,11 +398,18 @@ function selectFilter(filter: TaskFilter): void {
   padding-top: 12px;
 }
 
-/* 筛选 chips（#508）：胶囊 + 真实条数；选中态用既有 info 色实心，不用装饰色。 */
+/* 筛选 chips（#508）：胶囊 + 真实条数；选中态用既有 info 色实心，不用装饰色。
+   #515 两处修正：
+   1) `flex: 0 0 auto` —— 缺这一行时它是可压缩的 flex item，列表一长（实测 484 条）就被
+      压到 8px 内容高，chip 只剩 14px、底边被 `overflow` 裁掉，看起来像「chips 被切了一半」；
+      条数少时不会出现，所以只有在真实积压数据上才暴露。
+   2) 左右内边距 16 → 28 —— 与卡片文字同一列（`.mx-page__body` 12 + 行内 16）；
+      原来 chips 在 16、列表文字在 28，两条竖线错开 12px，是「看着乱」的一部分。 */
 .mx-filters {
   display: flex;
+  flex: 0 0 auto;
   gap: 8px;
-  padding: 0 16px 12px;
+  padding: 0 28px 12px;
   overflow-x: auto;
   scrollbar-width: none;
 }

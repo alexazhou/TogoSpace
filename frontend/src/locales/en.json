@@ -162,6 +162,7 @@
     "memoryCount": "{count} memories",
     "memoryUpdatedAt": "Updated {time}",
     "taskFilterAll": "All",
+    "taskFilterOpen": "Open",
     "taskFilterDone": "Done",
     "taskFilterUndone": "Open",
     "taskChipReview": "Review",

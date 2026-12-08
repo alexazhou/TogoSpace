@@ -162,6 +162,7 @@
     "memoryCount": "{count} 条记忆",
     "memoryUpdatedAt": "更新于 {time}",
     "taskFilterAll": "全部任务",
+    "taskFilterOpen": "在办",
     "taskFilterDone": "已完成",
     "taskFilterUndone": "未完成",
     "taskChipReview": "验收",

@@ -302,16 +302,17 @@ describe('mobile 任务页 · 筛选 chips（#508）', () => {
     const { wrapper, t } = await mountPage();
 
     const chips = wrapper.findAll('.mx-filters__chip');
+    // mixed 里未结束 4 条（2 进行中 + 1 待验收 + 1 暂停），验收 1 条，全部 5 条
     expect(chips.map((chip) => chip.text().replace(/\s+/g, ''))).toEqual([
       `${t('agent.taskFilterAll')}(5)`,
-      `${t('agent.taskStatus.IN_PROGRESS')}(2)`,
+      `${t('agent.taskFilterOpen')}(4)`,
       `${t('agent.taskChipReview')}(1)`,
     ]);
     // 默认落在 all
     expect(chips[0].attributes('aria-pressed')).toBe('true');
   });
 
-  it('点 In Progress：只剩进行中的行，条数与 chip 上的数字一致', async () => {
+  it('点「在办」：只剩未结束的行（含暂停），条数与 chip 上的数字一致', async () => {
     getTeamTasks.mockResolvedValue(mixed);
     const { wrapper, router } = await mountPage();
 
@@ -319,9 +320,10 @@ describe('mobile 任务页 · 筛选 chips（#508）', () => {
     await flushPromises();
 
     const rows = wrapper.findAll('.mx-task-row');
-    expect(rows).toHaveLength(2);
-    expect(rows.map((row) => row.find('.mx-task-row__title').text())).toEqual(['在做一', '在做二']);
-    expect(router.currentRoute.value.query.filter).toBe('in_progress');
+    expect(rows).toHaveLength(4);
+    expect(rows.map((row) => row.find('.mx-task-row__title').text()))
+      .toEqual(['在做一', '在做二', '等验收', '暂停中']);
+    expect(router.currentRoute.value.query.filter).toBe('open');
   });
 
   it('点 Review：命中待验收/验收中两态（含 REVIEWING），不含其他状态', async () => {
@@ -352,13 +354,46 @@ describe('mobile 任务页 · 筛选 chips（#508）', () => {
 
   it('筛选后为空要给「该筛选下暂无任务」，不能复用「暂无任务」（那是真没数据）', async () => {
     getTeamTasks.mockResolvedValue([makeTask({ id: 1, status: 'DONE', title: '只有已完成' })]);
-    const { wrapper, t } = await mountPage('/tasks?filter=in_progress');
+    const { wrapper, t } = await mountPage('/tasks?filter=open');
 
     expect(wrapper.findAll('.mx-task-row')).toHaveLength(0);
     expect(wrapper.text()).toContain(t('agent.taskFilterEmpty'));
     expect(wrapper.text()).not.toContain(t('console.noTasks'));
     // chip 仍然在（用户能切回去），且数字是真实 0
     expect(wrapper.findAll('.mx-filters__chip')[1].text()).toContain('(0)');
+  });
+
+  /**
+   * #515 的真实缺陷（参考图形态）：只有一条 `ON_HOLD` 任务时，
+   * 旧口径 chips 显示「进行中 (0) / 验收 (0)」而分组写「在办 1 个」——互相矛盾。
+   * 修后：第二档叫「在办」、数字 1，且点开后列表真有 1 行。
+   */
+  it('只有 ON_HOLD 时：第二档 chip 显示「在办 (1)」且点开有 1 行（不再出现 0 与「在办 1 个」并存）', async () => {
+    getTeamTasks.mockResolvedValue([
+      makeTask({ id: 446, status: 'ON_HOLD', title: '挂起的任务' }),
+      makeTask({ id: 447, status: 'DONE', title: '已完成的任务' }),
+    ]);
+    const { wrapper, t } = await mountPage();
+
+    const chips = wrapper.findAll('.mx-filters__chip');
+    expect(chips[1].text()).toBe(`${t('agent.taskFilterOpen')} (1)`);
+    expect(wrapper.text()).toContain(t('agent.taskListOpenCount', { count: 1 }));
+
+    await chips[1].trigger('click');
+    await flushPromises();
+    expect(wrapper.findAll('.mx-task-row')).toHaveLength(1);
+    expect(wrapper.find('.mx-task-row__title').text()).toBe('挂起的任务');
+  });
+
+  it('#508 的旧链接 `?filter=in_progress` 仍然可用（别名映射到「在办」）', async () => {
+    getTeamTasks.mockResolvedValue([
+      makeTask({ id: 1, status: 'IN_PROGRESS', title: '在做的事' }),
+      makeTask({ id: 2, status: 'DONE', title: '做完的事' }),
+    ]);
+    const { wrapper } = await mountPage('/tasks?filter=in_progress');
+
+    expect(wrapper.findAll('.mx-task-row')).toHaveLength(1);
+    expect(wrapper.findAll('.mx-filters__chip')[1].attributes('aria-pressed')).toBe('true');
   });
 
   it('真的没有任务时：不给筛选 chip（一排 0 会让人误以为筛掉了数据），照旧给「暂无任务」', async () => {
@@ -401,17 +436,25 @@ describe('mobile 任务页 · 筛选 chips（#508）', () => {
   });
 
   it('切档会把分批游标归零（否则新档超过一屏时会沿用上一档的「显示更多」进度）', async () => {
+    // 40 条里 35 条未结束、5 条已结束：两个集合都超过一屏（PAGE_STEP=30），
+    // 只有真的把游标归零，「在办」档才会回到 30 行而不是沿用上一档已展开的 40 行。
     const many = Array.from({ length: 40 }, (_, index) => makeTask({
       id: index + 1,
-      status: index < 35 ? 'IN_PROGRESS' : 'WAIT_REVIEW',
+      status: index < 35 ? 'IN_PROGRESS' : 'DONE',
       title: `任务-${index + 1}`,
     }));
     getTeamTasks.mockResolvedValue(many);
     const { wrapper } = await mountPage();
 
-    // all 档先加载一批（30 行），切到 in_progress 后应重新从一批开始
-    expect(wrapper.findAll('.mx-task-row')).toHaveLength(30);
+    // all 档首屏 = 在办组 30 行 + 已结束组 5 行
+    expect(wrapper.findAll('.mx-task-row')).toHaveLength(35);
+    // 点一次「显示更多」把在办组的游标推到 35（两组合计 40 行）
+    await wrapper.find('.mx-tasks__more').trigger('click');
+    await flushPromises();
+    expect(wrapper.findAll('.mx-task-row')).toHaveLength(40);
+
     await wrapper.findAll('.mx-filters__chip')[1].trigger('click');
+    await flushPromises();
     await flushPromises();
     expect(wrapper.findAll('.mx-task-row')).toHaveLength(30);
     expect(wrapper.find('.mx-tasks__more').text()).toContain('5');
@@ -443,9 +486,9 @@ describe('mobile 任务页 · 分组空态（#509：修 #502 遗留的文案自�
       makeTask({ id: 1, status: 'IN_PROGRESS', title: '在做的事' }),
       makeTask({ id: 2, status: 'DONE', title: '做完的事' }),
     ]);
-    const { wrapper, t } = await mountPage('/tasks?filter=in_progress');
+    const { wrapper, t } = await mountPage('/tasks?filter=open');
 
-    // 进行中档：在办组有 1 行、已结束组为空
+    // 「在办」档：在办组有 1 行、已结束组为空
     const groups = wrapper.findAll('.mx-tasks__group');
     expect(groups).toHaveLength(2);
     expect(groups[0].find('.mx-tasks__group-empty').exists()).toBe(false);
@@ -475,6 +518,9 @@ describe('mobile 任务页 · 分组空态（#509：修 #502 遗留的文案自�
       expect(typeof zh.agent[key], key).toBe('string');
       expect(typeof en.agent[key], key).toBe('string');
     }
+    // #515 新增的 chip 文案键：两侧都必须有，否则英文界面会掉回 key 名
+    expect(typeof zh.agent.taskFilterOpen).toBe('string');
+    expect(typeof en.agent.taskFilterOpen).toBe('string');
   });
 });
 

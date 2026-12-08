@@ -160,6 +160,10 @@ const tone = computed(() => taskStatusTone(props.task.status));
   flex-direction: column;
   gap: 5px;
   min-width: 0;
+  /* #515：右侧再让 8px。行内 `gap: 10px` 之外，标题/时间与头像之间原来只有 10px，
+     两行标题时第二行会一直顶到头像左边（实测 titleRight 299 / avatar 309），
+     在 393 视口下读作「文字和图标挤在一起」；让出 8px 后稳定为 18px。 */
+  padding-right: 8px;
 }
 
 .mx-task-row__title {
