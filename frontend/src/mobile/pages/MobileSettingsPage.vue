@@ -1,13 +1,19 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { getSystemStatus, setLanguage } from '../../api';
+import { getSystemStatus, setLanguage, updateSystemConfig } from '../../api';
 import { isAppLocale } from '../../i18n';
 import { getToken } from '../../authStore';
 import { teams } from '../../teamStore';
 import { displayName } from '../../utils';
 import { getAgentAvatarUrl } from '../../avatar';
-import { connectionState } from '../../appUiState';
+import { connectionState, darkTheme, lightTheme } from '../../appUiState';
+import {
+  getPresetsByMode,
+  normalizeDarkTheme,
+  normalizeLightTheme,
+  type ThemePresetMeta,
+} from '../../theme/presets';
 import { isRealtimeConnected } from '../../realtime/wsClient';
 import { useMobileRuntime } from '../composables/useMobileRuntime';
 import { useMobileAuth } from '../composables/useMobileAuth';
@@ -20,9 +26,12 @@ import SettingsOptionGroup, { type SettingsOption } from '../components/settings
 import SettingsTeamList from '../components/settings/SettingsTeamList.vue';
 import SettingsAccountCard from '../components/settings/SettingsAccountCard.vue';
 import SettingsToast from '../components/settings/SettingsToast.vue';
+import ThemePresetPicker from '../components/settings/ThemePresetPicker.vue';
 // #512：对齐 PC 设置分区（每批新增的面板都在这里挂上）
 import AdvancedPanel from '../components/settings/panels/AdvancedPanel.vue';
 import MaintenancePanel from '../components/settings/panels/MaintenancePanel.vue';
+import SkillsPanel from '../components/settings/panels/SkillsPanel.vue';
+import TokenUsagePanel from '../components/settings/panels/TokenUsagePanel.vue';
 
 /**
  * 手机端「设置」tab。
@@ -57,7 +66,9 @@ type Panel =
   // #512 起逐批对齐 PC 的 12 个设置分区。**只列已实现的面板**：
   // 没实现的分区不在首页出现，避免出现「点了没反应」的空入口（#507 已定的口径）。
   | 'advanced'
-  | 'maintenance';
+  | 'maintenance'
+  | 'skills'
+  | 'tokenUsage';
 const panel = ref<Panel>('root');
 
 const panelTitle = computed(() => {
@@ -75,6 +86,10 @@ const panelTitle = computed(() => {
       return t('settings.nav.advanced');
     case 'maintenance':
       return t('settings.nav.maintenance');
+    case 'skills':
+      return t('settings.nav.skills');
+    case 'tokenUsage':
+      return t('settings.nav.tokenUsage');
     default:
       return '';
   }
@@ -183,6 +198,55 @@ function chooseTheme(value: string): void {
   }
   applyTheme(value as MobileThemeMode);
   closePanel();
+}
+
+// ── 主题预设（#512 对齐 PC `appearance` 分区）──
+/**
+ * PC 的「外观」分区只有一件事：选浅色预设（`light-white` 默认 / `light-blue`）
+ * 与深色预设（`dark-blue` 默认），写入后端 `light_theme` / `dark_theme`。
+ * 手机端把这两组并入已有的「主题」面板 —— 同一个面板里先选「用哪种模式」，
+ * 再选「这个模式下用哪套配色」。
+ *
+ * 三处与 PC 的差异（都写在这里，验收时对得上）：
+ * 1. **不弹确认框**：PC 切预设时会弹 `ConfirmDialog`；手机端用户已经点在某张预设卡片上了，
+ *    再加一层弹窗只是多点一次，改成 toast 回报结果。
+ * 2. **`system` 模式下只写预设、不切模式**：PC 没有 system 模式，而在手机端「跟随系统」下
+ *    浅色/深色两套预设都该能提前选好；强行切到 light/dark 会违背用户刚选的「跟随系统」。
+ * 3. **非 system 且预设的 mode 与当前 mode 不同**（如深色模式下点浅色预设）→ 与 PC 一致，
+ *    连模式一起切过去。
+ */
+const lightPresets = computed(() => getPresetsByMode('light'));
+const darkPresets = computed(() => getPresetsByMode('dark'));
+const presetBusy = ref(false);
+
+async function choosePreset(preset: ThemePresetMeta): Promise<void> {
+  if (presetBusy.value) {
+    return;
+  }
+  const label = t(preset.labelKey);
+  presetBusy.value = true;
+  try {
+    // 先写后端：失败时界面不动，避免「显示成功、刷新又回退」的假成功。
+    if (preset.mode === 'light') {
+      if (lightTheme.value !== preset.id) {
+        const result = await updateSystemConfig({ light_theme: preset.id });
+        lightTheme.value = normalizeLightTheme(result.light_theme);
+      }
+    } else if (darkTheme.value !== preset.id) {
+      const result = await updateSystemConfig({ dark_theme: preset.id });
+      darkTheme.value = normalizeDarkTheme(result.dark_theme);
+    }
+    // 非 system 模式下，模式与预设不一致就一起切（PC 的语义）
+    if (themeMode.value !== 'system' && themeMode.value !== preset.mode) {
+      setThemeMode(preset.mode);
+    }
+    showNotice(t('settings.feedback.preset', { name: label }));
+  } catch (error) {
+    console.error('[mobile][settings] update theme preset failed', error);
+    showNotice(t('settings.feedback.presetFailed', { reason: reasonOf(error) }), 'error');
+  } finally {
+    presetBusy.value = false;
+  }
 }
 
 /**
@@ -371,6 +435,31 @@ onMounted(async () => {
         <SettingsSection :hint="t('settings.theme.hint')">
           <SettingsOptionGroup :model-value="themeMode" :options="themeOptions" @select="chooseTheme" />
         </SettingsSection>
+
+        <!-- #512：PC `appearance` 分区的两组预设（浅色 / 深色），写后端，跨端同源 -->
+        <SettingsSection
+          :title="t('settings.appearance.lightGroupTitle')"
+          :hint="t('settings.appearance.lightGroupDesc')"
+        >
+          <ThemePresetPicker
+            :presets="lightPresets"
+            :selected-id="lightTheme"
+            :disabled="presetBusy"
+            @select="choosePreset"
+          />
+        </SettingsSection>
+
+        <SettingsSection
+          :title="t('settings.appearance.darkGroupTitle')"
+          :hint="t('settings.appearance.darkGroupDesc')"
+        >
+          <ThemePresetPicker
+            :presets="darkPresets"
+            :selected-id="darkTheme"
+            :disabled="presetBusy"
+            @select="choosePreset"
+          />
+        </SettingsSection>
       </template>
 
       <template v-else-if="panel === 'language'">
@@ -401,6 +490,14 @@ onMounted(async () => {
 
       <template v-else-if="panel === 'advanced'">
         <AdvancedPanel @notify="showNotice" />
+      </template>
+
+      <template v-else-if="panel === 'tokenUsage'">
+        <TokenUsagePanel />
+      </template>
+
+      <template v-else-if="panel === 'skills'">
+        <SkillsPanel />
       </template>
 
       <template v-else-if="panel === 'maintenance'">
@@ -460,8 +557,26 @@ onMounted(async () => {
           />
         </SettingsSection>
 
+        <SettingsSection :title="t('settings.section.collab')">
+          <!-- #512：本批只落 skills；roles / resources 在 P3，未实现前不上入口 -->
+          <SettingsRow
+            icon="skills"
+            tone="amber"
+            :label="t('settings.nav.skills')"
+            :value="t('settings.nav.skillsNote')"
+            @select="openPanel('skills')"
+          />
+        </SettingsSection>
+
         <SettingsSection :title="t('settings.section.system')">
-          <!-- #512：按 PC 导航顺序落位；tokenUsage 面板在下一批次，未实现前不上入口 -->
+          <!-- #512：按 PC 导航顺序落位（tokenUsage → maintenance → advanced） -->
+          <SettingsRow
+            icon="token"
+            tone="blue"
+            :label="t('settings.nav.tokenUsage')"
+            :value="t('settings.nav.tokenUsageNote')"
+            @select="openPanel('tokenUsage')"
+          />
           <SettingsRow
             icon="maintenance"
             tone="amber"

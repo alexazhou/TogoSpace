@@ -602,7 +602,10 @@
       "saved": "已保存",
       "saveFailed": "保存失败：{reason}",
       "refreshFailed": "刷新失败：{reason}",
-      "actionFailed": "操作失败：{reason}"
+      "actionFailed": "操作失败：{reason}",
+      "preset": "已应用主题「{name}」",
+      "presetFailed": "主题预设切换失败：{reason}",
+      "retry": "重试"
     },
     "title": "系统设置",
     "back": "返回主界面",
@@ -1244,7 +1247,8 @@
     "section": {
       "appearance": "外观与通用",
       "ai": "AI 与模型",
-      "system": "系统"
+      "system": "系统",
+      "collab": "团队与协作"
     },
     "connection": {
       "connected": "已连接",

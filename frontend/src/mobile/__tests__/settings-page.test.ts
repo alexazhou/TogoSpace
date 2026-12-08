@@ -60,6 +60,10 @@ vi.mock('../../teamStore', () => ({
   teams,
 }));
 
+// #512：主题预设用到的两个后端配置项（PC 侧同样从 appUiState 读/写）
+const lightTheme = ref<'light-white' | 'light-blue'>('light-white');
+const darkTheme = ref<'dark-blue'>('dark-blue');
+
 const appVersion = ref('0.6.14');
 const autoCheckUpdate = ref(true);
 const hasUpdate = ref(false);
@@ -70,6 +74,8 @@ vi.mock('../../appUiState', () => ({
   connectionState,
   // #512：面板（advanced）用的这批共享状态
   appVersion,
+  lightTheme,
+  darkTheme,
   autoCheckUpdate,
   hasUpdate,
   latestVersion,
@@ -137,6 +143,9 @@ beforeEach(() => {
   isDark.value = true;
   authRequired.value = true;
   connectionState.value = 'connected';
+  // 主题预设是模块级共享状态：每个用例都从默认预设起跑，否则前一条用例的写入会漏到后一条
+  lightTheme.value = 'light-white';
+  darkTheme.value = 'dark-blue';
   getToken.mockReturnValue('abcd1234efgh');
   getSystemStatus.mockResolvedValue({ version: '0.6.14', initialized: true, default_llm_server: 'gpt-4o' });
   setLanguage.mockResolvedValue({ language: 'en' });
@@ -147,21 +156,24 @@ beforeEach(() => {
     isDark.value = next === 'dark';
   });
   switchTeam.mockResolvedValue(undefined);
+  // 主题预设：后端把收到的 patch 原样回显（与真实接口同形）
+  updateSystemConfig.mockImplementation((patch: Record<string, unknown>) => Promise.resolve(patch));
   isRealtimeConnected.mockReturnValue(true);
   teams.value = [team(1, 'Alpha'), team(2, 'Beta')];
 });
 
 describe('mobile/pages/MobileSettingsPage · 结构与行式入口（标准 1/4）', () => {
-  it('首页 = 团队卡片 + 3 个分组标头 + 行式入口', async () => {
+  it('首页 = 团队卡片 + 分组标头 + 行式入口（#512 起分组数随批次增长）', async () => {
     const { wrapper } = mountPage();
     await flushPromises();
 
     // 顶部团队卡片
     expect(wrapper.find('.mx-set-teamcard').exists()).toBe(true);
 
-    // 3 个分组标头，且顺序与参考图一致
+    // 分组标头顺序。`团队与协作` 是 #512 新增的第 4 组（PC 里 roles/skills/resources 三项归到这里）；
+    // #507 的「3 组」是参考图的视觉归类，分组数会随 PC 分区落位增长，但**层级关系仍按 PC**。
     const titles = wrapper.findAll('.mx-set-section__title').map((node) => node.text());
-    expect(titles).toEqual(['外观与通用', 'AI 与模型', '系统']);
+    expect(titles).toEqual(['外观与通用', 'AI 与模型', '团队与协作', '系统']);
 
     // 行式入口。**#512 起这里会随批次增长**：每实现一个 PC 设置分区就在首页上一行，
     // 所以这条断言是有意的「全量快照」门禁 —— 多出一行（空壳入口）或少一行都会红。
@@ -171,6 +183,8 @@ describe('mobile/pages/MobileSettingsPage · 结构与行式入口（标准 1/4�
       '主题',
       '语言',
       '模型服务',
+      '技能管理',
+      '用量统计',
       '系统维护',
       '高级设置',
       '账号',
@@ -184,8 +198,8 @@ describe('mobile/pages/MobileSettingsPage · 结构与行式入口（标准 1/4�
 
     const rows = wrapper.findAll('.mx-set-row');
     const chevronCount = rows.filter((row) => row.find('.mx-set-row__chevron').exists()).length;
-    // 可点：主题、语言、系统维护、高级设置、账号；不可点：模型服务、软件版本
-    expect(chevronCount).toBe(5);
+    // 可点：主题、语言、技能管理、用量统计、系统维护、高级设置、账号；不可点：模型服务、软件版本
+    expect(chevronCount).toBe(7);
 
     // 反过来也钉一次：**每一行要么是 button + 箭头，要么是 div + 无箭头**，
     // 不存在「长得能点但点了没反应」的第三种形态（#507 口径）。
@@ -550,5 +564,72 @@ describe('mobile/pages/MobileSettingsPage · #512 新增分区入口', () => {
     expect(wrapper.find('.mx-page__title--detail').text()).toBe('高级设置');
     expect(wrapper.find('[role="switch"]').exists()).toBe(true);
     expect(wrapper.text()).toContain('v0.6.14');
+  });
+});
+
+describe('mobile/pages/MobileSettingsPage · #512 主题预设（对齐 PC appearance）', () => {
+  async function openThemePanel() {
+    const { wrapper } = mountPage();
+    await flushPromises();
+    const row = wrapper.findAll('.mx-set-row').find((node) => node.text().includes('主题'));
+    await row?.trigger('click');
+    await flushPromises();
+    return wrapper;
+  }
+
+  it('主题面板里同时出现浅色与深色两组预设，且组内数量与 PC 一致（2 / 1）', async () => {
+    const wrapper = await openThemePanel();
+    const pickers = wrapper.findAll('.mx-preset-list');
+    expect(pickers.length).toBe(2);
+    expect(pickers[0]!.findAll('.mx-preset').length).toBe(2); // light-white / light-blue
+    expect(pickers[1]!.findAll('.mx-preset').length).toBe(1); // dark-blue
+  });
+
+  it('点浅色预设 → 调 updateSystemConfig({light_theme})，并把后端返回值写回共享状态', async () => {
+    const wrapper = await openThemePanel();
+
+    const lightBlue = wrapper.findAll('.mx-preset').find((b) => b.text().includes('晴空淡蓝'));
+    expect(lightBlue).toBeTruthy();
+    await lightBlue!.trigger('click');
+    await flushPromises();
+
+    expect(updateSystemConfig).toHaveBeenCalledWith({ light_theme: 'light-blue' });
+    expect(lightTheme.value).toBe('light-blue');
+  });
+
+  it('深色模式下点浅色预设 → 连模式一起切到浅色（与 PC 语义一致）', async () => {
+    themeMode.value = 'dark';
+    const wrapper = await openThemePanel();
+
+    const lightBlue = wrapper.findAll('.mx-preset').find((b) => b.text().includes('晴空淡蓝'));
+    await lightBlue!.trigger('click');
+    await flushPromises();
+
+    expect(setMode).toHaveBeenCalledWith('light');
+  });
+
+  it('跟随系统模式下点深色预设 → **只写预设、不切模式**（不违背用户选的「跟随系统」）', async () => {
+    themeMode.value = 'system';
+    const wrapper = await openThemePanel();
+
+    const darkPreset = wrapper.findAll('.mx-preset').find((b) => b.text().includes('深海夜蓝'));
+    await darkPreset!.trigger('click');
+    await flushPromises();
+
+    // dark-blue 已是当前深色预设 ⇒ 无需写后端；关键是模式没被动
+    expect(setMode).not.toHaveBeenCalled();
+    expect(themeMode.value).toBe('system');
+  });
+
+  it('写后端失败时：预设值不被改，给出可读错误（不做假成功）', async () => {
+    updateSystemConfig.mockRejectedValueOnce(new Error('403'));
+    const wrapper = await openThemePanel();
+
+    const lightBlue = wrapper.findAll('.mx-preset').find((b) => b.text().includes('晴空淡蓝'));
+    await lightBlue!.trigger('click');
+    await flushPromises();
+
+    expect(lightTheme.value).toBe('light-white');
+    expect(wrapper.find('.mx-set-toast').text()).toContain('403');
   });
 });

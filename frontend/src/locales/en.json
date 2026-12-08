@@ -602,7 +602,10 @@
       "saved": "Saved",
       "saveFailed": "Failed to save: {reason}",
       "refreshFailed": "Failed to refresh: {reason}",
-      "actionFailed": "Action failed: {reason}"
+      "actionFailed": "Action failed: {reason}",
+      "preset": "Applied theme: {name}",
+      "presetFailed": "Failed to switch theme preset: {reason}",
+      "retry": "Retry"
     },
     "title": "Settings",
     "back": "Back to Main",
@@ -1244,7 +1247,8 @@
     "section": {
       "appearance": "Appearance & General",
       "ai": "AI & Models",
-      "system": "System"
+      "system": "System",
+      "collab": "Team & Collaboration"
     },
     "connection": {
       "connected": "Connected",
