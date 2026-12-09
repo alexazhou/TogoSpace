@@ -13,9 +13,9 @@
  * 2. PC 是「一行里左边信息、右边按钮 + 开关」；手机端宽度不够横排，改成
  *    「信息行 + 开关行 + 按钮」，按钮撑满一行（触摸目标够大）。
  */
-import { computed, ref } from 'vue';
+import { computed, onMounted, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { checkUpdate, updateSystemConfig } from '../../../../api';
+import { checkUpdate, getSystemStatus, updateSystemConfig } from '../../../../api';
 import { appVersion, autoCheckUpdate, hasUpdate, latestVersion, releaseUrl } from '../../../../appUiState';
 import type { UpdateCheckResult } from '../../../../api';
 import SettingsSection from '../SettingsSection.vue';
@@ -83,6 +83,21 @@ async function checkNow(): Promise<void> {
     checking.value = false;
   }
 }
+
+onMounted(async () => {
+  if (appVersion.value) {
+    return;
+  }
+  try {
+    const status = await getSystemStatus();
+    appVersion.value = status.version ?? '';
+    if (typeof status.auto_check_update === 'boolean') {
+      autoCheckUpdate.value = status.auto_check_update;
+    }
+  } catch {
+    // ignore
+  }
+});
 
 /** 手机端浏览器里新标签页打开；`noopener` 防止被打开页拿到 `window.opener`。 */
 function openRelease(): void {

@@ -18,10 +18,13 @@ const props = withDefaults(defineProps<{
   sendError?: string;
   /** 房间不可发言时的说明（例如观察模式 / 团队停用），给出则不渲染输入框。 */
   notice?: string;
+  /** 可被 @ 提及的成员列表 */
+  mentionCandidates?: { id: number; name: string; avatarUrl: string }[];
 }>(), {
   sending: false,
   sendError: '',
   notice: '',
+  mentionCandidates: () => [],
 });
 
 const emit = defineEmits<{ submit: [] }>();
@@ -29,6 +32,15 @@ const emit = defineEmits<{ submit: [] }>();
 const { t } = useI18n();
 const textareaRef = useTemplateRef<HTMLTextAreaElement>('textareaRef');
 const MAX_LINES = 5;
+const mentionOpen = ref(false);
+
+function insertMention(name: string): void {
+  const prefix = draft.value && !/\s$/.test(draft.value) ? `${draft.value} ` : draft.value;
+  draft.value = `${prefix}@${name} `;
+  mentionOpen.value = false;
+  void syncHeight();
+  textareaRef.value?.focus();
+}
 
 const canSend = computed(() => !props.sending && draft.value.trim().length > 0);
 
@@ -79,7 +91,30 @@ defineExpose({ focus: () => textareaRef.value?.focus() });
     <template v-else>
       <p v-if="sendError" class="mx-composer__error">{{ sendError }}</p>
 
+      <div v-if="mentionOpen && mentionCandidates.length" class="mx-composer__mentions">
+        <button
+          v-for="member in mentionCandidates"
+          :key="member.id"
+          type="button"
+          class="mx-composer__mention-chip"
+          @click="insertMention(member.name)"
+        >
+          <img class="mx-composer__mention-avatar" :src="member.avatarUrl" :alt="member.name" width="20" height="20" />
+          <span>{{ member.name }}</span>
+        </button>
+      </div>
+
       <div class="mx-composer__row">
+        <button
+          v-if="mentionCandidates.length"
+          type="button"
+          class="mx-composer__at"
+          :class="{ 'is-active': mentionOpen }"
+          aria-label="@"
+          @click="mentionOpen = !mentionOpen"
+        >
+          @
+        </button>
         <textarea
           ref="textareaRef"
           v-model="draft"
@@ -118,6 +153,62 @@ defineExpose({ focus: () => textareaRef.value?.focus() });
   display: flex;
   align-items: flex-end;
   gap: 8px;
+}
+
+.mx-composer__at {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--surface-panel-muted);
+  color: var(--text-secondary);
+  font-size: 1rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.mx-composer__at.is-active {
+  border-color: var(--interactive-focus-border);
+  background: var(--interactive-selected);
+  color: var(--text-primary);
+}
+
+.mx-composer__mentions {
+  display: flex;
+  flex-wrap: nowrap;
+  gap: 6px;
+  margin-bottom: 8px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.mx-composer__mentions::-webkit-scrollbar {
+  display: none;
+}
+
+.mx-composer__mention-chip {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px 5px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--surface-panel-muted);
+  color: var(--text-primary);
+  font-size: 0.78rem;
+  cursor: pointer;
+}
+
+.mx-composer__mention-avatar {
+  width: 20px;
+  height: 20px;
+  border-radius: 999px;
+  object-fit: cover;
 }
 
 .mx-composer__input {

@@ -341,7 +341,7 @@ onMounted(() => {
                   #{{ template.id }} · {{ isSystemType(template.type) ? t('settings.roles.systemTemplate') : t('settings.roles.userTemplate') }}
                 </span>
               </div>
-              <button type="button" class="mx-btn" :data-test="`role-edit-${template.id}`" @click="openEdit(template.id)">
+              <button type="button" class="mx-btn mx-btn--compact" :data-test="`role-edit-${template.id}`" @click="openEdit(template.id)">
                 {{ t('common.edit') }}
               </button>
             </div>

@@ -31,6 +31,7 @@ import type {
   ThirdPartyServicesConfigPayload,
 } from '../../../../types';
 import SettingsSection from '../SettingsSection.vue';
+import SettingsToggle from '../SettingsToggle.vue';
 
 const emit = defineEmits<{
   notify: [message: string, tone?: 'error'];
@@ -247,32 +248,25 @@ onMounted(() => {
     <template v-else-if="view.kind === 'detail'">
       <SettingsSection :title="serviceLabel(view.service)">
         <div class="mx-panel-block">
-          <p class="mx-panel-line__note">{{ serviceSubtitle(view.service) }}</p>
+          <p class="mx-panel-note">{{ serviceSubtitle(view.service) }}</p>
 
           <div class="mx-panel-line">
             <div class="mx-panel-line__text">
               <span class="mx-panel-line__label">{{ t('settings.thirdParty.enableService') }}</span>
             </div>
-            <template v-if="pendingToggle && pendingToggle.service === view.service">
-              <div class="mx-panel-actions">
-                <button type="button" class="mx-btn mx-btn--primary" data-test="toggle-confirm" :disabled="isSaving" @click="confirmToggle()">
-                  {{ pendingToggle.next ? t('settings.thirdParty.enableConfirmMessage') : t('settings.thirdParty.disableConfirmMessage') }}
-                </button>
-                <button type="button" class="mx-btn" @click="pendingToggle = null">{{ t('common.cancel') }}</button>
-              </div>
-            </template>
-            <button
-              v-else
-              type="button"
-              class="mx-chip"
-              :class="{ 'is-on': serviceForms[view.service].enabled }"
-              role="switch"
+            <SettingsToggle
+              :model-value="serviceForms[view.service].enabled"
+              :label="t('settings.thirdParty.enableService')"
+              :disabled="isSaving"
               data-test="detail-enable-toggle"
-              :aria-checked="serviceForms[view.service].enabled"
-              @click="requestToggle(view.service, !serviceForms[view.service].enabled)"
-            >
-              {{ serviceForms[view.service].enabled ? t('settings.thirdParty.enabled') : t('settings.thirdParty.disabled') }}
+              @update:model-value="requestToggle(view.service, $event)"
+            />
+          </div>
+          <div v-if="pendingToggle && pendingToggle.service === view.service" class="mx-inline-actions">
+            <button type="button" class="mx-btn mx-btn--primary" data-test="toggle-confirm" :disabled="isSaving" @click="confirmToggle()">
+              {{ pendingToggle.next ? t('settings.thirdParty.enableConfirmMessage') : t('settings.thirdParty.disableConfirmMessage') }}
             </button>
+            <button type="button" class="mx-btn" @click="pendingToggle = null">{{ t('common.cancel') }}</button>
           </div>
 
           <div class="mx-chip-row">
@@ -371,7 +365,7 @@ onMounted(() => {
     <template v-else>
       <SettingsSection :title="t('settings.thirdParty.listTitle')">
         <div class="mx-panel-block">
-          <p class="mx-panel-line__note">{{ t('settings.thirdParty.listSubtitle') }}</p>
+          <p class="mx-panel-note">{{ t('settings.thirdParty.listSubtitle') }}</p>
           <label class="mx-field">
             <span class="mx-field__label">{{ t('settings.thirdParty.defaultSearchService') }}</span>
             <select v-model="defaultSearchService" class="mx-select" data-test="default-service">
@@ -400,32 +394,29 @@ onMounted(() => {
         <div
           v-for="service in SERVICE_NAMES"
           :key="service"
-          class="mx-panel-line mx-panel-line--stack"
+          class="mx-panel-block"
         >
-          <div class="mx-panel-line__text">
-            <span class="mx-panel-line__label">{{ serviceLabel(service) }}</span>
-            <span class="mx-panel-line__note">{{ serviceSubtitle(service) }}</span>
+          <div class="mx-panel-line">
+            <div class="mx-panel-line__text">
+              <span class="mx-panel-line__label">{{ serviceLabel(service) }}</span>
+              <span class="mx-panel-line__note">{{ serviceSubtitle(service) }}</span>
+            </div>
+            <SettingsToggle
+              :model-value="serviceForms[service].enabled"
+              :label="serviceLabel(service)"
+              :disabled="isSaving"
+              :data-test="`enable-toggle-${service}`"
+              @update:model-value="requestToggle(service, $event)"
+            />
           </div>
-          <div class="mx-panel-actions">
+          <div class="mx-inline-actions">
             <template v-if="pendingToggle && pendingToggle.service === service">
               <button type="button" class="mx-btn mx-btn--primary" data-test="toggle-confirm" :disabled="isSaving" @click="confirmToggle()">
                 {{ pendingToggle.next ? t('settings.thirdParty.enableConfirmMessage') : t('settings.thirdParty.disableConfirmMessage') }}
               </button>
               <button type="button" class="mx-btn" @click="pendingToggle = null">{{ t('common.cancel') }}</button>
             </template>
-            <button
-              v-else
-              type="button"
-              class="mx-chip"
-              :class="{ 'is-on': serviceForms[service].enabled }"
-              role="switch"
-              :data-test="`enable-toggle-${service}`"
-              :aria-checked="serviceForms[service].enabled"
-              @click="requestToggle(service, !serviceForms[service].enabled)"
-            >
-              {{ serviceForms[service].enabled ? t('settings.thirdParty.enabled') : t('settings.thirdParty.disabled') }}
-            </button>
-            <button type="button" class="mx-btn" :data-test="`configure-${service}`" @click="openService(service)">
+            <button v-else type="button" class="mx-btn" :data-test="`configure-${service}`" @click="openService(service)">
               {{ t('settings.thirdParty.configure') }}
             </button>
           </div>

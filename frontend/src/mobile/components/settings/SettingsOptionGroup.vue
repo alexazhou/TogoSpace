@@ -43,8 +43,11 @@ function choose(value: string): void {
       :disabled="disabled"
       @click="choose(option.value)"
     >
-      <span class="mx-set-options__label">{{ option.label }}</span>
-      <span v-if="option.note" class="mx-set-options__note">{{ option.note }}</span>
+      <span class="mx-set-options__text">
+        <span class="mx-set-options__label">{{ option.label }}</span>
+        <span v-if="option.note" class="mx-set-options__note">{{ option.note }}</span>
+      </span>
+      <span v-if="option.value === modelValue" class="mx-set-options__check" aria-hidden="true">✓</span>
     </button>
   </div>
 </template>
@@ -52,33 +55,38 @@ function choose(value: string): void {
 <style scoped>
 .mx-set-options {
   display: flex;
-  gap: 6px;
-  padding: 10px;
+  flex-direction: column;
 }
 
 .mx-set-options__item {
-  flex: 1 1 0;
+  width: 100%;
   display: flex;
-  flex-direction: column;
   align-items: center;
-  gap: 2px;
-  min-height: 46px;
-  padding: 8px 6px;
-  border: 1px solid var(--border-subtle);
-  border-radius: 12px;
-  background: var(--surface-chip);
-  color: var(--text-secondary);
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  padding: 12px 14px;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-primary);
   font: inherit;
-  font-size: 0.86rem;
+  font-size: 0.94rem;
+  text-align: left;
   cursor: pointer;
-  transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+  transition: background-color 0.15s ease;
   -webkit-tap-highlight-color: transparent;
 }
 
-.mx-set-options__item.is-active {
-  border-color: var(--border-strong);
-  background: var(--interactive-selected);
-  color: var(--text-primary);
+.mx-set-options__item:first-child {
+  border-top: 0;
+}
+
+.mx-set-options__item:active:not(:disabled) {
+  background: var(--surface-panel-muted);
+}
+
+.mx-set-options__item.is-active .mx-set-options__label {
   font-weight: 600;
 }
 
@@ -87,9 +95,24 @@ function choose(value: string): void {
   cursor: default;
 }
 
+.mx-set-options__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
 .mx-set-options__note {
   color: var(--text-tertiary);
-  font-size: 0.68rem;
+  font-size: 0.76rem;
   font-weight: 400;
+}
+
+.mx-set-options__check {
+  flex: 0 0 auto;
+  color: var(--state-info);
+  font-size: 1rem;
+  font-weight: 700;
 }
 </style>

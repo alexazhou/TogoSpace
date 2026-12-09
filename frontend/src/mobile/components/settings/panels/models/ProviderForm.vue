@@ -19,6 +19,7 @@
 import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { LlmProviderConfig } from '../../../../../types';
+import SettingsToggle from '../../SettingsToggle.vue';
 
 const props = defineProps<{
   /** `getProviderPresets()` 的返回；加载失败时为空对象，此时仍可选 `other`。 */
@@ -115,17 +116,11 @@ function handleSave(): void {
       <div class="mx-panel-line__text">
         <span class="mx-panel-line__label">{{ t('settings.models.enabled') }}</span>
       </div>
-      <button
-        type="button"
-        class="mx-chip"
-        :class="{ 'is-on': form.enable }"
-        role="switch"
-        :aria-checked="form.enable"
-        :aria-label="t('settings.models.enabled')"
-        @click="form.enable = !form.enable"
-      >
-        {{ form.enable ? t('settings.models.enabled') : t('settings.models.disabled') }}
-      </button>
+      <SettingsToggle
+        :model-value="form.enable"
+        :label="t('settings.models.enabled')"
+        @update:model-value="form.enable = $event"
+      />
     </div>
 
     <label class="mx-field">
@@ -197,15 +192,13 @@ function handleSave(): void {
       </button>
     </div>
 
-    <div class="mx-panel-actions">
-      <button type="button" class="mx-btn" @click="emit('cancel')">
-        {{ t('common.cancel') }}
-      </button>
-      <button type="button" class="mx-btn mx-btn--primary" data-test="provider-save" :disabled="!canSave" @click="handleSave">
-        {{ t('common.save') }}
-      </button>
-    </div>
-    <p v-if="!canSave" class="mx-panel-line__note">
+    <button type="button" class="mx-cell-action mx-cell-action--primary" data-test="provider-save" :disabled="!canSave" @click="handleSave">
+      {{ t('common.save') }}
+    </button>
+    <button type="button" class="mx-cell-action" @click="emit('cancel')">
+      {{ t('common.cancel') }}
+    </button>
+    <p v-if="!canSave" class="mx-panel-note">
       {{ t('settings.models.providerRequireHint') }}
     </p>
   </div>
@@ -238,5 +231,39 @@ function handleSave(): void {
 .mx-inline-row .mx-input {
   flex: 1 1 auto;
   min-width: 0;
+}
+
+.mx-cell-action {
+  width: 100%;
+  min-height: 48px;
+  padding: 12px 14px;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.94rem;
+  font-weight: 500;
+  text-align: center;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mx-cell-action:first-child {
+  border-top: 0;
+}
+
+.mx-cell-action:active:not(:disabled) {
+  background: var(--surface-panel-muted);
+}
+
+.mx-cell-action--primary {
+  color: var(--state-info);
+  font-weight: 600;
+}
+
+.mx-cell-action:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 </style>

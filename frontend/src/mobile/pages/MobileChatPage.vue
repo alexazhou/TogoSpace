@@ -42,20 +42,50 @@ const roomTitle = computed(() => (
   room.value ? i18nText(room.value.i18n, 'room_name', room.value.room_name) : ''
 ));
 
+const roomMembers = computed(() => {
+  const current = room.value;
+  if (!current) {
+    return [];
+  }
+  const memberIds = new Set(current.agents.map((id) => Number(id)));
+  return agents.value
+    .filter((agent): agent is typeof agent & { id: number } => (
+      typeof agent.id === 'number' && agent.id > 0 && memberIds.has(agent.id)
+    ))
+    .map((agent) => ({
+      id: agent.id,
+      name: displayName(agent),
+      avatarUrl: getAgentAvatarUrl(agent.name),
+    }));
+});
+
 // 头像取图复用 src/avatar.ts（与 PC 同一条规则：/avatars/NNN.png，由 agent 名哈希得出）。
+// 1:1 聊天优先取房间内非操作者 Agent（避免轮次指针命中操作者时显示成操作者头像）。
 const headerAgent = computed(() => {
   const current = room.value;
   if (!current) {
     return null;
   }
+  const members = roomMembers.value;
+  if (members.length === 1) {
+    return members[0];
+  }
+  const matchedByTitle = members.find((member) => member.name === roomTitle.value);
+  if (matchedByTitle) {
+    return matchedByTitle;
+  }
   const turnAgentId = current.current_turn_agent_id;
-  const target = agents.value.find((agent) => agent.id === turnAgentId)
-    ?? agents.value.find((agent) => current.agents.includes(Number(agent.id)))
-    ?? null;
-  return target ? { name: displayName(target), avatarUrl: getAgentAvatarUrl(target.name) } : null;
+  if (typeof turnAgentId === 'number' && turnAgentId > 0) {
+    const turnMember = members.find((member) => member.id === turnAgentId);
+    if (turnMember) {
+      return turnMember;
+    }
+  }
+  return members[0] ?? null;
 });
 
 const memberCount = computed(() => room.value?.agents.length ?? 0);
+const membersDrawerOpen = ref(false);
 
 const pageRef = useTemplateRef<HTMLElement>('pageRef');
 const listRef = useTemplateRef<InstanceType<typeof MobileMessageList>>('listRef');
@@ -225,6 +255,21 @@ watch(
           {{ t('room.membersCount', { count: memberCount }) }}
         </p>
       </div>
+
+      <button
+        v-if="roomMembers.length"
+        type="button"
+        class="mx-chat__members-btn"
+        :aria-label="t('room.membersCount', { count: memberCount })"
+        @click="membersDrawerOpen = true"
+      >
+        <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+          <circle cx="9" cy="8.5" r="3" fill="none" stroke="currentColor" stroke-width="1.7" />
+          <path d="M3.5 19c0-2.9 2.5-4.6 5.5-4.6s5.5 1.7 5.5 4.6" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+          <circle cx="16.5" cy="9.5" r="2.3" fill="none" stroke="currentColor" stroke-width="1.7" />
+          <path d="M16 14.6c2.3.3 4.2 1.7 4.2 4.1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+        </svg>
+      </button>
     </header>
 
     <MobileMessageList
@@ -243,8 +288,33 @@ watch(
       v-model="draft"
       :sending="sending"
       :send-error="sendError"
+      :mention-candidates="roomMembers"
       @submit="handleSubmit"
     />
+
+    <div v-if="membersDrawerOpen" class="mx-chat-drawer-overlay" @click.self="membersDrawerOpen = false">
+      <div class="mx-chat-drawer" role="dialog" aria-modal="true">
+        <div class="mx-chat-drawer__header">
+          <h2 class="mx-chat-drawer__title">{{ roomTitle }} · {{ t('room.membersCount', { count: memberCount }) }}</h2>
+          <button type="button" class="mx-chat-drawer__close" @click="membersDrawerOpen = false">{{ t('common.close') }}</button>
+        </div>
+        <ul class="mx-chat-drawer__list">
+          <li v-for="member in roomMembers" :key="member.id">
+            <button
+              type="button"
+              class="mx-chat-drawer__item"
+              @click="membersDrawerOpen = false; openAgentCard(member.id)"
+            >
+              <img class="mx-chat-drawer__avatar" :src="member.avatarUrl" :alt="member.name" width="36" height="36" />
+              <span class="mx-chat-drawer__info">
+                <span class="mx-chat-drawer__name">{{ member.name }}</span>
+              </span>
+              <span class="mx-chat-drawer__chevron" aria-hidden="true">›</span>
+            </button>
+          </li>
+        </ul>
+      </div>
+    </div>
   </section>
 </template>
 
@@ -266,5 +336,127 @@ watch(
 .mx-chat-page {
   flex: 0 0 auto;
   height: var(--mx-vv-height, 100%);
+}
+
+.mx-chat__members-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 38px;
+  height: 38px;
+  margin-left: auto;
+  border: 0;
+  border-radius: 11px;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+}
+
+.mx-chat__members-btn:active {
+  background: var(--surface-panel-muted);
+}
+
+.mx-chat-drawer-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  background: rgba(5, 10, 18, 0.65);
+  backdrop-filter: blur(4px);
+}
+
+.mx-chat-drawer {
+  display: flex;
+  flex-direction: column;
+  max-height: 70vh;
+  background: var(--surface-panel);
+  border-top: 1px solid var(--border-subtle);
+  border-radius: 18px 18px 0 0;
+  padding-bottom: max(12px, var(--mx-safe-bottom, 0px));
+  overflow: hidden;
+}
+
+.mx-chat-drawer__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.mx-chat-drawer__title {
+  margin: 0;
+  font-size: 0.96rem;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+
+.mx-chat-drawer__close {
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  padding: 6px 12px;
+  background: var(--surface-panel-muted);
+  color: var(--text-primary);
+  font-size: 0.82rem;
+  cursor: pointer;
+}
+
+.mx-chat-drawer__list {
+  list-style: none;
+  margin: 0;
+  padding: 8px 12px;
+  overflow-y: auto;
+}
+
+.mx-chat-drawer__item {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 8px;
+  border: 0;
+  border-radius: 12px;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.mx-chat-drawer__item:active {
+  background: var(--surface-panel-muted);
+}
+
+.mx-chat-drawer__avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  object-fit: cover;
+}
+
+.mx-chat-drawer__info {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mx-chat-drawer__name {
+  font-size: 0.92rem;
+  font-weight: 500;
+}
+
+.mx-chat-drawer__role {
+  font-size: 0.76rem;
+  color: var(--text-tertiary);
+}
+
+.mx-chat-drawer__chevron {
+  font-size: 1.2rem;
+  color: var(--text-tertiary);
 }
 </style>

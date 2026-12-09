@@ -535,7 +535,7 @@ onBeforeUnmount(() => {
           </div>
         </div>
 
-        <div class="mx-panel-actions">
+        <div class="mx-inline-actions">
           <button type="button" class="mx-btn" data-test="toggle-filters" @click="filtersOpen = !filtersOpen">
             {{ filtersOpen ? t('common.collapse') : t('common.expand') }} · {{ t('settings.resources.filterPrefix') }}
           </button>
@@ -617,18 +617,16 @@ onBeforeUnmount(() => {
                 {{ creatorLabel(item.creator_id) }} · {{ formatTimestamp(item.created_at) }}
               </span>
             </div>
-            <div class="mx-panel-actions">
-              <div class="mx-chip-row mx-resource-chips">
-                <button
-                  type="button"
-                  class="mx-chip"
-                  :data-test="`copy-id-${item.id}`"
-                  :title="t('settings.resources.copyId')"
-                  @click="copyResourceId(item)"
-                >
-                  #{{ item.id }}
-                </button>
-              </div>
+            <div class="mx-inline-actions">
+              <button
+                type="button"
+                class="mx-chip"
+                :data-test="`copy-id-${item.id}`"
+                :title="t('settings.resources.copyId')"
+                @click="copyResourceId(item)"
+              >
+                #{{ item.id }}
+              </button>
               <button type="button" class="mx-btn" :data-test="`preview-${item.id}`" @click="openPreview(item)">
                 {{ t('settings.resources.preview') }}
               </button>
@@ -640,7 +638,7 @@ onBeforeUnmount(() => {
                   {{ t('common.cancel') }}
                 </button>
               </template>
-              <button v-else type="button" class="mx-btn" :data-test="`delete-${item.id}`" @click="pendingDeleteId = item.id">
+              <button v-else type="button" class="mx-btn mx-btn--danger" :data-test="`delete-${item.id}`" @click="pendingDeleteId = item.id">
                 {{ t('common.delete') }}
               </button>
             </div>
@@ -773,14 +771,20 @@ onBeforeUnmount(() => {
       </div>
     </SettingsSection>
 
-    <!-- 预览（页内分区，不叠模态层） -->
-    <SettingsSection v-if="previewTarget" :title="t('settings.resources.previewTitle')">
-      <div class="mx-panel-block" data-test="preview-panel">
-        <div class="mx-panel-line mx-panel-line--stack">
+    <!-- 预览（底部弹出层：点击预览立即可见，不依赖页面滚到底部） -->
+    <div v-if="previewTarget" class="mx-preview-overlay" @click.self="closePreview()">
+      <div class="mx-preview-sheet" data-test="preview-panel" role="dialog" aria-modal="true">
+        <div class="mx-preview-sheet__header">
           <div class="mx-panel-line__text">
             <span class="mx-panel-line__label">{{ fileNameOf(previewTarget.resource_path) }}</span>
             <span class="mx-panel-line__note">{{ previewTarget.resource_path }}</span>
           </div>
+          <button type="button" class="mx-btn mx-btn--compact" data-test="preview-close" @click="closePreview()">
+            {{ t('common.close') }}
+          </button>
+        </div>
+
+        <div class="mx-preview-sheet__body">
           <div class="mx-chip-row mx-resource-chips">
             <span class="mx-chip" data-test="preview-mime">{{ previewContentType || previewTarget.mime_type || '-' }}</span>
             <span class="mx-chip">{{ formatBytes(previewTarget.size_bytes) }}</span>
@@ -789,59 +793,54 @@ onBeforeUnmount(() => {
               {{ t('settings.resources.sourceOnlyBadge') }}
             </span>
           </div>
+
+          <p v-if="previewLoading" class="mx-empty" data-test="preview-loading">{{ t('common.loading') }}</p>
+
+          <template v-else-if="previewError && previewFailedFetch">
+            <p class="mx-inline-error" data-test="preview-error">{{ previewError }}</p>
+          </template>
+
+          <template v-else>
+            <div v-if="previewKind === 'image'" class="mx-preview-canvas">
+              <img
+                v-if="previewObjectUrl"
+                class="mx-preview-image"
+                :src="previewObjectUrl"
+                :alt="previewFileName"
+                data-test="preview-image"
+                @error="handleImageError"
+              />
+              <p v-if="previewError" class="mx-inline-error" data-test="preview-image-error">{{ previewError }}</p>
+            </div>
+
+            <div v-else-if="previewKind === 'pdf'" class="mx-preview-canvas">
+              <iframe
+                v-if="previewObjectUrl"
+                class="mx-preview-pdf"
+                :src="previewObjectUrl"
+                :title="previewFileName"
+                data-test="preview-pdf"
+              />
+            </div>
+
+            <div v-else-if="previewKind === 'text'" class="mx-preview-text-wrap">
+              <pre class="mx-pre" data-test="preview-text">{{ previewText }}</pre>
+              <p v-if="previewTextTruncated" class="mx-panel-line__note" data-test="preview-truncated">
+                {{ t('settings.resources.textTruncated') }}
+              </p>
+            </div>
+
+            <p v-else class="mx-empty" data-test="preview-none">{{ t('settings.resources.noPreview') }}</p>
+          </template>
         </div>
 
-        <p v-if="previewLoading" class="mx-empty" data-test="preview-loading">{{ t('common.loading') }}</p>
-
-        <template v-else-if="previewError && previewFailedFetch">
-          <p class="mx-inline-error" data-test="preview-error">{{ previewError }}</p>
-        </template>
-
-        <template v-else>
-          <div v-if="previewKind === 'image'" class="mx-preview-canvas">
-            <img
-              v-if="previewObjectUrl"
-              class="mx-preview-image"
-              :src="previewObjectUrl"
-              :alt="previewFileName"
-              data-test="preview-image"
-              @error="handleImageError"
-            />
-            <p v-if="previewError" class="mx-inline-error" data-test="preview-image-error">{{ previewError }}</p>
-          </div>
-
-          <div v-else-if="previewKind === 'pdf'" class="mx-preview-canvas">
-            <!-- 与 PC 同机制：同源 blob 进 iframe。移动端若无法内联渲染，下面的「下载」仍可用。 -->
-            <iframe
-              v-if="previewObjectUrl"
-              class="mx-preview-pdf"
-              :src="previewObjectUrl"
-              :title="previewFileName"
-              data-test="preview-pdf"
-            />
-          </div>
-
-          <div v-else-if="previewKind === 'text'" class="mx-preview-text-wrap">
-            <!-- 只做文本插值：SVG / HTML / JS 一律按源码显示，不解析、不执行（PC 同安全基线）。 -->
-            <pre class="mx-pre" data-test="preview-text">{{ previewText }}</pre>
-            <p v-if="previewTextTruncated" class="mx-panel-line__note" data-test="preview-truncated">
-              {{ t('settings.resources.textTruncated') }}
-            </p>
-          </div>
-
-          <p v-else class="mx-empty" data-test="preview-none">{{ t('settings.resources.noPreview') }}</p>
-        </template>
-
-        <div class="mx-panel-actions">
-          <button type="button" class="mx-btn" data-test="preview-download" @click="downloadResource(previewTarget)">
+        <div class="mx-inline-actions">
+          <button type="button" class="mx-btn mx-btn--primary" data-test="preview-download" @click="downloadResource(previewTarget)">
             {{ t('settings.resources.download') }}
-          </button>
-          <button type="button" class="mx-btn" data-test="preview-close" @click="closePreview()">
-            {{ t('common.close') }}
           </button>
         </div>
       </div>
-    </SettingsSection>
+    </div>
   </div>
 </template>
 
@@ -930,5 +929,41 @@ onBeforeUnmount(() => {
   overflow-wrap: anywhere;
   max-height: 320px;
   overflow: auto;
+}
+
+.mx-preview-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  background: rgba(5, 10, 18, 0.65);
+  backdrop-filter: blur(4px);
+}
+
+.mx-preview-sheet {
+  display: flex;
+  flex-direction: column;
+  max-height: 85vh;
+  background: var(--surface-panel);
+  border-top: 1px solid var(--border-subtle);
+  border-radius: 18px 18px 0 0;
+  padding-bottom: max(10px, env(safe-area-inset-bottom, 0px));
+  overflow: hidden;
+}
+
+.mx-preview-sheet__header {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.mx-preview-sheet__body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
 }
 </style>

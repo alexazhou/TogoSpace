@@ -27,6 +27,7 @@ import {
   type McpServerEntry,
 } from '../../../../api';
 import SettingsSection from '../SettingsSection.vue';
+import SettingsToggle from '../SettingsToggle.vue';
 
 const emit = defineEmits<{
   notify: [message: string, tone?: 'error'];
@@ -397,25 +398,25 @@ onMounted(() => {
           <p v-else-if="!servers.length" class="mx-empty">{{ t('settings.mcpServers.mcpServersEmpty') }}</p>
 
           <template v-else>
-            <div v-for="entry in servers" :key="entry.name" class="mx-panel-line mx-panel-line--stack">
-              <div class="mx-panel-line__text">
-                <span class="mx-panel-line__label">{{ entry.name }}</span>
-                <span class="mx-panel-line__note">{{ kindLabel(entry) }}</span>
-                <span class="mx-panel-line__note">{{ entry.target }}</span>
-                <pre class="mx-pre">{{ showFullCredentials ? fullCredentials(entry) : maskedCredentials(entry) }}</pre>
-              </div>
-              <div class="mx-panel-actions">
-                <button
-                  type="button"
-                  class="mx-chip"
-                  :class="{ 'is-on': entry.enable }"
-                  role="switch"
+            <div v-for="entry in servers" :key="entry.name" class="mx-panel-block">
+              <div class="mx-panel-line">
+                <div class="mx-panel-line__text">
+                  <span class="mx-panel-line__label">{{ entry.name }}</span>
+                  <span class="mx-panel-line__note">{{ kindLabel(entry) }}</span>
+                  <span class="mx-panel-line__note">{{ entry.target }}</span>
+                  <pre
+                    v-if="(showFullCredentials ? fullCredentials(entry) : maskedCredentials(entry)) !== '—'"
+                    class="mx-pre"
+                  >{{ showFullCredentials ? fullCredentials(entry) : maskedCredentials(entry) }}</pre>
+                </div>
+                <SettingsToggle
+                  :model-value="entry.enable"
+                  :label="entry.name"
                   :data-test="`enable-toggle-${entry.name}`"
-                  :aria-checked="entry.enable"
-                  @click="toggleEnabled(entry, !entry.enable)"
-                >
-                  {{ entry.enable ? t('settings.mcpServers.mcpServersEnabled') : t('settings.mcpServers.mcpServersDisabled') }}
-                </button>
+                  @update:model-value="toggleEnabled(entry, $event)"
+                />
+              </div>
+              <div class="mx-inline-actions">
                 <button type="button" class="mx-btn" :data-test="`edit-${entry.name}`" @click="openEdit(entry)">
                   {{ t('settings.mcpServers.mcpServersEdit') }}
                 </button>
@@ -425,7 +426,7 @@ onMounted(() => {
                   </button>
                   <button type="button" class="mx-btn" @click="pendingDeleteName = null">{{ t('common.cancel') }}</button>
                 </template>
-                <button v-else type="button" class="mx-btn" :data-test="`delete-${entry.name}`" @click="pendingDeleteName = entry.name">
+                <button v-else type="button" class="mx-btn mx-btn--danger" :data-test="`delete-${entry.name}`" @click="pendingDeleteName = entry.name">
                   {{ t('settings.mcpServers.mcpServersDelete') }}
                 </button>
               </div>

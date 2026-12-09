@@ -23,7 +23,7 @@
  * 删掉某个服务商后，`default_models` 里可能还指着它。PC 不做校验（保存时后端会兜）。
  * 手机端也**不擅自清空**用户的槽位（那会静默改数据），只在对应槽位旁标一句提示。
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
   getFrontendConfig,
@@ -41,19 +41,25 @@ import type {
   LlmTestResult,
 } from '../../../../types';
 import SettingsSection from '../SettingsSection.vue';
+import SettingsToggle from '../SettingsToggle.vue';
 import ProviderForm from './models/ProviderForm.vue';
 import ModelForm from './models/ModelForm.vue';
 
 const emit = defineEmits<{
   notify: [message: string, tone?: 'error'];
+  subpageTitle: [title: string];
 }>();
 
 const { t } = useI18n();
 
-/** 面板内视图（没有路由，只有这一层状态机）。 */
+/** 面板内视图（手机端原生多级菜单状态机）。 */
 type View =
   | { kind: 'root' }
+  | { kind: 'slotPicker'; slotKey: keyof DefaultModelSlots; label: string }
+  | { kind: 'context' }
   | { kind: 'provider'; index: number }
+  | { kind: 'providerTypePicker'; index: number }
+  | { kind: 'providerTest'; index: number }
   | { kind: 'providerForm'; index: number | null }
   | { kind: 'modelForm'; providerIndex: number; modelIndex: number | null };
 
@@ -316,11 +322,17 @@ function saveModel(model: LlmModelConfig): void {
 // ── 连通性测试 ──
 const currentProviderForTest = computed<LlmProviderConfig | null>(() => {
   const current = view.value;
-  if (current.kind !== 'provider') {
+  if (current.kind !== 'provider' && current.kind !== 'providerTest') {
     return null;
   }
   return providers.value[current.index] ?? null;
 });
+
+function openProviderTest(index: number): void {
+  testModelIndex.value = 0;
+  testResult.value = null;
+  view.value = { kind: 'providerTest', index };
+}
 
 async function runTest(): Promise<void> {
   const provider = currentProviderForTest.value;
@@ -351,6 +363,130 @@ function onTestModelChange(event: Event): void {
   testModelIndex.value = Number((event.target as HTMLSelectElement).value) || 0;
   testResult.value = null;
 }
+
+function openSlotPicker(slotKey: keyof DefaultModelSlots, label: string): void {
+  view.value = { kind: 'slotPicker', slotKey, label };
+}
+
+function pickSlotModel(slotKey: keyof DefaultModelSlots, value: string): void {
+  setSlot(slotKey, value);
+  view.value = { kind: 'root' };
+}
+
+function openContext(): void {
+  view.value = { kind: 'context' };
+}
+
+function slotDisplayText(raw: string | null | undefined): string {
+  const value = slotValue(raw ?? null);
+  return value || t('common.notConfigured');
+}
+
+const currentSubpageTitle = computed(() => {
+  const current = view.value;
+  if (current.kind === 'root') {
+    return '';
+  }
+  if (current.kind === 'slotPicker') {
+    return current.label;
+  }
+  if (current.kind === 'context') {
+    return t('settings.models.contextConfigTitle');
+  }
+  if (current.kind === 'provider') {
+    return providers.value[current.index]?.name ?? t('settings.models.detailFallback');
+  }
+  if (current.kind === 'providerTypePicker') {
+    return t('settings.models.typeLabel');
+  }
+  if (current.kind === 'providerTest') {
+    const name = providers.value[current.index]?.name ?? '';
+    return name ? `${name} · ${t('settings.models.testBtn')}` : t('settings.models.testBtn');
+  }
+  if (current.kind === 'providerForm') {
+    return current.index === null ? t('settings.models.newProviderTitle') : t('settings.models.detailFallback');
+  }
+  return current.modelIndex === null ? t('settings.models.newModelTitle') : t('settings.models.modelNameLabel');
+});
+
+watch(currentSubpageTitle, (title) => {
+  emit('subpageTitle', title);
+}, { immediate: true });
+
+watch(view, async () => {
+  await nextTick();
+  const scrollBody = document.querySelector('.mx-page__body');
+  if (scrollBody && typeof scrollBody.scrollTo === 'function') {
+    scrollBody.scrollTo({ top: 0 });
+  }
+});
+
+function handleBack(): boolean {
+  const current = view.value;
+  if (current.kind === 'root') {
+    return false;
+  }
+  if (current.kind === 'providerTest' || current.kind === 'providerTypePicker' || current.kind === 'modelForm') {
+    const idx = current.kind === 'modelForm' ? current.providerIndex : current.index;
+    backToProvider(idx);
+    return true;
+  }
+  if (current.kind === 'providerForm' && current.index !== null) {
+    backToProvider(current.index);
+    return true;
+  }
+  backToRoot();
+  return true;
+}
+
+const providerTypeOptions = computed(() => {
+  const list = Object.entries(presets.value).map(([value, preset]) => ({
+    value,
+    label: preset.label || value,
+  }));
+  if (!list.some((item) => item.value === 'other')) {
+    list.push({ value: 'other', label: t('settings.models.typeOther') });
+  }
+  return list;
+});
+
+function providerTypeLabel(type: string): string {
+  const found = providerTypeOptions.value.find((opt) => opt.value === type);
+  return found ? found.label : type || t('settings.models.typeOther');
+}
+
+function toggleProviderEnable(index: number, next: boolean): void {
+  const target = config.value?.llm_providers[index];
+  if (!target) {
+    return;
+  }
+  target.enable = next;
+}
+
+function openProviderTypePicker(index: number): void {
+  view.value = { kind: 'providerTypePicker', index };
+}
+
+function pickProviderType(index: number, type: string): void {
+  const target = config.value?.llm_providers[index];
+  if (target) {
+    target.type = type;
+  }
+  backToProvider(index);
+}
+
+function defineMaskedKey(key: string | undefined): string {
+  const raw = (key ?? '').trim();
+  if (!raw) {
+    return t('common.notConfigured');
+  }
+  if (raw.length <= 6) {
+    return '••••••';
+  }
+  return `${raw.slice(0, 3)}••••${raw.slice(-3)}`;
+}
+
+defineExpose({ handleBack });
 
 onMounted(() => {
   void load();
@@ -385,145 +521,73 @@ onMounted(() => {
 
       <!-- ═══ 新建 / 编辑模型 ═══ -->
       <template v-else-if="view.kind === 'modelForm'">
-        <SettingsSection :title="view.modelIndex === null ? t('settings.models.newModelTitle') : t('settings.models.modelNameLabel')">
-          <ModelForm
-            :initial="view.modelIndex === null ? null : providers[view.providerIndex]?.models[view.modelIndex] ?? null"
-            @save="saveModel"
-            @cancel="backToProvider(view.providerIndex)"
-          />
-        </SettingsSection>
+        <ModelForm
+          :initial="view.modelIndex === null ? null : providers[view.providerIndex]?.models[view.modelIndex] ?? null"
+          @save="saveModel"
+          @cancel="backToProvider(view.providerIndex)"
+        />
       </template>
 
-      <!-- ═══ 服务商详情：模型列表 + 测试 ═══ -->
-      <template v-else-if="view.kind === 'provider'">
-        <template v-if="providers[view.index]">
-          <SettingsSection :title="providers[view.index].name">
-            <div class="mx-panel-block">
-              <div class="mx-panel-line">
-                <div class="mx-panel-line__text">
-                  <span class="mx-panel-line__label">{{ t('settings.models.typeLabel') }}</span>
-                  <span class="mx-panel-line__note">{{ providers[view.index].type }}</span>
-                </div>
-                <span class="mx-chip">{{ providers[view.index].enable ? t('settings.models.enabled') : t('settings.models.disabled') }}</span>
-              </div>
-              <div class="mx-panel-actions">
-                <button type="button" class="mx-btn" @click="openProviderForm(view.index)">
-                  {{ t('common.edit') }}
-                </button>
-                <button type="button" class="mx-btn" data-test="provider-detail-back" @click="backToRoot()">
-                  {{ t('settings.nav.models') }}
-                </button>
-              </div>
-            </div>
-          </SettingsSection>
-
-          <SettingsSection :title="t('settings.models.table.modelCount')">
-            <div v-if="!providers[view.index].models.length" class="mx-empty">
-              {{ t('settings.models.table.emptyModels') }}
-            </div>
-            <div
-              v-for="(model, mIndex) in providers[view.index].models"
-              :key="mIndex"
-              class="mx-panel-line mx-panel-line--stack"
-            >
-              <div class="mx-panel-line__text">
-                <span class="mx-panel-line__label">{{ model.name }}</span>
-                <span class="mx-panel-line__note">
-                  {{ model.protocol || 'openai' }} ·
-                  {{ (model.input && model.input.length ? model.input : ['text']).join(' / ') }}
-                </span>
-              </div>
-              <div class="mx-panel-actions">
-                <button type="button" class="mx-btn" :data-test="`model-edit-${mIndex}`" @click="openModelForm(view.index, mIndex)">
-                  {{ t('common.edit') }}
-                </button>
-                <template v-if="pendingDelete && pendingDelete.kind === 'model' && pendingDelete.providerIndex === view.index && pendingDelete.modelIndex === mIndex">
-                  <button type="button" class="mx-btn mx-btn--danger" @click="confirmDelete()">
-                    {{ t('common.confirm') }}
-                  </button>
-                  <button type="button" class="mx-btn" @click="cancelDelete()">{{ t('common.cancel') }}</button>
-                </template>
-                <button v-else type="button" class="mx-btn" @click="askDeleteModel(view.index, mIndex)">
-                  {{ t('common.delete') }}
-                </button>
-              </div>
-            </div>
-            <div class="mx-panel-actions">
-              <button type="button" class="mx-btn" data-test="add-model" @click="openModelForm(view.index, null)">
-                {{ t('settings.models.newModelTitle') }}
-              </button>
-            </div>
-          </SettingsSection>
-
-          <SettingsSection :title="t('settings.models.testBtn')">
-            <div class="mx-panel-block">
-              <div v-if="!providers[view.index].models.length" class="mx-empty">
-                {{ t('settings.models.table.emptyModels') }}
-              </div>
-              <template v-else>
-                <label class="mx-field">
-                  <span class="mx-field__label">{{ t('settings.models.modelNameLabel') }}</span>
-                  <select class="mx-select" :value="String(testModelIndex)" @change="onTestModelChange">
-                    <option v-for="(model, mIndex) in providers[view.index].models" :key="mIndex" :value="String(mIndex)">
-                      {{ model.name }}
-                    </option>
-                  </select>
-                </label>
-                <div class="mx-panel-actions">
-                  <button type="button" class="mx-btn mx-btn--primary" :disabled="testRunning" @click="runTest()">
-                    {{ testRunning ? t('settings.models.testing') : t('settings.models.testBtn') }}
-                  </button>
-                </div>
-                <div v-if="testResult" class="mx-panel-line mx-panel-line--stack">
-                  <span :class="testResult.status === 'ok' ? 'mx-test-ok' : 'mx-inline-error'">
-                    {{ testResult.status === 'ok' ? t('settings.models.testOk') : t('settings.models.testFailed') }}
-                    — {{ testResult.message }}
-                  </span>
-                  <p v-if="testResult.detail" class="mx-panel-line__note">{{ testResult.detail }}</p>
-                </div>
-              </template>
-            </div>
-          </SettingsSection>
-        </template>
-        <p v-else class="mx-empty">{{ t('settings.models.table.emptyProviders') }}</p>
-      </template>
-
-      <!-- ═══ 根视图 ═══ -->
-      <template v-else>
-        <!-- 默认模型槽位 -->
-        <SettingsSection :title="t('settings.models.defaultModelsTitle')">
+      <!-- ═══ 默认模型选择器（手机端原生单选列表） ═══ -->
+      <template v-else-if="view.kind === 'slotPicker'">
+        <SettingsSection :title="view.label">
           <div class="mx-panel-block">
-            <label v-for="slot in MODEL_SLOTS" :key="slot.key" class="mx-field">
-              <span class="mx-field__label">{{ slot.label }}</span>
-              <select
-                class="mx-select"
-                :data-test="`slot-${slot.key}`"
-                :value="slotValue(config.default_models?.[slot.key] ?? null)"
-                @change="setSlot(slot.key, ($event.target as HTMLSelectElement).value)"
-              >
-                <option value="">{{ t('common.notConfigured') }}</option>
-                <!-- 已选值所属服务商被禁用/删掉时，补一条当前值，别让它显示成「未配置」 -->
-                <option
-                  v-if="slotIsOrphan(config.default_models?.[slot.key] ?? null)"
-                  :value="slotValue(config.default_models?.[slot.key] ?? null)"
-                >
-                  {{ config.default_models?.[slot.key] }} · {{ t('settings.models.disabled') }}
-                </option>
-                <optgroup v-for="provider in selectableProviders" :key="provider.name" :label="provider.name">
-                  <option
-                    v-for="model in provider.models"
-                    :key="`${provider.name}-${model.name}`"
-                    :value="`${model.name}@${provider.name}`"
-                  >
-                    {{ model.name }}
-                  </option>
-                </optgroup>
-              </select>
-            </label>
+            <button
+              type="button"
+              class="mx-picker-row"
+              :class="{ 'is-selected': slotValue(config.default_models?.[view.slotKey] ?? null) === '' }"
+              data-test="slot-option-empty"
+              @click="pickSlotModel(view.slotKey, '')"
+            >
+              <span class="mx-picker-row__text">{{ t('common.notConfigured') }}</span>
+              <span v-if="slotValue(config.default_models?.[view.slotKey] ?? null) === ''" class="mx-picker-row__check" aria-hidden="true">✓</span>
+            </button>
+
+            <button
+              v-if="slotIsOrphan(config.default_models?.[view.slotKey] ?? null)"
+              type="button"
+              class="mx-picker-row is-selected"
+              @click="backToRoot()"
+            >
+              <span class="mx-picker-row__text">
+                {{ config.default_models?.[view.slotKey] }} · {{ t('settings.models.disabled') }}
+              </span>
+              <span class="mx-picker-row__check" aria-hidden="true">✓</span>
+            </button>
           </div>
         </SettingsSection>
 
-        <!-- 上下文配置 -->
+        <SettingsSection
+          v-for="provider in selectableProviders"
+          :key="provider.name"
+          :title="provider.name"
+        >
+          <div class="mx-panel-block">
+            <button
+              v-for="model in provider.models"
+              :key="`${provider.name}-${model.name}`"
+              type="button"
+              class="mx-picker-row"
+              :class="{ 'is-selected': slotValue(config.default_models?.[view.slotKey] ?? null) === `${model.name}@${provider.name}` }"
+              :data-test="`slot-option-${model.name}@${provider.name}`"
+              @click="pickSlotModel(view.slotKey, `${model.name}@${provider.name}`)"
+            >
+              <span class="mx-picker-row__text">
+                <span class="mx-picker-row__title">{{ model.name }}</span>
+                <span class="mx-picker-row__sub">{{ model.protocol || 'openai' }} · {{ (model.input && model.input.length ? model.input : ['text']).join(' / ') }}</span>
+              </span>
+              <span
+                v-if="slotValue(config.default_models?.[view.slotKey] ?? null) === `${model.name}@${provider.name}`"
+                class="mx-picker-row__check"
+                aria-hidden="true"
+              >✓</span>
+            </button>
+          </div>
+        </SettingsSection>
+      </template>
+
+      <!-- ═══ 上下文配置二级页 ═══ -->
+      <template v-else-if="view.kind === 'context'">
         <SettingsSection :title="t('settings.models.contextConfigTitle')">
           <div class="mx-panel-block">
             <label v-for="field in contextFields" :key="field.key" class="mx-field">
@@ -544,55 +608,290 @@ onMounted(() => {
             </div>
           </div>
         </SettingsSection>
+      </template>
 
-        <!-- 服务商列表 -->
-        <SettingsSection :title="t('settings.models.providersTitle')">
-          <div v-if="!providers.length" class="mx-empty">{{ t('settings.models.table.emptyProviders') }}</div>
-          <div
-            v-for="(provider, pIndex) in providers"
-            :key="pIndex"
-            class="mx-panel-line mx-panel-line--stack"
-          >
-            <div class="mx-panel-line__text">
-              <span class="mx-panel-line__label">{{ provider.name }}</span>
-              <span class="mx-panel-line__note">
-                {{ provider.type }} · {{ t('settings.models.table.modelCount') }} {{ provider.models.length }}
-                · {{ provider.enable ? t('settings.models.enabled') : t('settings.models.disabled') }}
-              </span>
-            </div>
-            <div class="mx-panel-actions">
-              <button type="button" class="mx-btn" :data-test="`provider-open-${pIndex}`" @click="openProvider(pIndex)">
-                {{ t('settings.models.table.modelsBtn') }}
-              </button>
-              <button type="button" class="mx-btn" :data-test="`provider-edit-${pIndex}`" @click="openProviderForm(pIndex)">
-                {{ t('common.edit') }}
-              </button>
-              <template v-if="pendingDelete && pendingDelete.kind === 'provider' && pendingDelete.providerIndex === pIndex">
-                <button type="button" class="mx-btn mx-btn--danger" data-test="provider-del-confirm" @click="confirmDelete()">
-                  {{ t('common.confirm') }}
+      <!-- ═══ 服务商可用性测试专门子菜单 ═══ -->
+      <template v-else-if="view.kind === 'providerTest'">
+        <template v-if="providers[view.index]">
+          <SettingsSection :title="`${providers[view.index].name} · ${t('settings.models.testBtn')}`">
+            <div class="mx-panel-block">
+              <div v-if="!providers[view.index].models.length" class="mx-empty">
+                {{ t('settings.models.table.emptyModels') }}
+              </div>
+              <template v-else>
+                <button
+                  v-for="(model, mIndex) in providers[view.index].models"
+                  :key="mIndex"
+                  type="button"
+                  class="mx-picker-row"
+                  :class="{ 'is-selected': testModelIndex === mIndex }"
+                  :data-test="`test-model-option-${mIndex}`"
+                  @click="testModelIndex = mIndex; testResult = null"
+                >
+                  <span class="mx-picker-row__text">
+                    <span class="mx-picker-row__title">{{ model.name }}</span>
+                    <span class="mx-picker-row__sub">{{ model.protocol || 'openai' }} · {{ (model.input && model.input.length ? model.input : ['text']).join(' / ') }}</span>
+                  </span>
+                  <span v-if="testModelIndex === mIndex" class="mx-picker-row__check" aria-hidden="true">✓</span>
                 </button>
-                <button type="button" class="mx-btn" @click="cancelDelete()">{{ t('common.cancel') }}</button>
               </template>
-              <button v-else type="button" class="mx-btn" :data-test="`provider-del-${pIndex}`" @click="askDeleteProvider(pIndex)">
+            </div>
+          </SettingsSection>
+
+          <SettingsSection v-if="providers[view.index].models.length" :title="t('settings.models.testBtn')">
+            <div class="mx-panel-block">
+              <div class="mx-panel-actions">
+                <button type="button" class="mx-btn mx-btn--primary" data-test="run-test-btn" :disabled="testRunning" @click="runTest()">
+                  {{ testRunning ? t('settings.models.testing') : t('settings.models.testBtn') }}
+                </button>
+              </div>
+              <div v-if="testResult" class="mx-panel-line mx-panel-line--stack">
+                <span :class="testResult.status === 'ok' ? 'mx-test-ok' : 'mx-inline-error'">
+                  {{ testResult.status === 'ok' ? t('settings.models.testOk') : t('settings.models.testFailed') }}
+                  — {{ testResult.message }}
+                </span>
+                <p v-if="testResult.detail" class="mx-panel-line__note">{{ testResult.detail }}</p>
+              </div>
+            </div>
+          </SettingsSection>
+        </template>
+      </template>
+
+      <!-- ═══ 服务商类型选择专门子菜单 ═══ -->
+      <template v-else-if="view.kind === 'providerTypePicker'">
+        <template v-if="providers[view.index]">
+          <SettingsSection :title="t('settings.models.typeLabel')">
+            <div class="mx-panel-block">
+              <button
+                v-for="opt in providerTypeOptions"
+                :key="opt.value"
+                type="button"
+                class="mx-picker-row"
+                :class="{ 'is-selected': providers[view.index].type === opt.value }"
+                :data-test="`provider-type-option-${opt.value}`"
+                @click="pickProviderType(view.index, opt.value)"
+              >
+                <span class="mx-picker-row__text">
+                  <span class="mx-picker-row__title">{{ opt.label }}</span>
+                </span>
+                <span
+                  v-if="providers[view.index].type === opt.value"
+                  class="mx-picker-row__check"
+                  aria-hidden="true"
+                >✓</span>
+              </button>
+            </div>
+          </SettingsSection>
+        </template>
+      </template>
+
+      <!-- ═══ 服务商详情：开关与基础配置 + 模型列表 + 测试入口 + 底部独立删除区 ═══ -->
+      <template v-else-if="view.kind === 'provider'">
+        <template v-if="providers[view.index]">
+          <SettingsSection :title="providers[view.index].name">
+            <div class="mx-panel-block">
+              <div class="mx-panel-line">
+                <div class="mx-panel-line__text">
+                  <span class="mx-panel-line__label">{{ t('settings.models.enabled') }}</span>
+                </div>
+                <SettingsToggle
+                  :model-value="providers[view.index].enable"
+                  :label="t('settings.models.enabled')"
+                  :data-test="`provider-enable-${view.index}`"
+                  @update:model-value="toggleProviderEnable(view.index, $event)"
+                />
+              </div>
+
+              <button
+                type="button"
+                class="mx-menu-row"
+                :data-test="`provider-type-${view.index}`"
+                @click="openProviderTypePicker(view.index)"
+              >
+                <span class="mx-menu-row__label">{{ t('settings.models.typeLabel') }}</span>
+                <span class="mx-menu-row__right">
+                  <span class="mx-menu-row__value">{{ providerTypeLabel(providers[view.index].type) }}</span>
+                  <span class="mx-menu-row__chevron" aria-hidden="true">›</span>
+                </span>
+              </button>
+
+              <button
+                type="button"
+                class="mx-menu-row"
+                :data-test="`provider-edit-${view.index}`"
+                @click="openProviderForm(view.index)"
+              >
+                <span class="mx-menu-row__label">{{ t('common.edit') }}</span>
+                <span class="mx-menu-row__right">
+                  <span class="mx-menu-row__value">{{ defineMaskedKey(providers[view.index].api_key) }}</span>
+                  <span class="mx-menu-row__chevron" aria-hidden="true">›</span>
+                </span>
+              </button>
+            </div>
+          </SettingsSection>
+
+          <SettingsSection :title="t('settings.models.table.modelCount')">
+            <div v-if="!providers[view.index].models.length" class="mx-empty">
+              {{ t('settings.models.table.emptyModels') }}
+            </div>
+            <div
+              v-for="(model, mIndex) in providers[view.index].models"
+              :key="mIndex"
+              class="mx-panel-block"
+            >
+              <div class="mx-panel-line">
+                <div class="mx-panel-line__text">
+                  <span class="mx-panel-line__label">{{ model.name }}</span>
+                  <span class="mx-panel-line__note">
+                    {{ model.protocol || 'openai' }} ·
+                    {{ (model.input && model.input.length ? model.input : ['text']).join(' / ') }}
+                  </span>
+                </div>
+                <div class="mx-row-btns">
+                  <button type="button" class="mx-btn mx-btn--compact" :data-test="`model-edit-${mIndex}`" @click="openModelForm(view.index, mIndex)">
+                    {{ t('common.edit') }}
+                  </button>
+                  <template v-if="pendingDelete && pendingDelete.kind === 'model' && pendingDelete.providerIndex === view.index && pendingDelete.modelIndex === mIndex">
+                    <button type="button" class="mx-btn mx-btn--compact mx-btn--danger" @click="confirmDelete()">
+                      {{ t('common.confirm') }}
+                    </button>
+                    <button type="button" class="mx-btn mx-btn--compact" @click="cancelDelete()">{{ t('common.cancel') }}</button>
+                  </template>
+                  <button v-else type="button" class="mx-btn mx-btn--compact mx-btn--danger" @click="askDeleteModel(view.index, mIndex)">
+                    {{ t('common.delete') }}
+                  </button>
+                </div>
+              </div>
+            </div>
+            <button type="button" class="mx-text-action-row" data-test="add-model" @click="openModelForm(view.index, null)">
+              {{ t('settings.models.newModelTitle') }}
+            </button>
+          </SettingsSection>
+
+          <SettingsSection :title="t('settings.models.testBtn')">
+            <div class="mx-panel-block">
+              <button
+                type="button"
+                class="mx-menu-row"
+                data-test="open-provider-test"
+                @click="openProviderTest(view.index)"
+              >
+                <span class="mx-menu-row__label">{{ t('settings.models.testBtn') }}</span>
+                <span class="mx-menu-row__right">
+                  <span class="mx-menu-row__value">
+                    {{ providers[view.index].models.length ? `${providers[view.index].models.length}` : t('settings.models.table.emptyModels') }}
+                  </span>
+                  <span class="mx-menu-row__chevron" aria-hidden="true">›</span>
+                </span>
+              </button>
+            </div>
+          </SettingsSection>
+
+          <!-- 危险操作：独立放在页面最底部 -->
+          <SettingsSection>
+            <div class="mx-panel-block">
+              <template v-if="pendingDelete && pendingDelete.kind === 'provider' && pendingDelete.providerIndex === view.index">
+                <p class="mx-panel-note">{{ t('settings.models.deleteConfirmMsg', { name: providers[view.index].name }) }}</p>
+                <div class="mx-inline-actions">
+                  <button type="button" class="mx-btn" @click="cancelDelete()">{{ t('common.cancel') }}</button>
+                  <button type="button" class="mx-btn mx-btn--danger" data-test="provider-del-confirm" @click="confirmDelete()">
+                    {{ t('common.confirm') }}
+                  </button>
+                </div>
+              </template>
+              <button
+                v-else
+                type="button"
+                class="mx-danger-row"
+                :data-test="`provider-del-${view.index}`"
+                @click="askDeleteProvider(view.index)"
+              >
                 {{ t('common.delete') }}
               </button>
             </div>
+          </SettingsSection>
+        </template>
+        <p v-else class="mx-empty">{{ t('settings.models.table.emptyProviders') }}</p>
+      </template>
+
+      <!-- ═══ 根视图：手机端原生分组菜单 ═══ -->
+      <template v-else>
+        <!-- 默认模型槽位（菜单行 → 点进选择器） -->
+        <SettingsSection :title="t('settings.models.defaultModelsTitle')">
+          <div class="mx-panel-block">
+            <button
+              v-for="slot in MODEL_SLOTS"
+              :key="slot.key"
+              type="button"
+              class="mx-menu-row"
+              :data-test="`slot-${slot.key}`"
+              @click="openSlotPicker(slot.key, slot.label)"
+            >
+              <span class="mx-menu-row__label">{{ slot.label }}</span>
+              <span class="mx-menu-row__right">
+                <span class="mx-menu-row__value">
+                  {{ slotDisplayText(config.default_models?.[slot.key] ?? null) }}
+                  <span v-if="slotIsOrphan(config.default_models?.[slot.key] ?? null)" class="mx-orphan-tag">
+                    · {{ t('settings.models.disabled') }}
+                  </span>
+                </span>
+                <span class="mx-menu-row__chevron" aria-hidden="true">›</span>
+              </span>
+            </button>
           </div>
-          <div class="mx-panel-actions">
-            <button type="button" class="mx-btn" data-test="add-provider" @click="openProviderForm(null)">
+        </SettingsSection>
+
+        <!-- 服务商列表（整行可点击进入详情） -->
+        <SettingsSection :title="t('settings.models.providersTitle')">
+          <div class="mx-panel-block">
+            <div v-if="!providers.length" class="mx-empty">{{ t('settings.models.table.emptyProviders') }}</div>
+            <button
+              v-for="(provider, pIndex) in providers"
+              :key="pIndex"
+              type="button"
+              class="mx-menu-row"
+              :data-test="`provider-open-${pIndex}`"
+              @click="openProvider(pIndex)"
+            >
+              <span class="mx-menu-row__main">
+                <span class="mx-menu-row__label">{{ provider.name }}</span>
+                <span class="mx-menu-row__sub">
+                  {{ provider.type }} · {{ t('settings.models.table.modelCount') }} {{ provider.models.length }}
+                </span>
+              </span>
+              <span class="mx-menu-row__right">
+                <span class="mx-menu-row__badge" :class="{ 'is-enabled': provider.enable }">
+                  {{ provider.enable ? t('settings.models.enabled') : t('settings.models.disabled') }}
+                </span>
+                <span class="mx-menu-row__chevron" aria-hidden="true">›</span>
+              </span>
+            </button>
+            <button type="button" class="mx-text-action-row" data-test="add-provider" @click="openProviderForm(null)">
               {{ t('settings.models.addProvider') }}
             </button>
           </div>
         </SettingsSection>
 
+        <!-- 上下文配置入口（收进二级菜单） -->
+        <SettingsSection :title="t('settings.models.contextConfigTitle')">
+          <div class="mx-panel-block">
+            <button type="button" class="mx-menu-row" data-test="open-context" @click="openContext()">
+              <span class="mx-menu-row__label">{{ t('settings.models.contextConfigTitle') }}</span>
+              <span class="mx-menu-row__right">
+                <span class="mx-menu-row__value">{{ config.context_config?.context_window_tokens ?? '-' }}</span>
+                <span class="mx-menu-row__chevron" aria-hidden="true">›</span>
+              </span>
+            </button>
+          </div>
+        </SettingsSection>
       </template>
 
       <!-- 保存条：整份配置提交，二次确认内联。**所有视图都挂**：
            在 provider/model 的表单里改完也要能存，不能逼用户先退回首页。 -->
       <SettingsSection v-if="isDirty" :title="t('settings.models.unsavedTitle')">
         <div class="mx-panel-block">
-          <p class="mx-panel-line__note">{{ t('settings.models.unsavedHint') }}</p>
-          <div class="mx-panel-actions">
+          <p class="mx-panel-note">{{ t('settings.models.unsavedHint') }}</p>
+          <div class="mx-inline-actions">
             <button type="button" class="mx-btn" data-test="discard-button" :disabled="isSaving" @click="discardChanges()">
               {{ t('settings.models.discard') }}
             </button>
@@ -624,5 +923,160 @@ onMounted(() => {
 .mx-test-ok {
   color: var(--text-primary);
   font-size: 0.86rem;
+}
+
+.mx-menu-row,
+.mx-picker-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 50px;
+  padding: 12px 14px;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mx-menu-row:first-child,
+.mx-picker-row:first-child {
+  border-top: 0;
+}
+
+.mx-menu-row:active,
+.mx-picker-row:active {
+  background: var(--surface-panel-muted);
+}
+
+.mx-menu-row__main,
+.mx-picker-row__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.mx-menu-row__label,
+.mx-picker-row__title {
+  color: var(--text-primary);
+  font-size: 0.94rem;
+  font-weight: 500;
+}
+
+.mx-menu-row__sub,
+.mx-picker-row__sub {
+  color: var(--text-tertiary);
+  font-size: 0.78rem;
+}
+
+.mx-menu-row__right {
+  flex: 0 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mx-menu-row__value {
+  max-width: 190px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: 0.84rem;
+}
+
+.mx-orphan-tag {
+  color: var(--state-warning);
+  font-weight: 500;
+}
+
+.mx-menu-row__badge {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--surface-panel-muted);
+  color: var(--text-tertiary);
+  font-size: 0.74rem;
+  white-space: nowrap;
+}
+
+.mx-menu-row__badge.is-enabled {
+  background: color-mix(in srgb, var(--state-success) 18%, var(--surface-panel));
+  color: var(--state-success);
+}
+
+.mx-menu-row__chevron {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+  font-size: 1.2rem;
+  line-height: 1;
+}
+
+.mx-picker-row.is-selected {
+  background: color-mix(in srgb, var(--interactive-selected) 35%, transparent);
+}
+
+.mx-picker-row__check {
+  flex: 0 0 auto;
+  color: var(--state-info);
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.mx-row-btns {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.mx-danger-row {
+  width: 100%;
+  min-height: 48px;
+  padding: 12px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--state-danger);
+  font-family: inherit;
+  font-size: 0.94rem;
+  font-weight: 600;
+  text-align: center;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mx-danger-row:active {
+  background: color-mix(in srgb, var(--state-danger) 12%, transparent);
+}
+
+.mx-text-action-row {
+  width: 100%;
+  min-height: 48px;
+  padding: 12px 14px;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--state-info);
+  font-family: inherit;
+  font-size: 0.94rem;
+  font-weight: 500;
+  text-align: center;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mx-text-action-row:first-child {
+  border-top: 0;
+}
+
+.mx-text-action-row:active {
+  background: var(--surface-panel-muted);
 }
 </style>

@@ -19,6 +19,7 @@
 import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { LlmModelConfig } from '../../../../../types';
+import SettingsSection from '../../SettingsSection.vue';
 
 const props = defineProps<{
   /** 编辑态传入被编辑的模型；新建传 null。 */
@@ -31,6 +32,20 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+
+const PROTOCOL_OPTIONS = [
+  { value: 'openai', label: 'OpenAI' },
+  { value: 'anthropic', label: 'Anthropic' },
+] as const;
+
+const protocolChoices = computed<{ value: string; label: string }[]>(() => {
+  const current = form.value.protocol.trim();
+  const base: { value: string; label: string }[] = PROTOCOL_OPTIONS.map((item) => ({ ...item }));
+  if (current && !base.some((item) => item.value === current)) {
+    base.push({ value: current, label: current });
+  }
+  return base;
+});
 
 const INPUT_TYPES = [
   { value: 'text', label: t('settings.models.modalities.text') },
@@ -76,8 +91,14 @@ const headerRows = ref<{ key: string; value: string }[]>(
   })),
 );
 
-const advancedOpen = ref(false);
+type FormSubView = 'main' | 'protocol' | 'advanced';
+const subView = ref<FormSubView>('main');
 const formError = ref('');
+
+const currentProtocolLabel = computed(() => {
+  const found = protocolChoices.value.find((item) => item.value === form.value.protocol);
+  return found ? found.label : form.value.protocol || 'OpenAI';
+});
 
 const canSave = computed(
   () => form.value.name.trim().length > 0 && form.value.protocol.trim().length > 0,
@@ -132,6 +153,17 @@ function parseExtraParams(text: string): Record<string, unknown> {
   return parsed as Record<string, unknown>;
 }
 
+function finishAdvanced(): void {
+  formError.value = '';
+  try {
+    parseExtraParams(form.value.extra_params);
+  } catch (error) {
+    formError.value = error instanceof Error ? error.message : String(error);
+    return;
+  }
+  subView.value = 'main';
+}
+
 function handleSave(): void {
   if (!canSave.value) {
     return;
@@ -169,103 +201,330 @@ function handleSave(): void {
 </script>
 
 <template>
-  <div class="mx-panel-block">
-    <label class="mx-field">
-      <span class="mx-field__label">{{ t('settings.models.modelNameLabel') }}</span>
-      <input v-model="form.name" class="mx-input" data-test="model-name" type="text" placeholder="e.g. gpt-4o-mini" />
-    </label>
-
-    <label class="mx-field">
-      <span class="mx-field__label">{{ t('settings.models.protocolLabel') }}</span>
-      <input v-model="form.protocol" class="mx-input" type="text" placeholder="openai" />
-    </label>
-
-    <div class="mx-field">
-      <span class="mx-field__label">{{ t('settings.models.inputLabel') }}</span>
-      <div class="mx-chip-row">
-        <button
-          v-for="opt in INPUT_TYPES"
-          :key="opt.value"
-          type="button"
-          class="mx-chip"
-          :class="{ 'is-on': form.input.includes(opt.value), 'is-locked': opt.value === 'text' }"
-          :aria-pressed="form.input.includes(opt.value)"
-          :disabled="opt.value === 'text'"
-          @click="toggleInput(opt.value)"
-        >
-          {{ opt.label }}
-        </button>
-      </div>
-    </div>
-
-    <button type="button" class="mx-btn mx-btn--ghost mx-advanced-toggle" @click="advancedOpen = !advancedOpen">
-      {{ advancedOpen ? t('common.collapse') : t('common.expand') }}
-      · {{ t('settings.models.advancedFields') }}
-    </button>
-
-    <template v-if="advancedOpen">
-      <label class="mx-field">
-        <span class="mx-field__label">{{ t('settings.models.contextWindowTokens') }}</span>
-        <input v-model.number="form.context_window_tokens" class="mx-input" type="number" inputmode="numeric" />
-      </label>
-      <label class="mx-field">
-        <span class="mx-field__label">{{ t('settings.models.reserveOutputTokens') }}</span>
-        <input v-model.number="form.reserve_output_tokens" class="mx-input" type="number" inputmode="numeric" />
-      </label>
-      <label class="mx-field">
-        <span class="mx-field__label">{{ t('settings.models.compactTriggerRatio') }}</span>
-        <input v-model.number="form.compact_trigger_ratio" class="mx-input" type="number" step="0.01" inputmode="decimal" />
-      </label>
-      <label class="mx-field">
-        <span class="mx-field__label">{{ t('settings.models.compactSummaryMaxTokens') }}</span>
-        <input v-model.number="form.compact_summary_max_tokens" class="mx-input" type="number" inputmode="numeric" />
-      </label>
-
-      <div class="mx-field">
-        <span class="mx-field__label">Extra Headers</span>
-        <div v-for="(row, index) in headerRows" :key="index" class="mx-inline-row">
-          <input v-model="row.key" class="mx-input" type="text" placeholder="Header" />
-          <input v-model="row.value" class="mx-input" type="text" placeholder="Value" />
-          <button type="button" class="mx-btn mx-btn--danger" @click="removeHeaderRow(index)">
-            {{ t('common.delete') }}
+  <div class="mx-stack">
+    <!-- 协议单选子视图 -->
+    <template v-if="subView === 'protocol'">
+      <SettingsSection :title="t('settings.models.protocolLabel')">
+        <div class="mx-panel-block" role="radiogroup" :aria-label="t('settings.models.protocolLabel')">
+          <button
+            v-for="opt in protocolChoices"
+            :key="opt.value"
+            type="button"
+            class="mx-check-option"
+            :class="{ 'is-selected': form.protocol === opt.value }"
+            role="radio"
+            :aria-checked="form.protocol === opt.value"
+            :data-test="`protocol-option-${opt.value}`"
+            @click="form.protocol = opt.value; subView = 'main'"
+          >
+            <span class="mx-check-option__label">{{ opt.label }}</span>
+            <span
+              v-if="form.protocol === opt.value"
+              class="mx-check-option__mark"
+              aria-hidden="true"
+            >✓</span>
           </button>
         </div>
-        <button type="button" class="mx-btn" @click="addHeaderRow">
-          {{ t('settings.models.addHeader') }}
-        </button>
-      </div>
-
-      <label class="mx-field">
-        <span class="mx-field__label">{{ t('settings.models.extraParams') }}</span>
-        <textarea
-          v-model="form.extra_params"
-          class="mx-textarea"
-          rows="5"
-          spellcheck="false"
-          placeholder="{ }"
-        />
-      </label>
+      </SettingsSection>
     </template>
 
-    <p v-if="formError" class="mx-inline-error">{{ formError }}</p>
+    <!-- 高级选项独立子菜单 -->
+    <template v-else-if="subView === 'advanced'">
+      <SettingsSection :title="t('settings.models.contextConfigTitle')">
+        <div class="mx-panel-block">
+          <label class="mx-kv-row">
+            <span class="mx-kv-row__label">{{ t('settings.models.contextWindowTokens') }}</span>
+            <input v-model.number="form.context_window_tokens" class="mx-kv-row__input" type="number" inputmode="numeric" placeholder="-" />
+          </label>
+          <label class="mx-kv-row">
+            <span class="mx-kv-row__label">{{ t('settings.models.reserveOutputTokens') }}</span>
+            <input v-model.number="form.reserve_output_tokens" class="mx-kv-row__input" type="number" inputmode="numeric" placeholder="-" />
+          </label>
+          <label class="mx-kv-row">
+            <span class="mx-kv-row__label">{{ t('settings.models.compactTriggerRatio') }}</span>
+            <input v-model.number="form.compact_trigger_ratio" class="mx-kv-row__input" type="number" step="0.01" inputmode="decimal" placeholder="-" />
+          </label>
+          <label class="mx-kv-row">
+            <span class="mx-kv-row__label">{{ t('settings.models.compactSummaryMaxTokens') }}</span>
+            <input v-model.number="form.compact_summary_max_tokens" class="mx-kv-row__input" type="number" inputmode="numeric" placeholder="-" />
+          </label>
+        </div>
+      </SettingsSection>
 
-    <div class="mx-panel-actions">
-      <button type="button" class="mx-btn" @click="emit('cancel')">
-        {{ t('common.cancel') }}
-      </button>
-      <button type="button" class="mx-btn mx-btn--primary" data-test="model-save" :disabled="!canSave" @click="handleSave">
-        {{ t('common.save') }}
-      </button>
-    </div>
-    <p v-if="!isCreating" class="mx-panel-line__note">
-      {{ t('settings.models.unexposedKeptHint') }}
-    </p>
+      <SettingsSection title="Extra Headers">
+        <div class="mx-panel-block">
+          <div v-for="(row, index) in headerRows" :key="index" class="mx-panel-line">
+            <div class="mx-inline-row">
+              <input v-model="row.key" class="mx-input" type="text" placeholder="Header" />
+              <input v-model="row.value" class="mx-input" type="text" placeholder="Value" />
+              <button type="button" class="mx-btn mx-btn--compact mx-btn--danger" @click="removeHeaderRow(index)">
+                {{ t('common.delete') }}
+              </button>
+            </div>
+          </div>
+          <button type="button" class="mx-cell-action mx-cell-action--primary" @click="addHeaderRow">
+            {{ t('settings.models.addHeader') }}
+          </button>
+        </div>
+      </SettingsSection>
+
+      <SettingsSection :title="t('settings.models.extraParams')">
+        <div class="mx-panel-block">
+          <div class="mx-field">
+            <textarea
+              v-model="form.extra_params"
+              class="mx-textarea"
+              rows="5"
+              spellcheck="false"
+              placeholder="{ }"
+            />
+          </div>
+        </div>
+      </SettingsSection>
+
+      <p v-if="formError" class="mx-inline-error">{{ formError }}</p>
+
+      <SettingsSection>
+        <div class="mx-panel-block">
+          <button type="button" class="mx-cell-action mx-cell-action--primary" data-test="advanced-done" @click="finishAdvanced">
+            {{ t('common.confirm') }}
+          </button>
+        </div>
+      </SettingsSection>
+    </template>
+
+    <template v-else>
+      <SettingsSection>
+        <div class="mx-panel-block">
+          <label class="mx-kv-row">
+            <span class="mx-kv-row__label">{{ t('settings.models.modelNameLabel') }}</span>
+            <input
+              v-model="form.name"
+              class="mx-kv-row__input"
+              data-test="model-name"
+              type="text"
+              placeholder="gpt-4o-mini"
+            />
+          </label>
+
+          <button
+            type="button"
+            class="mx-kv-row mx-kv-row--link"
+            data-test="model-protocol-row"
+            @click="subView = 'protocol'"
+          >
+            <span class="mx-kv-row__label">{{ t('settings.models.protocolLabel') }}</span>
+            <span class="mx-kv-row__right">
+              <span class="mx-kv-row__value">{{ currentProtocolLabel }}</span>
+              <span class="mx-kv-row__chevron" aria-hidden="true">›</span>
+            </span>
+          </button>
+        </div>
+      </SettingsSection>
+
+      <SettingsSection :title="t('settings.models.inputLabel')">
+        <div class="mx-panel-block">
+          <button
+            v-for="opt in INPUT_TYPES"
+            :key="opt.value"
+            type="button"
+            class="mx-check-option"
+            :class="{ 'is-selected': form.input.includes(opt.value), 'is-locked': opt.value === 'text' }"
+            :aria-pressed="form.input.includes(opt.value)"
+            :disabled="opt.value === 'text'"
+            @click="toggleInput(opt.value)"
+          >
+            <span class="mx-check-option__label">{{ opt.label }}</span>
+            <span
+              v-if="form.input.includes(opt.value)"
+              class="mx-check-option__mark"
+              aria-hidden="true"
+            >✓</span>
+          </button>
+        </div>
+      </SettingsSection>
+
+      <SettingsSection>
+        <div class="mx-panel-block">
+          <button
+            type="button"
+            class="mx-kv-row mx-kv-row--link"
+            data-test="open-advanced"
+            @click="subView = 'advanced'"
+          >
+            <span class="mx-kv-row__label">{{ t('settings.models.advancedFields') }}</span>
+            <span class="mx-kv-row__right">
+              <span class="mx-kv-row__chevron" aria-hidden="true">›</span>
+            </span>
+          </button>
+        </div>
+      </SettingsSection>
+
+      <p v-if="formError" class="mx-inline-error">{{ formError }}</p>
+
+      <!-- 独立操作段落（iOS Table View 无框动作行） -->
+      <SettingsSection :hint="!isCreating ? t('settings.models.unexposedKeptHint') : undefined">
+        <div class="mx-panel-block">
+          <button type="button" class="mx-cell-action mx-cell-action--primary" data-test="model-save" :disabled="!canSave" @click="handleSave">
+            {{ t('common.save') }}
+          </button>
+          <button type="button" class="mx-cell-action" @click="emit('cancel')">
+            {{ t('common.cancel') }}
+          </button>
+        </div>
+      </SettingsSection>
+    </template>
   </div>
 </template>
 
 <style scoped>
-.mx-advanced-toggle {
-  align-self: flex-start;
+.mx-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+
+.mx-kv-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 48px;
+  padding: 12px 14px;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.94rem;
+  text-align: left;
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mx-kv-row:first-child {
+  border-top: 0;
+}
+
+.mx-kv-row--link {
+  cursor: pointer;
+}
+
+.mx-kv-row--link:active {
+  background: var(--surface-panel-muted);
+}
+
+.mx-kv-row__label {
+  flex: 0 0 auto;
+  color: var(--text-primary);
+  font-size: 0.94rem;
+  font-weight: 400;
+}
+
+.mx-kv-row__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.94rem;
+  text-align: right;
+  padding: 0;
+}
+
+.mx-kv-row__input:focus {
+  color: var(--text-primary);
+}
+
+.mx-kv-row__right {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+}
+
+.mx-kv-row__value {
+  color: var(--text-secondary);
+  font-size: 0.94rem;
+}
+
+.mx-kv-row__chevron {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+  font-size: 1.2rem;
+  line-height: 1;
+}
+
+.mx-check-option {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 46px;
+  padding: 11px 14px;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.94rem;
+  text-align: left;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mx-check-option:first-child {
+  border-top: 0;
+}
+
+.mx-check-option:active:not(:disabled) {
+  background: var(--surface-panel-muted);
+}
+
+.mx-check-option.is-locked {
+  cursor: default;
+}
+
+.mx-check-option__mark {
+  color: var(--state-info);
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.mx-check-option.is-locked .mx-check-option__mark {
+  opacity: 0.7;
+}
+
+.mx-menu-expand {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 48px;
+  padding: 12px 14px;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.9rem;
+  font-weight: 500;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mx-menu-expand:active {
+  background: var(--surface-panel-muted);
+}
+
+.mx-menu-expand__arrow {
+  font-size: 1rem;
+  color: var(--text-tertiary);
 }
 
 .mx-inline-row {
@@ -280,7 +539,37 @@ function handleSave(): void {
   min-width: 0;
 }
 
-.mx-chip.is-locked {
-  opacity: 0.65;
+.mx-cell-action {
+  width: 100%;
+  min-height: 48px;
+  padding: 12px 14px;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.94rem;
+  font-weight: 500;
+  text-align: center;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mx-cell-action:first-child {
+  border-top: 0;
+}
+
+.mx-cell-action:active:not(:disabled) {
+  background: var(--surface-panel-muted);
+}
+
+.mx-cell-action--primary {
+  color: var(--state-info);
+  font-weight: 600;
+}
+
+.mx-cell-action:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 </style>

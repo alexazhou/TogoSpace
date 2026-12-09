@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
+import MarkdownContent from '../../../components/ui/MarkdownContent.vue';
 import type { AgentTask, AgentTaskDependencySummary, AgentTaskStage } from '../../../types';
 import { formatBackendDateTime } from '../../../utils';
-import { resolveAgentName, stripMarkdownSymbols, taskOwnerName, taskReviewerName } from './taskView';
+import { resolveAgentName, taskOwnerName, taskReviewerName } from './taskView';
 
 /**
  * 任务详情面板（#502）。
@@ -42,7 +43,7 @@ const updatedAtLabel = computed(() => (
   formatBackendDateTime(props.task?.updated_at) || t('common.notSet')
 ));
 
-const description = computed(() => stripMarkdownSymbols(props.task?.description ?? ''));
+const description = computed(() => (props.task?.description ?? '').trim());
 const blockReason = computed(() => (props.task?.current_block_reason ?? '').trim());
 
 const dependencies = computed<AgentTaskDependencySummary[]>(() => props.task?.depends_on_details ?? []);
@@ -158,7 +159,7 @@ function stageOwnerLabel(stage: AgentTaskStage): string {
 
         <section class="mx-task-detail__section">
           <h2 class="mx-task-detail__heading">{{ t('agent.taskDescriptionLabel') }}</h2>
-          <p v-if="description" class="mx-task-detail__text">{{ description }}</p>
+          <MarkdownContent v-if="description" :content="description" class="mx-task-detail__markdown" />
           <p v-else class="mx-task-detail__empty">{{ t('agent.noTaskDescription') }}</p>
         </section>
 

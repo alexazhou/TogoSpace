@@ -763,10 +763,13 @@ describe('mobile/pages/MobileSettingsPage · #512 新增分区入口', () => {
     await wrapper.get('[data-test="model-save"]').trigger('click');
     await flushPromises();
 
-    // ④ 回根视图设默认模型槽位
-    await wrapper.get('[data-test="provider-detail-back"]').trigger('click');
+    // ④ 点顶部返回箭头回模型面板根视图，设默认模型槽位
+    await wrapper.get('.mx-back').trigger('click');
     await flushPromises();
-    await wrapper.get('[data-test="slot-primary"]').setValue('gpt-4o-mini@openai');
+    await wrapper.get('[data-test="slot-primary"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-test="slot-option-gpt-4o-mini@openai"]').trigger('click');
+    await flushPromises();
 
     // ⑤ 保存（走的是与设置面板同一份 saveLlmConfig）
     await wrapper.get('[data-test="save-button"]').trigger('click');

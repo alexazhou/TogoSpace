@@ -7,7 +7,13 @@ import { getToken } from '../../authStore';
 import { teams } from '../../teamStore';
 import { displayName } from '../../utils';
 import { getAgentAvatarUrl } from '../../avatar';
-import { connectionState, darkTheme, lightTheme } from '../../appUiState';
+import {
+  appVersion as sharedAppVersion,
+  autoCheckUpdate as sharedAutoCheckUpdate,
+  connectionState,
+  darkTheme,
+  lightTheme,
+} from '../../appUiState';
 import {
   getPresetsByMode,
   normalizeDarkTheme,
@@ -120,12 +126,26 @@ const panelTitle = computed(() => {
   }
 });
 
+const subPanelTitle = ref('');
+const modelsPanelRef = ref<{ handleBack?: () => boolean } | null>(null);
+
+const effectivePanelTitle = computed(() => subPanelTitle.value || panelTitle.value);
+
 function openPanel(next: Exclude<Panel, 'root'>): void {
+  subPanelTitle.value = '';
   panel.value = next;
 }
 
 function closePanel(): void {
+  subPanelTitle.value = '';
   panel.value = 'root';
+}
+
+function handleTopBack(): void {
+  if (panel.value === 'models' && modelsPanelRef.value?.handleBack?.()) {
+    return;
+  }
+  closePanel();
 }
 
 // ── 反馈（#503 标准 6 沿用）：每次操作给一句可见结果，失败给可读原因，不静默 ──
@@ -413,6 +433,10 @@ onMounted(async () => {
   try {
     const status = await getSystemStatus();
     appVersion.value = status.version ?? '';
+    sharedAppVersion.value = appVersion.value;
+    if (typeof status.auto_check_update === 'boolean') {
+      sharedAutoCheckUpdate.value = status.auto_check_update;
+    }
     versionFailed.value = !appVersion.value;
     // `initialized` 是后端「是否已配置可用 LLM 服务」的权威布尔量
     // （`configUtil.is_initialized()`），不是从提示文案里猜的。
@@ -432,12 +456,12 @@ onMounted(async () => {
   <section class="mx-page" :class="{ 'mx-page--detail': panel !== 'root' }">
     <!-- 二级层：返回按钮 + 该面板标题 -->
     <header v-if="panel !== 'root'" class="mx-page__header mx-page__header--detail">
-      <button type="button" class="mx-back" :aria-label="t('common.back')" @click="closePanel">
+      <button type="button" class="mx-back" :aria-label="t('common.back')" @click="handleTopBack">
         <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
           <path d="M14.5 5.5 8 12l6.5 6.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
       </button>
-      <h1 class="mx-page__title mx-page__title--detail">{{ panelTitle }}</h1>
+      <h1 class="mx-page__title mx-page__title--detail">{{ effectivePanelTitle }}</h1>
     </header>
 
     <!-- 首页：标题 + 主题快捷按钮 -->
@@ -514,7 +538,7 @@ onMounted(async () => {
       </template>
 
       <template v-else-if="panel === 'models'">
-        <ModelsPanel @notify="showNotice" />
+        <ModelsPanel ref="modelsPanelRef" @notify="showNotice" @subpage-title="subPanelTitle = $event" />
       </template>
 
       <template v-else-if="panel === 'thirdParty'">

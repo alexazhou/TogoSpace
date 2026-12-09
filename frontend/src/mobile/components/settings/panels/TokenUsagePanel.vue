@@ -389,7 +389,7 @@ function barWidth(item: TokenUsageItem): string {
         </button>
       </div>
 
-      <p v-if="isLoading" class="mx-empty">{{ t('settings.tokenUsage.range.label') }}…</p>
+      <p v-if="isLoading" class="mx-empty">{{ t('common.loading') }}</p>
 
       <template v-else-if="errorMessage">
         <p class="mx-inline-error">{{ errorMessage }}</p>
@@ -437,7 +437,9 @@ function barWidth(item: TokenUsageItem): string {
     <!-- 趋势图：排行维度下也显示（跟着过滤条件走） -->
     <section v-if="!isLoading && !errorMessage && trendItems.length" class="mx-card mx-card--chart">
       <h4 class="mx-card__title">{{ t('settings.tokenUsage.chart.title') }}</h4>
-      <TokenUsageTrendChart :items="trendItems" :max-axis-labels="5" />
+      <div class="mx-chart-wrap">
+        <TokenUsageTrendChart :items="trendItems" :max-axis-labels="5" />
+      </div>
       <p class="mx-card__meta">
         {{ t('settings.tokenUsage.chart.peak', { label: peakLabel, value: formatExactCount(extremes.peak?.total_tokens ?? 0, currentLocale) }) }}
         ·
@@ -468,9 +470,13 @@ function barWidth(item: TokenUsageItem): string {
 
 .mx-card__title {
   margin: 0;
-  padding: 12px 14px 4px;
+  padding: 12px 14px 10px;
   color: var(--text-primary);
   font-size: 0.9rem;
+}
+
+.mx-chart-wrap {
+  padding: 8px 10px 0;
 }
 
 .mx-card__desc {

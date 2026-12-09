@@ -31,6 +31,7 @@ import { displayName } from '../../../../utils';
 import { loadTeams, teams as teamStoreTeams } from '../../../../teamStore';
 import { useTeamSummaries } from '../../../../composables/useTeamSummaries';
 import SettingsSection from '../SettingsSection.vue';
+import SettingsToggle from '../SettingsToggle.vue';
 import TeamOrgTree from './teams/TeamOrgTree.vue';
 
 const emit = defineEmits<{
@@ -554,33 +555,30 @@ onMounted(() => {
           :key="group.key"
           :title="`${group.title} · ${t('settings.teams.count', { count: group.items.length })}`"
         >
-          <div v-for="team in group.items" :key="team.id" class="mx-panel-line mx-panel-line--stack">
-            <div class="mx-panel-line__text">
-              <span class="mx-panel-line__label">{{ displayName(team) }} <span class="mx-team-id">#{{ team.id }}</span></span>
-              <span class="mx-panel-line__note">
-                {{ t('settings.teams.memberCount', { count: summaryOf(team.id)?.activeMemberCount ?? 0 }) }} ·
-                {{ t('settings.teams.deptCount', { count: summaryOf(team.id)?.deptCount ?? 0 }) }} ·
-                {{ t('settings.teams.roomCount', { count: summaryOf(team.id)?.roomCount ?? 0 }) }} ·
-                {{ t('settings.teams.hierarchyCount', { count: summaryOf(team.id)?.hierarchyLevelCount ?? 0 }) }}
-                <template v-if="(summaryOf(team.id)?.offBoardMemberCount ?? 0) > 0">
-                  · {{ t('settings.teams.offboardCount', { count: summaryOf(team.id)?.offBoardMemberCount ?? 0 }) }}
-                </template>
-              </span>
-              <span class="mx-panel-line__note">{{ t('settings.teams.lastActive', { time: formatDateTime(team.updated_at) }) }}</span>
-            </div>
-            <div class="mx-panel-actions">
-              <button
-                type="button"
-                class="mx-chip"
-                :class="{ 'is-on': team.enabled }"
-                role="switch"
-                :data-test="`toggle-${team.id}`"
-                :aria-checked="team.enabled"
+          <div v-for="team in group.items" :key="team.id" class="mx-panel-block">
+            <div class="mx-panel-line">
+              <div class="mx-panel-line__text">
+                <span class="mx-panel-line__label">{{ displayName(team) }} <span class="mx-team-id">#{{ team.id }}</span></span>
+                <span class="mx-panel-line__note">
+                  {{ t('settings.teams.memberCount', { count: summaryOf(team.id)?.activeMemberCount ?? 0 }) }} ·
+                  {{ t('settings.teams.deptCount', { count: summaryOf(team.id)?.deptCount ?? 0 }) }} ·
+                  {{ t('settings.teams.roomCount', { count: summaryOf(team.id)?.roomCount ?? 0 }) }} ·
+                  {{ t('settings.teams.hierarchyCount', { count: summaryOf(team.id)?.hierarchyLevelCount ?? 0 }) }}
+                  <template v-if="(summaryOf(team.id)?.offBoardMemberCount ?? 0) > 0">
+                    · {{ t('settings.teams.offboardCount', { count: summaryOf(team.id)?.offBoardMemberCount ?? 0 }) }}
+                  </template>
+                </span>
+                <span class="mx-panel-line__note">{{ t('settings.teams.lastActive', { time: formatDateTime(team.updated_at) }) }}</span>
+              </div>
+              <SettingsToggle
+                :model-value="Boolean(team.enabled)"
+                :label="displayName(team)"
                 :disabled="pendingTeamId === team.id"
-                @click="confirming = { kind: 'toggle', teamId: team.id, teamName: team.name, next: !team.enabled }"
-              >
-                {{ pendingTeamId === team.id ? t('settings.teams.switching') : (team.enabled ? t('settings.teams.enabled') : t('settings.teams.disabled')) }}
-              </button>
+                :data-test="`toggle-${team.id}`"
+                @update:model-value="confirming = { kind: 'toggle', teamId: team.id, teamName: team.name, next: $event }"
+              />
+            </div>
+            <div class="mx-inline-actions">
               <button type="button" class="mx-btn" :data-test="`detail-${team.id}`" @click="openDetail(team.id)">
                 {{ t('settings.teams.viewDetail') }}
               </button>
@@ -589,7 +587,7 @@ onMounted(() => {
               <p class="mx-panel-line__note">
                 {{ confirming.next ? t('settings.page.toggleEnableMsg', { name: confirming.teamName }) : t('settings.page.toggleDisableMsg', { name: confirming.teamName }) }}
               </p>
-              <div class="mx-panel-actions">
+              <div class="mx-inline-actions">
                 <button type="button" class="mx-btn mx-btn--primary" data-test="toggle-confirm-ok" @click="confirmToggle()">
                   {{ confirming.next ? t('settings.page.toggleEnableBtn') : t('settings.page.toggleDisableBtn') }}
                 </button>

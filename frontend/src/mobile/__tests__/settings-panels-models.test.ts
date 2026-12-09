@@ -134,7 +134,9 @@ describe('#512 设置面板 · 模型服务（提交语义）', () => {
     const wrapper = mountPanel();
     await flushPromises();
 
-    // 默认值落到输入框里（用户看得到真实数字）
+    // 进入上下文二级菜单页，默认值落到输入框里（用户看得到真实数字）
+    await wrapper.get('[data-test="open-context"]').trigger('click');
+    await flushPromises();
     const input = wrapper.get('[data-test="context-compact_trigger_ratio"]').element as HTMLInputElement;
     expect(input.value).toBe('0.85');
     // 补默认值**不算**用户改动
@@ -145,7 +147,10 @@ describe('#512 设置面板 · 模型服务（提交语义）', () => {
     const wrapper = mountPanel();
     await flushPromises();
 
-    await wrapper.get('[data-test="slot-lite"]').setValue('gpt-4o-mini@openai');
+    await wrapper.get('[data-test="slot-lite"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-test="slot-option-gpt-4o-mini@openai"]').trigger('click');
+    await flushPromises();
     await saveWithConfirm(wrapper);
 
     const sent = savedPayload();
@@ -161,6 +166,8 @@ describe('#512 设置面板 · 模型服务（提交语义）', () => {
     const wrapper = mountPanel();
     await flushPromises();
 
+    await wrapper.get('[data-test="open-context"]').trigger('click');
+    await flushPromises();
     await wrapper.get('[data-test="context-reserve_output_tokens"]').setValue('32000');
     await saveWithConfirm(wrapper);
 
@@ -176,7 +183,10 @@ describe('#512 设置面板 · 模型服务（提交语义）', () => {
     const wrapper = mountPanel();
     await flushPromises();
 
-    await wrapper.get('[data-test="slot-primary"]').setValue('');
+    await wrapper.get('[data-test="slot-primary"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-test="slot-option-empty"]').trigger('click');
+    await flushPromises();
     await saveWithConfirm(wrapper);
 
     expect(wrapper.find('[data-test="save-button"]').exists()).toBe(false);
@@ -188,12 +198,14 @@ describe('#512 设置面板 · 模型服务（增删改）', () => {
     const wrapper = mountPanel();
     await flushPromises();
 
+    await wrapper.get('[data-test="provider-open-0"]').trigger('click');
+    await flushPromises();
     await wrapper.get('[data-test="provider-del-0"]').trigger('click');
     await wrapper.get('[data-test="provider-del-confirm"]').trigger('click');
     await flushPromises();
 
     // 列表空了
-    expect(wrapper.find('[data-test="provider-edit-0"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="provider-open-0"]').exists()).toBe(false);
     // **没有**落库
     expect(saveLlmConfig).not.toHaveBeenCalled();
     // 变成脏的
@@ -202,7 +214,7 @@ describe('#512 设置面板 · 模型服务（增删改）', () => {
     // 放弃改动 → provider 回来
     await wrapper.get('[data-test="discard-button"]').trigger('click');
     await flushPromises();
-    expect(wrapper.find('[data-test="provider-edit-0"]').exists()).toBe(true);
+    expect(wrapper.find('[data-test="provider-open-0"]').exists()).toBe(true);
     expect(wrapper.find('[data-test="save-button"]').exists()).toBe(false);
   });
 
@@ -219,6 +231,8 @@ describe('#512 设置面板 · 模型服务（增删改）', () => {
     const wrapper = mountPanel();
     await flushPromises();
 
+    await wrapper.get('[data-test="provider-open-0"]').trigger('click');
+    await flushPromises();
     await wrapper.get('[data-test="provider-edit-0"]').trigger('click');
     await flushPromises();
     // 编辑态名称只读
@@ -317,18 +331,16 @@ describe('#512 设置面板 · 模型服务（增删改）', () => {
     await wrapper.get('[data-test="model-edit-0"]').trigger('click');
     await flushPromises();
 
-    // 展开高级区，改坏 JSON
-    const expandBtn = wrapper.findAll('button').find((b) => b.text().includes(zhCN.common.expand));
-    expect(expandBtn).toBeTruthy();
-    await expandBtn!.trigger('click');
+    // 进入高级选项子菜单，改坏 JSON
+    await wrapper.get('[data-test="open-advanced"]').trigger('click');
+    await flushPromises();
     const textarea = wrapper.get('textarea');
     await textarea.setValue('{ not json');
 
-    const saveButtons = wrapper.findAll('button').filter((b) => b.text() === zhCN.common.save);
-    await saveButtons[saveButtons.length - 1].trigger('click');
+    await wrapper.get('[data-test="advanced-done"]').trigger('click');
     await flushPromises();
 
-    // 停在表单里，给错误提示，不落库
+    // 停在高级选项子菜单里，给错误提示，不落库
     expect(wrapper.text()).toContain(zhCN.settings.models.extraParamsInvalid);
     expect(wrapper.find('[data-test="save-button"]').exists()).toBe(false);
     expect(saveLlmConfig).not.toHaveBeenCalled();
@@ -346,11 +358,11 @@ describe('#512 设置面板 · 模型服务（默认模型槽位与测试）', (
     const wrapper = mountPanel();
     await flushPromises();
 
-    const select = wrapper.get('[data-test="slot-primary"]').element as HTMLSelectElement;
+    const slotRow = wrapper.get('[data-test="slot-primary"]');
     // 值还在（没被实现擅自清空）
-    expect(select.value).toBe('gpt-4o-mini@openai');
+    expect(slotRow.text()).toContain('gpt-4o-mini@openai');
     // 且有一条标注（不是空显示）
-    expect(wrapper.text()).toContain(zhCN.settings.models.disabled);
+    expect(slotRow.text()).toContain(zhCN.settings.models.disabled);
   });
 
   it('测试连通性：结果内联显示，成功与失败文案分开', async () => {
@@ -359,10 +371,11 @@ describe('#512 设置面板 · 模型服务（默认模型槽位与测试）', (
 
     await wrapper.get('[data-test="provider-open-0"]').trigger('click');
     await flushPromises();
+    await wrapper.get('[data-test="open-provider-test"]').trigger('click');
+    await flushPromises();
 
-    const testBtn = wrapper.findAll('button').find((b) => b.text() === zhCN.settings.models.testBtn);
-    expect(testBtn).toBeTruthy();
-    await testBtn!.trigger('click');
+    const testBtn = wrapper.get('[data-test="run-test-btn"]');
+    await testBtn.trigger('click');
     await flushPromises();
 
     expect(testLlmProvider).toHaveBeenCalledTimes(1);
@@ -371,7 +384,7 @@ describe('#512 设置面板 · 模型服务（默认模型槽位与测试）', (
 
     // 失败对照：同一次挂载换成 error 结果必须显示失败文案
     testLlmProvider.mockResolvedValue({ status: 'error', message: 'boom' });
-    await testBtn!.trigger('click');
+    await testBtn.trigger('click');
     await flushPromises();
     expect(wrapper.text()).toContain(zhCN.settings.models.testFailed);
     expect(wrapper.text()).toContain('boom');
