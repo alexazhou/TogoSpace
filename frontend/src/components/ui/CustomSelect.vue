@@ -291,13 +291,9 @@ onBeforeUnmount(() => {
   gap: 2px;
   border: 1px solid var(--panel-border);
   border-radius: 10px;
-  background: color-mix(in srgb, var(--panel-bg) 96%, var(--surface-soft) 4%);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.14);
+  background: var(--surface-popup);
+  box-shadow: var(--shadow-popup);
   font-size: 0.88rem;
-}
-
-:root[data-theme='light'] .custom-select__menu {
-  background: #ffffff;
 }
 
 .custom-select__option {

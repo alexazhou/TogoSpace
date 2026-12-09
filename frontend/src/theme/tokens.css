@@ -18,6 +18,9 @@
   --surface-panel-deep: #07111c;
   --surface-overlay: rgba(7, 16, 27, 0.97);
   --surface-elevated: #102235;
+  /* 浮层（下拉菜单/弹层）的底色：深色主题下必须比面板明显亮一档，
+     否则浮层和底下的弹窗同色，只有一圈边框，看着像贴在上面。 */
+  --surface-popup: var(--surface-panel-muted);
   --surface-chat: color-mix(in srgb, var(--surface-panel) 84%, var(--surface-panel-deep) 16%);
   --surface-input: color-mix(in srgb, var(--surface-panel) 80%, var(--surface-panel-deep) 20%);
   --surface-pill: var(--surface-elevated);
@@ -55,6 +58,10 @@
 
   /* Shared depth treatment for elevated containers. */
   --shadow-panel: 0 10px 26px rgba(0, 0, 0, 0.18);
+
+  /* 浮层（下拉菜单、弹层选择器）：深色底上阴影要压得重一点才看得出层次，
+     淡阴影会被深色背景吃掉，浮层看着就像贴在上面。 */
+  --shadow-popup: 0 22px 48px rgba(0, 0, 0, 0.6), 0 4px 14px rgba(0, 0, 0, 0.45);
 
   /* App semantic tokens */
   color: var(--text-secondary);
@@ -156,6 +163,8 @@
   --surface-panel-deep: #efefef;
   --surface-overlay: rgba(255, 255, 255, 0.96);
   --surface-elevated: #f1f1f1;
+  /* 浮层底色：浅色主题直接用白，配合下面的淡阴影就有层次。 */
+  --surface-popup: #ffffff;
   --surface-chat: rgba(255, 255, 255, 0.72);
   --surface-input: #fbfbfb;
   --surface-pill: var(--surface-elevated);
@@ -193,6 +202,9 @@
 
   /* Shared depth treatment for elevated containers. */
   --shadow-panel: none;
+
+  /* 浮层阴影：浅色底上淡阴影就够，重了会发脏。 */
+  --shadow-popup: 0 10px 26px rgba(15, 23, 42, 0.14);
 
   color: #243447;
   background:

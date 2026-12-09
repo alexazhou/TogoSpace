@@ -341,16 +341,11 @@ onBeforeUnmount(() => {
   padding: 10px;
   border: 1px solid var(--panel-border);
   border-radius: 12px;
-  background: color-mix(in srgb, var(--panel-bg) 96%, var(--surface-soft) 4%);
-  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.22);
+  background: var(--surface-popup);
+  box-shadow: var(--shadow-popup);
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-:root[data-theme='light'] .avatar-picker__popup {
-  background: #ffffff;
-  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14);
 }
 
 .avatar-picker__popup-head {

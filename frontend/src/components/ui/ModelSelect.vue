@@ -200,21 +200,9 @@ onBeforeUnmount(() => {
         </button>
       </div>
 
-        <!-- 右侧：模型 -->
+        <!-- 右侧：模型。清空走输入框上的 ×，这里不再提供「未配置」选项。 -->
         <div class="model-select__panel model-select__panel--models">
           <div class="model-select__panel-header">{{ t('settings.models.modelLabel', 'Model') }}</div>
-          <!-- 清空/未配置选项 -->
-          <button
-            type="button"
-            class="model-select__option model-select__option--unconfigured"
-            :class="{ 'is-selected': !modelValue }"
-            @click="clearSelection"
-          >
-            <span class="model-select__option-name-wrap">
-              <span class="model-select__unconfigured-text">{{ placeholder || t('common.notConfigured', '未配置') }}</span>
-            </span>
-            <span v-if="!modelValue" class="model-select__check">✓</span>
-          </button>
           <template v-if="modelsForDisplayProvider.length">
             <button
               v-for="m in modelsForDisplayProvider"
@@ -333,13 +321,9 @@ onBeforeUnmount(() => {
   max-width: 480px;
   border: 1px solid var(--panel-border);
   border-radius: 12px;
-  background: color-mix(in srgb, var(--panel-bg) 96%, var(--surface-soft) 4%);
-  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.14);
+  background: var(--surface-popup);
+  box-shadow: var(--shadow-popup);
   overflow: hidden;
-}
-
-:root[data-theme='light'] .model-select__dropdown {
-  background: #ffffff;
 }
 
 .model-select__panel {
@@ -503,18 +487,6 @@ onBeforeUnmount(() => {
   stroke-width: 2;
   stroke-linecap: round;
   fill: none;
-}
-
-.model-select__option--unconfigured {
-  color: var(--muted);
-  font-style: italic;
-  border-bottom: 1px dashed color-mix(in srgb, var(--panel-border) 80%, transparent);
-  margin-bottom: 3px;
-}
-
-.model-select__option--unconfigured.is-selected {
-  color: var(--text-strong);
-  font-style: normal;
 }
 
 .model-select__empty {
