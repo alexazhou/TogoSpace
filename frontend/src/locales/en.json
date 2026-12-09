@@ -103,9 +103,10 @@
   },
   "agent": {
     "avatarSectionTitle": "Avatar",
+    "avatarPickerTitle": "Choose avatar",
     "avatarDefaultHint": "Not set — assigned from the name (index {index})",
     "avatarSelectedHint": "Avatar {index} selected",
-    "avatarUseDefault": "Use default",
+    "avatarUseDefault": "Restore default",
     "avatarItemTitle": "Avatar {index}",
     "avatarSaved": "Avatar updated",
     "avatarNewMemberHint": "Save the member first, then you can pick an avatar",

@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import MemberEditorDialog from '../MemberEditorDialog.vue';
 import i18n from '../../../i18n';
@@ -74,12 +74,30 @@ describe('MemberEditorDialog 头像（#517 / #518 字符串引用，团队管理
     );
   });
 
+  afterEach(() => {
+    document.body.innerHTML = '';
+  });
+
+  async function openAvatarPopup(wrapper: ReturnType<typeof mountDialog>): Promise<void> {
+    if (!wrapper.find('.avatar-picker__popup').exists()) {
+      await wrapper.find('.avatar-picker__trigger').trigger('click');
+    }
+  }
+
+  async function clickAvatarItem(wrapper: ReturnType<typeof mountDialog>, index: number): Promise<void> {
+    await openAvatarPopup(wrapper);
+    await wrapper.find(`.avatar-picker__popup [data-avatar-index="${index}"]`).trigger('click');
+    await flushPromises();
+  }
+
   it('打开时读该 Agent 的详情，选择器落在已存引用上', async () => {
     const wrapper = mountDialog();
     await flushPromises();
 
     expect(getAgentDetailMock).toHaveBeenCalledWith(5);
     expect(wrapper.find('.avatar-picker').exists()).toBe(true);
+    await openAvatarPopup(wrapper);
+    expect(wrapper.find('.avatar-picker__current-text').text()).toContain('57');
     expect(wrapper.find('.avatar-picker__item.is-selected').attributes('data-avatar-index')).toBe('57');
   });
 
@@ -87,6 +105,7 @@ describe('MemberEditorDialog 头像（#517 / #518 字符串引用，团队管理
     getAgentDetailMock.mockResolvedValue(detail(null));
     const wrapper = mountDialog();
     await flushPromises();
+    await openAvatarPopup(wrapper);
     expect(wrapper.find('.avatar-picker__current-text').text()).toContain('未设置');
   });
 
@@ -94,26 +113,28 @@ describe('MemberEditorDialog 头像（#517 / #518 字符串引用，团队管理
     const wrapper = mountDialog();
     await flushPromises();
 
-    await wrapper.find('[data-avatar-index="3"]').trigger('click');
-    await flushPromises();
+    await clickAvatarItem(wrapper, 3);
 
     expect(updateAgentPropertiesMock).toHaveBeenCalledTimes(1);
     expect(updateAgentPropertiesMock.mock.calls[0]).toEqual([5, { avatar: 'builtin:003' }]);
     expect(successToastMock).toHaveBeenCalled();
     // 关键：不 emit save —— 不是走草稿树那条路
     expect(wrapper.emitted('save')).toBeUndefined();
-    expect(wrapper.find('.avatar-picker__item.is-selected').attributes('data-avatar-index')).toBe('3');
+    await openAvatarPopup(wrapper);
+    expect(wrapper.find('.avatar-picker__current-text').text()).toContain('3');
   });
 
-  it('点「用默认」⇒ 提交 avatar: null 清除设置', async () => {
+  it('点「恢复默认」⇒ 提交 avatar: null 清除设置', async () => {
     const wrapper = mountDialog();
     await flushPromises();
 
+    await openAvatarPopup(wrapper);
     await wrapper.find('.avatar-picker__default-btn').trigger('click');
     await flushPromises();
 
     expect(updateAgentPropertiesMock.mock.calls[0]).toEqual([5, { avatar: null }]);
-    expect(wrapper.findAll('.avatar-picker__item.is-selected')).toHaveLength(0);
+    await openAvatarPopup(wrapper);
+    expect(wrapper.find('.avatar-picker__current-text').text()).toContain('未设置');
   });
 
   it('保存失败时回滚到原值（不能让界面显示一个没写进库的头像）', async () => {
@@ -122,10 +143,10 @@ describe('MemberEditorDialog 头像（#517 / #518 字符串引用，团队管理
     const wrapper = mountDialog();
     await flushPromises();
 
-    await wrapper.find('[data-avatar-index="3"]').trigger('click');
-    await flushPromises();
+    await clickAvatarItem(wrapper, 3);
 
-    expect(wrapper.find('.avatar-picker__item.is-selected').attributes('data-avatar-index')).toBe('57');
+    await openAvatarPopup(wrapper);
+    expect(wrapper.find('.avatar-picker__current-text').text()).toContain('57');
     expect(successToastMock).not.toHaveBeenCalled();
     expect(consoleError).toHaveBeenCalled();
     consoleError.mockRestore();
@@ -139,8 +160,9 @@ describe('MemberEditorDialog 头像（#517 / #518 字符串引用，团队管理
     expect(wrapper.find('.avatar-picker').classes()).toContain('is-disabled');
     expect(wrapper.text()).toContain('先保存成员');
 
-    await wrapper.find('[data-avatar-index="3"]').trigger('click');
+    await wrapper.find('.avatar-picker__trigger').trigger('click');
     await flushPromises();
+    expect(wrapper.find('.avatar-picker__popup').exists()).toBe(false);
     expect(updateAgentPropertiesMock).not.toHaveBeenCalled();
   });
 
@@ -148,8 +170,9 @@ describe('MemberEditorDialog 头像（#517 / #518 字符串引用，团队管理
     const wrapper = mountDialog({ editable: false });
     await flushPromises();
 
-    await wrapper.find('[data-avatar-index="3"]').trigger('click');
+    await wrapper.find('.avatar-picker__trigger').trigger('click');
     await flushPromises();
+    expect(wrapper.find('.avatar-picker__popup').exists()).toBe(false);
     expect(updateAgentPropertiesMock).not.toHaveBeenCalled();
   });
 });

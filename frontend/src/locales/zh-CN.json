@@ -103,9 +103,10 @@
   },
   "agent": {
     "avatarSectionTitle": "头像",
+    "avatarPickerTitle": "选择头像",
     "avatarDefaultHint": "未设置，按名字自动分配（{index}）",
     "avatarSelectedHint": "已选择头像 {index}",
-    "avatarUseDefault": "用默认",
+    "avatarUseDefault": "恢复默认",
     "avatarItemTitle": "头像 {index}",
     "avatarSaved": "头像已更新",
     "avatarNewMemberHint": "先保存成员后才能设置头像",

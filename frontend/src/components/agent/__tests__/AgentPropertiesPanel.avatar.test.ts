@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import AgentPropertiesPanel from '../AgentPropertiesPanel.vue';
 import i18n from '../../../i18n';
@@ -36,16 +36,33 @@ function createAgent(overrides: Partial<AgentDetail> = {}): AgentDetail {
   };
 }
 
+let lastWrapper: ReturnType<typeof mount> | null = null;
+
 function mountPanel(agent: AgentDetail) {
-  return mount(AgentPropertiesPanel, {
+  lastWrapper?.unmount();
+  lastWrapper = mount(AgentPropertiesPanel, {
     props: { agentId: agent.id ?? null, initialAgent: agent, roleTemplateName: null },
     global: { plugins: [i18n] },
+    attachTo: document.body,
   });
+  return lastWrapper as ReturnType<typeof mount<typeof AgentPropertiesPanel>>;
 }
 
 const saveButton = (wrapper: ReturnType<typeof mountPanel>) => wrapper.find('.save-button');
-const avatarItem = (wrapper: ReturnType<typeof mountPanel>, index: number) =>
-  wrapper.find(`[data-avatar-index="${index}"]`);
+
+async function openAvatarPopup(wrapper: ReturnType<typeof mountPanel>): Promise<void> {
+  if (!document.body.querySelector('.avatar-picker__popup')) {
+    await wrapper.find('.avatar-picker__trigger').trigger('click');
+  }
+}
+
+async function clickAvatarItem(wrapper: ReturnType<typeof mountPanel>, index: number): Promise<void> {
+  await openAvatarPopup(wrapper);
+  const item = document.body.querySelector(`.avatar-picker__popup [data-avatar-index="${index}"]`) as HTMLElement | null;
+  expect(item).not.toBeNull();
+  item!.click();
+  await flushPromises();
+}
 
 describe('AgentPropertiesPanel 头像（#517 / #518 字符串引用）', () => {
   beforeEach(() => {
@@ -56,17 +73,25 @@ describe('AgentPropertiesPanel 头像（#517 / #518 字符串引用）', () => {
     );
   });
 
+  afterEach(() => {
+    lastWrapper?.unmount();
+    lastWrapper = null;
+    document.body.innerHTML = '';
+  });
+
   it('已有头像段，且用的是统一的选择器控件', async () => {
     const wrapper = mountPanel(createAgent());
     await flushPromises();
     expect(wrapper.find('.avatar-picker').exists()).toBe(true);
-    expect(wrapper.findAll('[data-avatar-index]')).toHaveLength(116);
+    await openAvatarPopup(wrapper);
+    expect(document.body.querySelectorAll('.avatar-picker__popup [data-avatar-index]')).toHaveLength(116);
   });
 
   it('avatar 为 null 时选择器显示「未设置」，无改动 ⇒ 保存按钮禁用', async () => {
     const wrapper = mountPanel(createAgent({ avatar: null }));
     await flushPromises();
-    expect(wrapper.find('.avatar-picker__current-text').text()).toContain('未设置');
+    await openAvatarPopup(wrapper);
+    expect(document.body.querySelector('.avatar-picker__current-text')?.textContent).toContain('未设置');
     expect(saveButton(wrapper).attributes('disabled')).toBeDefined();
   });
 
@@ -74,8 +99,7 @@ describe('AgentPropertiesPanel 头像（#517 / #518 字符串引用）', () => {
     const wrapper = mountPanel(createAgent({ avatar: null }));
     await flushPromises();
 
-    await avatarItem(wrapper, 57).trigger('click');
-    await flushPromises();
+    await clickAvatarItem(wrapper, 57);
 
     // 改动被识别出来（保存按钮解禁），说明头像进了 hasChanges，不是「只改 UI 不提交」
     expect(saveButton(wrapper).attributes('disabled')).toBeUndefined();
@@ -89,13 +113,14 @@ describe('AgentPropertiesPanel 头像（#517 / #518 字符串引用）', () => {
     expect(wrapper.emitted('saved')).toHaveLength(1);
   });
 
-  it('已设置时点「用默认」⇒ 提交 avatar: null（清除，不是空串）', async () => {
+  it('已设置时点「恢复默认」⇒ 提交 avatar: null（清除，不是空串）', async () => {
     const wrapper = mountPanel(createAgent({ avatar: 'builtin:057' }));
     await flushPromises();
 
-    expect(wrapper.find('.avatar-picker__item.is-selected').attributes('data-avatar-index')).toBe('57');
+    await openAvatarPopup(wrapper);
+    expect(document.body.querySelector('.avatar-picker__item.is-selected')?.getAttribute('data-avatar-index')).toBe('57');
 
-    await wrapper.find('.avatar-picker__default-btn').trigger('click');
+    (document.body.querySelector('.avatar-picker__default-btn') as HTMLElement).click();
     await flushPromises();
     expect(saveButton(wrapper).attributes('disabled')).toBeUndefined();
 
@@ -120,29 +145,33 @@ describe('AgentPropertiesPanel 头像（#517 / #518 字符串引用）', () => {
     const wrapper = mountPanel(createAgent({ avatar: 'builtin:057' }));
     await flushPromises();
 
-    await avatarItem(wrapper, 3).trigger('click');
-    await flushPromises();
-    expect(wrapper.find('.avatar-picker__item.is-selected').attributes('data-avatar-index')).toBe('3');
+    await clickAvatarItem(wrapper, 3);
+    await openAvatarPopup(wrapper);
+    expect(document.body.querySelector('.avatar-picker__current-text')?.textContent).toContain('3');
 
     const cancel = wrapper.findAll('button').find((btn) => btn.text() === i18n.global.t('common.cancel'));
     expect(cancel).toBeDefined();
     await cancel!.trigger('click');
     await flushPromises();
 
-    expect(wrapper.find('.avatar-picker__item.is-selected').attributes('data-avatar-index')).toBe('57');
+    await openAvatarPopup(wrapper);
+    expect(document.body.querySelector('.avatar-picker__current-text')?.textContent).toContain('57');
+    expect(document.body.querySelector('.avatar-picker__item.is-selected')?.getAttribute('data-avatar-index')).toBe('57');
     expect(saveButton(wrapper).attributes('disabled')).toBeDefined();
   });
 
   it('切换到另一个 Agent 时选择器跟随新 Agent 的值', async () => {
     const wrapper = mountPanel(createAgent({ avatar: 'builtin:057' }));
     await flushPromises();
-    expect(wrapper.find('.avatar-picker__item.is-selected').attributes('data-avatar-index')).toBe('57');
+    await openAvatarPopup(wrapper);
+    expect(document.body.querySelector('.avatar-picker__current-text')?.textContent).toContain('57');
 
     await wrapper.setProps({ agentId: 6, initialAgent: createAgent({ id: 6, name: 'Bob', avatar: null }) });
     await flushPromises();
 
-    expect(wrapper.find('.avatar-picker__current-text').text()).toContain('未设置');
-    expect(wrapper.findAll('.avatar-picker__item.is-selected')).toHaveLength(0);
+    await openAvatarPopup(wrapper);
+    expect(document.body.querySelector('.avatar-picker__current-text')?.textContent).toContain('未设置');
+    expect(document.body.querySelectorAll('.avatar-picker__item.is-selected')).toHaveLength(0);
     expect(saveButton(wrapper).attributes('disabled')).toBeDefined();
   });
 
@@ -151,7 +180,8 @@ describe('AgentPropertiesPanel 头像（#517 / #518 字符串引用）', () => {
     await flushPromises();
 
     // 归一后与 ref 相等 ⇒ 无改动
-    expect(wrapper.find('.avatar-picker__item.is-selected').attributes('data-avatar-index')).toBe('57');
+    await openAvatarPopup(wrapper);
+    expect(document.body.querySelector('.avatar-picker__item.is-selected')?.getAttribute('data-avatar-index')).toBe('57');
     expect(saveButton(wrapper).attributes('disabled')).toBeDefined();
   });
 });

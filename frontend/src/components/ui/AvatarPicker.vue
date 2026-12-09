@@ -14,9 +14,14 @@
  * 本控件只负责挑**内置素材**；`user:` / `url:` 之类未来形态若实现了，入口不外乎
  * 「再加一个 Tab」，不会影响这里的 `modelValue` 契约（它本来就是通用引用）。
  */
-import { computed, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch, type CSSProperties } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { avatarIndexFromRef, buildBuiltinAvatarRef, getEffectiveAvatarIndex, listAvatarUrls } from '../../avatar';
+
+const POPUP_WIDTH = 292;
+const POPUP_ESTIMATED_HEIGHT = 264;
+const POPUP_GAP = 6;
+const VIEWPORT_MARGIN = 8;
 
 const props = withDefaults(defineProps<{
   /** 当前选中的头像引用（`builtin:NNN`）；`null` = 未设置（沿用名字哈希）。 */
@@ -54,12 +59,75 @@ const effectiveIndex = computed(() => selectedIndex.value ?? defaultIndex.value)
 
 const usingDefault = computed(() => selectedIndex.value === null);
 
-/**
- * 只看当前这一个 Agent：列表每次切换 Agent 要重置滚动位置，否则会停在上一位的浏览位置。
- */
+const rootRef = ref<HTMLElement | null>(null);
+const triggerRef = ref<HTMLElement | null>(null);
+const popupRef = ref<HTMLElement | null>(null);
 const gridRef = ref<HTMLElement | null>(null);
+
+const open = ref(false);
+const popupStyle = ref<CSSProperties>({});
+
+function updatePopupPosition(): void {
+  const trigger = triggerRef.value;
+  if (!trigger || typeof window === 'undefined') {
+    return;
+  }
+  const rect = trigger.getBoundingClientRect();
+  const width = Math.min(POPUP_WIDTH, Math.max(220, window.innerWidth - VIEWPORT_MARGIN * 2));
+  const left = Math.max(VIEWPORT_MARGIN, Math.min(rect.left, window.innerWidth - width - VIEWPORT_MARGIN));
+
+  const spaceBelow = window.innerHeight - rect.bottom - POPUP_GAP - VIEWPORT_MARGIN;
+  const spaceAbove = rect.top - POPUP_GAP - VIEWPORT_MARGIN;
+  const placeAbove = spaceBelow < POPUP_ESTIMATED_HEIGHT && spaceAbove > spaceBelow;
+
+  popupStyle.value = placeAbove
+    ? {
+        position: 'fixed',
+        left: `${left}px`,
+        bottom: `${window.innerHeight - rect.top + POPUP_GAP}px`,
+        width: `${width}px`,
+      }
+    : {
+        position: 'fixed',
+        left: `${left}px`,
+        top: `${rect.bottom + POPUP_GAP}px`,
+        width: `${width}px`,
+      };
+}
+
+function openPopup(): void {
+  if (props.disabled) {
+    return;
+  }
+  open.value = true;
+  updatePopupPosition();
+  void nextTick(() => {
+    updatePopupPosition();
+    gridRef.value?.scrollTo?.({ top: 0 });
+  });
+}
+
+function closePopup(): void {
+  open.value = false;
+}
+
+function togglePopup(): void {
+  if (open.value) {
+    closePopup();
+  } else {
+    openPopup();
+  }
+}
+
 watch(() => props.agentName, () => {
+  closePopup();
   gridRef.value?.scrollTo?.({ top: 0 });
+});
+
+watch(() => props.disabled, (disabled) => {
+  if (disabled) {
+    closePopup();
+  }
 });
 
 function select(index: number): void {
@@ -69,6 +137,7 @@ function select(index: number): void {
   // 对外emit的是**引用串**（`builtin:057`），不是裸编号：调用方拿到的就是写库形态，
   // 不需要各自再拼一次前缀（拼法只有 `avatarRef.ts` 一处定义）。
   emit('update:modelValue', buildBuiltinAvatarRef(index));
+  closePopup();
 }
 
 function useDefault(): void {
@@ -76,55 +145,134 @@ function useDefault(): void {
     return;
   }
   emit('update:modelValue', null);
+  closePopup();
 }
+
+function handleDocumentPointerDown(event: PointerEvent): void {
+  if (!open.value) return;
+  const target = event.target;
+  if (!(target instanceof Node)) return;
+  const inRoot = rootRef.value?.contains(target);
+  const inPopup = popupRef.value?.contains(target);
+  if (!inRoot && !inPopup) {
+    closePopup();
+  }
+}
+
+function handleEscape(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && open.value) {
+    event.stopPropagation();
+    closePopup();
+  }
+}
+
+function handleViewportChange(): void {
+  if (open.value) {
+    updatePopupPosition();
+  }
+}
+
+onMounted(() => {
+  document.addEventListener('pointerdown', handleDocumentPointerDown);
+  document.addEventListener('keydown', handleEscape, true);
+  window.addEventListener('resize', handleViewportChange);
+  window.addEventListener('scroll', handleViewportChange, true);
+});
+
+onBeforeUnmount(() => {
+  document.removeEventListener('pointerdown', handleDocumentPointerDown);
+  document.removeEventListener('keydown', handleEscape, true);
+  window.removeEventListener('resize', handleViewportChange);
+  window.removeEventListener('scroll', handleViewportChange, true);
+});
 </script>
 
 <template>
-  <div class="avatar-picker" :class="{ 'is-disabled': disabled }">
+  <div ref="rootRef" class="avatar-picker" :class="{ 'is-disabled': disabled, 'is-open': open }">
     <div class="avatar-picker__header">
-      <span class="avatar-picker__current">
-        <img class="avatar-picker__current-img" :src="`/avatars/${String(effectiveIndex).padStart(3, '0')}.png`" alt="" />
-        <span class="avatar-picker__current-text">
-          {{ usingDefault ? t('agent.avatarDefaultHint', { index: effectiveIndex }) : t('agent.avatarSelectedHint', { index: effectiveIndex }) }}
-        </span>
-      </span>
+      <img
+        class="avatar-picker__current-img"
+        :src="`/avatars/${String(effectiveIndex).padStart(3, '0')}.png`"
+        alt=""
+        @click="togglePopup"
+      />
       <button
+        ref="triggerRef"
         type="button"
-        class="avatar-picker__default-btn"
-        :class="{ 'is-active': usingDefault }"
+        class="avatar-picker__trigger"
         :disabled="disabled"
-        @click="useDefault"
+        :aria-expanded="open"
+        aria-haspopup="dialog"
+        @click="togglePopup"
       >
-        {{ t('agent.avatarUseDefault') }}
+        {{ t('common.edit') }}
       </button>
     </div>
 
-    <div ref="gridRef" class="avatar-picker__grid">
-      <button
-        v-for="item in avatars"
-        :key="item.index"
-        type="button"
-        class="avatar-picker__item"
-        :class="{
-          'is-selected': !usingDefault && item.index === effectiveIndex,
-          'is-default': usingDefault && item.index === effectiveIndex,
-        }"
-        :disabled="disabled"
-        :title="t('agent.avatarItemTitle', { index: item.index })"
-        :data-avatar-index="item.index"
-        @click="select(item.index)"
+    <Teleport to="body">
+      <div
+        v-if="open"
+        ref="popupRef"
+        class="avatar-picker__popup"
+        role="dialog"
+        :aria-label="t('agent.avatarPickerTitle')"
+        :style="popupStyle"
       >
-        <img :src="item.url" :alt="t('agent.avatarItemTitle', { index: item.index })" loading="lazy" />
-      </button>
-    </div>
+        <div class="avatar-picker__popup-head">
+          <span class="avatar-picker__popup-title">{{ t('agent.avatarPickerTitle') }}</span>
+          <div class="avatar-picker__popup-actions">
+            <button
+              type="button"
+              class="avatar-picker__default-btn"
+              :class="{ 'is-active': usingDefault }"
+              :disabled="disabled"
+              @click="useDefault"
+            >
+              {{ t('agent.avatarUseDefault') }}
+            </button>
+            <button
+              type="button"
+              class="avatar-picker__popup-close"
+              :aria-label="t('common.close')"
+              @click="closePopup"
+            >
+              ×
+            </button>
+          </div>
+        </div>
+
+        <div class="avatar-picker__current-text">
+          {{ usingDefault ? t('agent.avatarDefaultHint', { index: effectiveIndex }) : t('agent.avatarSelectedHint', { index: effectiveIndex }) }}
+        </div>
+
+        <div ref="gridRef" class="avatar-picker__grid">
+          <button
+            v-for="item in avatars"
+            :key="item.index"
+            type="button"
+            class="avatar-picker__item"
+            :class="{
+              'is-selected': !usingDefault && item.index === effectiveIndex,
+              'is-default': usingDefault && item.index === effectiveIndex,
+            }"
+            :disabled="disabled"
+            :title="t('agent.avatarItemTitle', { index: item.index })"
+            :data-avatar-index="item.index"
+            @click="select(item.index)"
+          >
+            <img :src="item.url" :alt="t('agent.avatarItemTitle', { index: item.index })" loading="lazy" />
+          </button>
+        </div>
+      </div>
+    </Teleport>
   </div>
 </template>
 
 <style scoped>
 .avatar-picker {
-  display: flex;
+  display: inline-flex;
   flex-direction: column;
-  gap: 10px;
+  align-items: flex-start;
 }
 
 .avatar-picker.is-disabled {
@@ -132,34 +280,61 @@ function useDefault(): void {
 }
 
 .avatar-picker__header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.avatar-picker__current {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  min-width: 0;
+  gap: 10px;
 }
 
 .avatar-picker__current-img {
-  width: 28px;
-  height: 28px;
+  width: 34px;
+  height: 34px;
+  flex: 0 0 auto;
   border-radius: 50%;
   border: 1px solid var(--panel-border);
   background: var(--panel-bg);
   object-fit: cover;
+  cursor: pointer;
+}
+
+.avatar-picker.is-disabled .avatar-picker__current-img {
+  cursor: not-allowed;
+}
+
+.avatar-picker__trigger {
+  flex: 0 0 auto;
+  border: 1px solid var(--panel-border);
+  background: var(--panel-bg);
+  color: var(--text-strong);
+  border-radius: 8px;
+  padding: 5px 11px;
+  font-size: 0.74rem;
+  cursor: pointer;
+  transition: border-color 0.15s ease;
+}
+
+.avatar-picker__trigger:hover:not(:disabled),
+.avatar-picker__trigger:focus-visible:not(:disabled),
+.avatar-picker.is-open .avatar-picker__trigger {
+  border-color: var(--focus-border, var(--accent, #6b8afd));
+}
+
+.avatar-picker__trigger:disabled {
+  cursor: not-allowed;
 }
 
 .avatar-picker__current-text {
   font-size: 0.72rem;
   color: var(--muted);
+  padding: 0 2px;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.avatar-picker__popup-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .avatar-picker__default-btn {
@@ -167,10 +342,14 @@ function useDefault(): void {
   border: 1px solid var(--panel-border);
   background: var(--panel-bg);
   color: var(--text-strong);
-  border-radius: 8px;
-  padding: 4px 10px;
+  border-radius: 6px;
+  padding: 3px 8px;
   font-size: 0.7rem;
   cursor: pointer;
+}
+
+.avatar-picker__default-btn:disabled {
+  cursor: not-allowed;
 }
 
 .avatar-picker__default-btn.is-active {
@@ -178,11 +357,63 @@ function useDefault(): void {
   color: var(--accent, #6b8afd);
 }
 
+.avatar-picker__popup {
+  position: fixed;
+  z-index: 9999;
+  padding: 10px;
+  border: 1px solid var(--panel-border);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--panel-bg) 96%, var(--surface-soft) 4%);
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+:root[data-theme='light'] .avatar-picker__popup {
+  background: #ffffff;
+  box-shadow: 0 10px 26px rgba(15, 23, 42, 0.14);
+}
+
+.avatar-picker__popup-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.avatar-picker__popup-title {
+  font-size: 0.74rem;
+  font-weight: 600;
+  color: var(--text-strong);
+}
+
+.avatar-picker__popup-close {
+  width: 22px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.avatar-picker__popup-close:hover {
+  background: var(--surface-soft, rgba(255, 255, 255, 0.08));
+  color: var(--text-strong);
+}
+
 .avatar-picker__grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+  grid-template-columns: repeat(6, 1fr);
   gap: 6px;
-  max-height: 240px;
+  max-height: 212px;
   overflow-y: auto;
   padding: 2px;
 }
