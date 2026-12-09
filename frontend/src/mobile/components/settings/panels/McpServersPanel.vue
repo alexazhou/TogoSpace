@@ -17,7 +17,7 @@
  * 形态差异：编辑器模态 → 面板内一层表单视图；确认框 → 内联二次确认；`InfoTooltip` → 常显说明小字
  * （手机没有 hover）。
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
   deleteMcpServer,
@@ -31,6 +31,7 @@ import SettingsToggle from '../SettingsToggle.vue';
 
 const emit = defineEmits<{
   notify: [message: string, tone?: 'error'];
+  subpageTitle: [title: string];
 }>();
 
 const { t } = useI18n();
@@ -55,6 +56,60 @@ const showFullCredentials = ref(false);
 const pendingDeleteName = ref<string | null>(null);
 
 const view = ref<{ kind: 'list' } | { kind: 'form'; entry: McpServerEntry | null }>({ kind: 'list' });
+const formSubView = ref<'main' | 'kind' | 'protocol'>('main');
+
+const currentSubpageTitle = computed(() => {
+  if (view.value.kind !== 'form') {
+    return '';
+  }
+  if (formSubView.value === 'kind') {
+    return t('settings.mcpServers.mcpServersKind');
+  }
+  if (formSubView.value === 'protocol') {
+    return t('settings.mcpServers.mcpServersProtocol');
+  }
+  return view.value.entry ? view.value.entry.name : t('settings.mcpServers.mcpServersAdd');
+});
+
+watch(currentSubpageTitle, (title) => {
+  emit('subpageTitle', title);
+}, { immediate: true });
+
+function handleBack(): boolean {
+  if (view.value.kind === 'list') {
+    return false;
+  }
+  if (formSubView.value !== 'main') {
+    formSubView.value = 'main';
+    return true;
+  }
+  view.value = { kind: 'list' };
+  pendingDeleteName.value = null;
+  return true;
+}
+
+const currentKindLabel = computed(() => {
+  const found = KIND_CHOICES.value.find((item) => item.value === form.value.kind);
+  return found ? found.label : form.value.kind;
+});
+
+const currentProtocolLabel = computed(() => {
+  const found = PROTOCOL_CHOICES.value.find((item) => item.value === form.value.protocol);
+  return found ? found.label : form.value.protocol;
+});
+
+function selectKind(nextKind: string): void {
+  form.value.kind = nextKind;
+  onKindChange();
+  formSubView.value = 'main';
+}
+
+function selectProtocol(nextProtocol: string): void {
+  form.value.protocol = nextProtocol;
+  formSubView.value = 'main';
+}
+
+defineExpose({ handleBack });
 
 const form = ref({
   name: '',
@@ -270,6 +325,8 @@ async function confirmDelete(): Promise<void> {
   try {
     await deleteMcpServer(name);
     emit('notify', t('settings.mcpServers.mcpServersDeleted'));
+    formSubView.value = 'main';
+    view.value = { kind: 'list' };
     await load();
   } catch (error) {
     console.error('[mobile][settings] delete mcp server failed', error);
@@ -286,13 +343,56 @@ onMounted(() => {
   <div class="mx-stack">
     <!-- ═══ 新增 / 编辑表单 ═══ -->
     <template v-if="view.kind === 'form'">
-      <SettingsSection :title="isCreating ? t('settings.mcpServers.mcpServersFormEyebrowCreate') : t('settings.mcpServers.mcpServersName')">
+      <!-- 类型单选子菜单 -->
+      <template v-if="formSubView === 'kind'">
+        <SettingsSection :title="t('settings.mcpServers.mcpServersKind')">
+          <div class="mx-panel-block" role="radiogroup">
+            <button
+              v-for="choice in KIND_CHOICES"
+              :key="choice.value"
+              type="button"
+              class="mx-menu-row"
+              role="radio"
+              :aria-checked="form.kind === choice.value"
+              :data-test="`kind-option-${choice.value}`"
+              @click="selectKind(choice.value)"
+            >
+              <span class="mx-menu-row__label">{{ choice.label }}</span>
+              <span v-if="form.kind === choice.value" class="mx-picker-check" aria-hidden="true">✓</span>
+            </button>
+          </div>
+        </SettingsSection>
+      </template>
+
+      <!-- 传输方式单选子菜单 -->
+      <template v-else-if="formSubView === 'protocol'">
+        <SettingsSection :title="t('settings.mcpServers.mcpServersProtocol')">
+          <div class="mx-panel-block" role="radiogroup">
+            <button
+              v-for="choice in PROTOCOL_CHOICES"
+              :key="choice.value"
+              type="button"
+              class="mx-menu-row"
+              role="radio"
+              :aria-checked="form.protocol === choice.value"
+              :data-test="`protocol-option-${choice.value}`"
+              @click="selectProtocol(choice.value)"
+            >
+              <span class="mx-menu-row__label">{{ choice.label }}</span>
+              <span v-if="form.protocol === choice.value" class="mx-picker-check" aria-hidden="true">✓</span>
+            </button>
+          </div>
+        </SettingsSection>
+      </template>
+
+      <template v-else>
+      <SettingsSection :hint="targetHint">
         <div class="mx-panel-block">
-          <label class="mx-field">
-            <span class="mx-field__label">{{ t('settings.mcpServers.mcpServersName') }}</span>
+          <label class="mx-kv-row">
+            <span class="mx-kv-row__label">{{ t('settings.mcpServers.mcpServersName') }}</span>
             <input
               v-model="form.name"
-              class="mx-input"
+              class="mx-kv-row__input"
               data-test="form-name"
               type="text"
               spellcheck="false"
@@ -300,86 +400,123 @@ onMounted(() => {
             />
           </label>
 
-          <label class="mx-field">
-            <span class="mx-field__label">{{ t('settings.mcpServers.mcpServersKind') }}</span>
-            <select v-model="form.kind" class="mx-select" data-test="form-kind" @change="onKindChange">
-              <option v-for="choice in KIND_CHOICES" :key="choice.value" :value="choice.value">
-                {{ choice.label }}
-              </option>
-            </select>
+          <button
+            type="button"
+            class="mx-kv-row mx-kv-row--link"
+            data-test="form-kind"
+            @click="formSubView = 'kind'"
+          >
+            <span class="mx-kv-row__label">{{ t('settings.mcpServers.mcpServersKind') }}</span>
+            <span class="mx-kv-row__right">
+              <span class="mx-kv-row__value">{{ currentKindLabel }}</span>
+              <span class="mx-kv-row__chevron" aria-hidden="true">›</span>
+            </span>
+          </button>
+
+          <button
+            v-if="isMcpKind"
+            type="button"
+            class="mx-kv-row mx-kv-row--link"
+            data-test="form-protocol"
+            @click="formSubView = 'protocol'"
+          >
+            <span class="mx-kv-row__label">{{ t('settings.mcpServers.mcpServersProtocol') }}</span>
+            <span class="mx-kv-row__right">
+              <span class="mx-kv-row__value">{{ currentProtocolLabel }}</span>
+              <span class="mx-kv-row__chevron" aria-hidden="true">›</span>
+            </span>
+          </button>
+
+          <label class="mx-kv-row">
+            <span class="mx-kv-row__label">{{ t('settings.mcpServers.mcpServersTarget') }}</span>
+            <input v-model="form.target" class="mx-kv-row__input" data-test="form-target" type="text" spellcheck="false" />
           </label>
 
-          <label v-if="isMcpKind" class="mx-field">
-            <span class="mx-field__label">{{ t('settings.mcpServers.mcpServersProtocol') }}</span>
-            <select v-model="form.protocol" class="mx-select" data-test="form-protocol">
-              <option v-for="choice in PROTOCOL_CHOICES" :key="choice.value" :value="choice.value">
-                {{ choice.label }}
-              </option>
-            </select>
-          </label>
-
-          <label class="mx-field">
-            <span class="mx-field__label">{{ t('settings.mcpServers.mcpServersTarget') }}</span>
-            <input v-model="form.target" class="mx-input" data-test="form-target" type="text" spellcheck="false" />
-            <!-- PC 是 hover 的 InfoTooltip；手机没有 hover，改成常显说明 -->
-            <span class="mx-panel-line__note">{{ targetHint }}</span>
-          </label>
-
-          <label class="mx-field">
-            <span class="mx-field__label">{{ t('settings.mcpServers.mcpServersNoteLabel') }}</span>
-            <input v-model="form.note" class="mx-input" type="text" />
+          <label class="mx-kv-row">
+            <span class="mx-kv-row__label">{{ t('settings.mcpServers.mcpServersNoteLabel') }}</span>
+            <input v-model="form.note" class="mx-kv-row__input" type="text" />
           </label>
         </div>
       </SettingsSection>
 
       <SettingsSection :title="credentialLayer === 'env' ? t('settings.mcpServers.mcpServersEnvTitle') : t('settings.mcpServers.mcpServersCredentials')">
         <div class="mx-panel-block">
-          <div v-for="(row, index) in credentialLayer === 'env' ? env : headers" :key="index" class="mx-inline-row">
+          <div class="mx-panel-line">
+            <div class="mx-panel-line__text">
+              <span class="mx-panel-line__label">{{ t('settings.mcpServers.mcpServersShowCredentials') }}</span>
+            </div>
+            <SettingsToggle
+              :model-value="showFullCredentials"
+              :label="t('settings.mcpServers.mcpServersShowCredentials')"
+              data-test="show-full-credentials"
+              @update:model-value="showFullCredentials = $event"
+            />
+          </div>
+          <div v-for="(row, index) in credentialLayer === 'env' ? env : headers" :key="index" class="mx-kv-row mx-mcp-cred-row">
             <input
               v-model="row.key"
-              class="mx-input"
+              class="mx-kv-row__input mx-kv-row__input--left"
               type="text"
               :placeholder="credentialLayer === 'env' ? t('settings.mcpServers.mcpServersEnvKeyLabel') : t('settings.mcpServers.mcpServersHeaderKeyLabel')"
             />
             <input
               v-model="row.value"
-              class="mx-input"
-              type="text"
+              class="mx-kv-row__input"
+              :type="showFullCredentials ? 'text' : 'password'"
               :placeholder="t('settings.mcpServers.mcpServersValueLabel')"
             />
-            <button type="button" class="mx-btn mx-btn--danger" @click="removeRow(credentialLayer, index)">
+            <button type="button" class="mx-inline-link--danger" @click="removeRow(credentialLayer, index)">
               {{ t('common.delete') }}
             </button>
           </div>
-          <p v-if="!(credentialLayer === 'env' ? env : headers).length" class="mx-panel-line__note">
+          <p v-if="!(credentialLayer === 'env' ? env : headers).length" class="mx-panel-note">
             {{ t('settings.mcpServers.mcpServersCredentialsEmpty') }}
           </p>
-          <div class="mx-panel-actions">
-            <button type="button" class="mx-btn" data-test="add-credential" @click="addRow(credentialLayer)">
-              {{ t('settings.mcpServers.mcpServersCredentialsAdd') }}
-            </button>
-          </div>
+          <button type="button" class="mx-text-action-row" data-test="add-credential" @click="addRow(credentialLayer)">
+            {{ t('settings.mcpServers.mcpServersCredentialsAdd') }}
+          </button>
         </div>
       </SettingsSection>
 
-      <SettingsSection :title="t('settings.mcpServers.mcpServersActions')">
+      <SettingsSection>
         <div class="mx-panel-block">
-          <div class="mx-panel-actions">
-            <button type="button" class="mx-btn" @click="backToList()">
-              {{ t('settings.mcpServers.mcpServersCancel') }}
-            </button>
-            <button
-              type="button"
-              class="mx-btn mx-btn--primary"
-              data-test="form-save"
-              :disabled="!canSave || isSubmitting"
-              @click="handleSave()"
-            >
-              {{ t('settings.mcpServers.mcpServersSave') }}
-            </button>
-          </div>
+          <button
+            type="button"
+            class="mx-cell-action mx-cell-action--primary"
+            data-test="form-save"
+            :disabled="!canSave || isSubmitting"
+            @click="handleSave()"
+          >
+            {{ t('settings.mcpServers.mcpServersSave') }}
+          </button>
+          <button type="button" class="mx-cell-action" @click="backToList()">
+            {{ t('settings.mcpServers.mcpServersCancel') }}
+          </button>
         </div>
       </SettingsSection>
+
+      <!-- 编辑态底部独立危险操作区 -->
+      <SettingsSection v-if="view.kind === 'form' && view.entry !== null">
+        <div class="mx-panel-block">
+          <template v-if="pendingDeleteName === form.name">
+            <p class="mx-panel-note">{{ t('settings.mcpServers.mcpServersDeleteConfirm', { name: form.name }) }}</p>
+            <button type="button" class="mx-cell-action mx-cell-action--danger" data-test="delete-confirm" @click="confirmDelete()">
+              {{ t('common.confirm') }}
+            </button>
+            <button type="button" class="mx-cell-action" @click="pendingDeleteName = null">{{ t('common.cancel') }}</button>
+          </template>
+          <button
+            v-else
+            type="button"
+            class="mx-cell-action mx-cell-action--danger"
+            :data-test="`delete-${form.name}`"
+            @click="pendingDeleteName = form.name"
+          >
+            {{ t('settings.mcpServers.mcpServersDelete') }}
+          </button>
+        </div>
+      </SettingsSection>
+      </template>
     </template>
 
     <!-- ═══ 列表 ═══ -->
@@ -390,9 +527,7 @@ onMounted(() => {
 
           <template v-else-if="loadFailed">
             <p class="mx-inline-error">{{ t('settings.mcpServers.mcpServersLoadFailed') }}</p>
-            <div class="mx-panel-actions">
-              <button type="button" class="mx-btn" @click="load">{{ t('settings.feedback.retry') }}</button>
-            </div>
+            <button type="button" class="mx-cell-action mx-cell-action--primary" @click="load">{{ t('settings.feedback.retry') }}</button>
           </template>
 
           <p v-else-if="!servers.length" class="mx-empty">{{ t('settings.mcpServers.mcpServersEmpty') }}</p>
@@ -400,53 +535,39 @@ onMounted(() => {
           <template v-else>
             <div v-for="entry in servers" :key="entry.name" class="mx-panel-block">
               <div class="mx-panel-line">
-                <div class="mx-panel-line__text">
-                  <span class="mx-panel-line__label">{{ entry.name }}</span>
-                  <span class="mx-panel-line__note">{{ kindLabel(entry) }}</span>
-                  <span class="mx-panel-line__note">{{ entry.target }}</span>
-                  <pre
-                    v-if="(showFullCredentials ? fullCredentials(entry) : maskedCredentials(entry)) !== '—'"
-                    class="mx-pre"
-                  >{{ showFullCredentials ? fullCredentials(entry) : maskedCredentials(entry) }}</pre>
-                </div>
+                <button
+                  type="button"
+                  class="mx-row-nav"
+                  :data-test="`edit-${entry.name}`"
+                  @click="openEdit(entry)"
+                >
+                  <span class="mx-panel-line__text">
+                    <span class="mx-panel-line__label">{{ entry.name }}</span>
+                    <span class="mx-panel-line__note">{{ kindLabel(entry) }}</span>
+                    <span class="mx-panel-line__note">{{ entry.target }}</span>
+                  </span>
+                </button>
                 <SettingsToggle
                   :model-value="entry.enable"
                   :label="entry.name"
                   :data-test="`enable-toggle-${entry.name}`"
                   @update:model-value="toggleEnabled(entry, $event)"
                 />
-              </div>
-              <div class="mx-inline-actions">
-                <button type="button" class="mx-btn" :data-test="`edit-${entry.name}`" @click="openEdit(entry)">
-                  {{ t('settings.mcpServers.mcpServersEdit') }}
-                </button>
-                <template v-if="pendingDeleteName === entry.name">
-                  <button type="button" class="mx-btn mx-btn--danger" data-test="delete-confirm" @click="confirmDelete()">
-                    {{ t('common.confirm') }}
-                  </button>
-                  <button type="button" class="mx-btn" @click="pendingDeleteName = null">{{ t('common.cancel') }}</button>
-                </template>
-                <button v-else type="button" class="mx-btn mx-btn--danger" :data-test="`delete-${entry.name}`" @click="pendingDeleteName = entry.name">
-                  {{ t('settings.mcpServers.mcpServersDelete') }}
+                <button
+                  type="button"
+                  class="mx-chevron-btn"
+                  :aria-label="entry.name"
+                  @click="openEdit(entry)"
+                >
+                  <span class="mx-menu-row__chevron" aria-hidden="true">›</span>
                 </button>
               </div>
-              <!-- 删除确认要把「删哪个」写出来，不靠记忆 -->
-              <p v-if="pendingDeleteName === entry.name" class="mx-inline-error">
-                {{ t('settings.mcpServers.mcpServersDeleteConfirm', { name: entry.name }) }}
-              </p>
             </div>
           </template>
 
-          <label class="mx-check-row">
-            <input v-model="showFullCredentials" type="checkbox" data-test="show-full-credentials" />
-            {{ t('settings.mcpServers.mcpServersShowCredentials') }}
-          </label>
-
-          <div class="mx-panel-actions">
-            <button type="button" class="mx-btn mx-btn--primary" data-test="add-server" @click="openCreate()">
-              {{ t('settings.mcpServers.mcpServersAdd') }}
-            </button>
-          </div>
+          <button type="button" class="mx-text-action-row" data-test="add-server" @click="openCreate()">
+            {{ t('settings.mcpServers.mcpServersAdd') }}
+          </button>
         </div>
       </SettingsSection>
     </template>

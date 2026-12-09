@@ -135,7 +135,7 @@ onMounted(() => {
 
     <template v-else-if="loadError">
       <p class="mx-inline-error">{{ loadError }}</p>
-      <button type="button" class="mx-btn mx-retry" @click="load">
+      <button type="button" class="mx-cell-action mx-cell-action--primary" @click="load">
         {{ t('settings.feedback.retry') }}
       </button>
     </template>

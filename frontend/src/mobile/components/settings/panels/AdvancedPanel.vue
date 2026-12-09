@@ -131,19 +131,17 @@ function openRelease(): void {
         />
       </div>
 
-      <div class="mx-panel-actions">
-        <button type="button" class="mx-btn" :disabled="checking" @click="checkNow">
-          {{ checking ? t('settings.advanced.checking') : t('settings.advanced.checkNow') }}
-        </button>
-        <button
-          v-if="hasUpdate && releaseUrl"
-          type="button"
-          class="mx-btn mx-btn--primary"
-          @click="openRelease"
-        >
-          {{ t('settings.advanced.goToDownload') }}
-        </button>
-      </div>
+      <button type="button" class="mx-cell-action mx-cell-action--primary" :disabled="checking" @click="checkNow">
+        {{ checking ? t('settings.advanced.checking') : t('settings.advanced.checkNow') }}
+      </button>
+      <button
+        v-if="hasUpdate && releaseUrl"
+        type="button"
+        class="mx-cell-action mx-cell-action--primary"
+        @click="openRelease"
+      >
+        {{ t('settings.advanced.goToDownload') }}
+      </button>
     </div>
   </SettingsSection>
 </template>

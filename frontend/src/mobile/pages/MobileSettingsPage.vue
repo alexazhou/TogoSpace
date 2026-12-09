@@ -128,6 +128,10 @@ const panelTitle = computed(() => {
 
 const subPanelTitle = ref('');
 const modelsPanelRef = ref<{ handleBack?: () => boolean } | null>(null);
+const thirdPartyPanelRef = ref<{ handleBack?: () => boolean } | null>(null);
+const mcpPanelRef = ref<{ handleBack?: () => boolean } | null>(null);
+const rolesPanelRef = ref<{ handleBack?: () => boolean } | null>(null);
+const teamsPanelRef = ref<{ handleBack?: () => boolean } | null>(null);
 
 const effectivePanelTitle = computed(() => subPanelTitle.value || panelTitle.value);
 
@@ -143,6 +147,18 @@ function closePanel(): void {
 
 function handleTopBack(): void {
   if (panel.value === 'models' && modelsPanelRef.value?.handleBack?.()) {
+    return;
+  }
+  if (panel.value === 'thirdParty' && thirdPartyPanelRef.value?.handleBack?.()) {
+    return;
+  }
+  if (panel.value === 'mcp' && mcpPanelRef.value?.handleBack?.()) {
+    return;
+  }
+  if (panel.value === 'roles' && rolesPanelRef.value?.handleBack?.()) {
+    return;
+  }
+  if (panel.value === 'teams' && teamsPanelRef.value?.handleBack?.()) {
     return;
   }
   closePanel();
@@ -542,19 +558,19 @@ onMounted(async () => {
       </template>
 
       <template v-else-if="panel === 'thirdParty'">
-        <ThirdPartyPanel @notify="showNotice" />
+        <ThirdPartyPanel ref="thirdPartyPanelRef" @notify="showNotice" @subpage-title="subPanelTitle = $event" />
       </template>
 
       <template v-else-if="panel === 'mcp'">
-        <McpServersPanel @notify="showNotice" />
+        <McpServersPanel ref="mcpPanelRef" @notify="showNotice" @subpage-title="subPanelTitle = $event" />
       </template>
 
       <template v-else-if="panel === 'roles'">
-        <RolesPanel @notify="showNotice" />
+        <RolesPanel ref="rolesPanelRef" @notify="showNotice" @subpage-title="subPanelTitle = $event" />
       </template>
 
       <template v-else-if="panel === 'teams'">
-        <TeamsPanel @notify="showNotice" />
+        <TeamsPanel ref="teamsPanelRef" @notify="showNotice" @subpage-title="subPanelTitle = $event" />
       </template>
 
       <template v-else-if="panel === 'advanced'">

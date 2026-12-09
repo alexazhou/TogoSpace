@@ -75,15 +75,16 @@ describe('#512 设置面板 · 三方服务（列表与保存节奏）', () => {
 
     expect(wrapper.text()).toContain(zhCN.settings.thirdParty.deepseekTitle);
     expect(wrapper.text()).toContain(zhCN.settings.thirdParty.mimoTitle);
-    const select = wrapper.get('[data-test="default-service"]').element as HTMLSelectElement;
-    expect(select.value).toBe('deepseek');
+    expect(wrapper.get('[data-test="default-service"]').text()).toContain(zhCN.settings.thirdParty.deepseekTitle);
   });
 
   it('没有 API Key 就点开启 → 报错 + 进详情页，且不发保存请求', async () => {
     const wrapper = mountPanel();
     await flushPromises();
 
-    await wrapper.get('[data-test="enable-toggle-deepseek"]').trigger('click');
+    await wrapper.get('[data-test="configure-deepseek"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-test="detail-enable-toggle"]').trigger('click');
     await flushPromises();
 
     expect(saveThirdPartyServicesConfig).not.toHaveBeenCalled();
@@ -99,7 +100,9 @@ describe('#512 设置面板 · 三方服务（列表与保存节奏）', () => {
     const wrapper = mountPanel();
     await flushPromises();
 
-    await wrapper.get('[data-test="enable-toggle-deepseek"]').trigger('click');
+    await wrapper.get('[data-test="configure-deepseek"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-test="detail-enable-toggle"]').trigger('click');
     // 还没确认：不发请求
     expect(saveThirdPartyServicesConfig).not.toHaveBeenCalled();
     await wrapper.get('[data-test="toggle-confirm"]').trigger('click');
@@ -117,7 +120,9 @@ describe('#512 设置面板 · 三方服务（列表与保存节奏）', () => {
     const wrapper = mountPanel();
     await flushPromises();
 
-    await wrapper.get('[data-test="default-service"]').setValue('xiaomi_mimo');
+    await wrapper.get('[data-test="default-service"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-test="default-service-option-xiaomi_mimo"]').trigger('click');
     await flushPromises();
     expect(saveThirdPartyServicesConfig).not.toHaveBeenCalled();
 

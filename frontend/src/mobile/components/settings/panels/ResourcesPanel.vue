@@ -510,75 +510,179 @@ onMounted(async () => {
 onBeforeUnmount(() => {
   releasePreviewObjectUrl();
 });
+
+const picker = ref<'team' | 'mime' | 'creator' | null>(null);
+
+const selectedTeamName = computed(() => {
+  const found = teams.value.find((team) => String(team.id) === teamSelectValue.value);
+  return found?.name || t('settings.teams.noTeams');
+});
+
+const selectedMimeLabel = computed(
+  () => MIME_FILTERS.value.find((option) => option.value === mimeFilter.value)?.label || mimeFilter.value,
+);
+
+const selectedCreatorLabel = computed(() => {
+  if (!creatorFilter.value) {
+    return t('settings.resources.creatorAll');
+  }
+  if (creatorFilter.value === '-1') {
+    return t('settings.resources.creatorOperator');
+  }
+  const found = agents.value.find((a) => String(a.id) === creatorFilter.value);
+  return found?.name || creatorFilter.value;
+});
 </script>
 
 <template>
-  <div class="mx-stack">
+  <!-- iOS 二级选择页：团队 / 类型 / 创建者 -->
+  <div v-if="picker === 'team'" class="mx-stack">
+    <SettingsSection :title="t('settings.resources.teamLabel')">
+      <button
+        v-for="team in teams"
+        :key="team.id"
+        type="button"
+        class="mx-menu-row mx-res-pick-row"
+        :data-test="`team-option-${team.id}`"
+        @click="selectTeam(String(team.id)); picker = null"
+      >
+        <span class="mx-menu-row__main">
+          <span class="mx-menu-row__label">{{ team.name }}</span>
+        </span>
+        <span class="mx-menu-row__right">
+          <span v-if="teamSelectValue === String(team.id)" class="mx-check-mark">✓</span>
+        </span>
+      </button>
+      <button type="button" class="mx-cell-action" @click="picker = null">{{ t('common.cancel') }}</button>
+    </SettingsSection>
+  </div>
+
+  <div v-else-if="picker === 'mime'" class="mx-stack">
+    <SettingsSection :title="t('settings.resources.filterMime')">
+      <button
+        v-for="option in MIME_FILTERS"
+        :key="option.value"
+        type="button"
+        class="mx-menu-row mx-res-pick-row"
+        :data-test="`mime-option-${option.value || 'all'}`"
+        @click="mimeFilter = option.value; picker = null; loadResources()"
+      >
+        <span class="mx-menu-row__main">
+          <span class="mx-menu-row__label">{{ option.label }}</span>
+        </span>
+        <span class="mx-menu-row__right">
+          <span v-if="mimeFilter === option.value" class="mx-check-mark">✓</span>
+        </span>
+      </button>
+      <button type="button" class="mx-cell-action" @click="picker = null">{{ t('common.cancel') }}</button>
+    </SettingsSection>
+  </div>
+
+  <div v-else-if="picker === 'creator'" class="mx-stack">
+    <SettingsSection :title="t('settings.resources.filterCreator')">
+      <button
+        type="button"
+        class="mx-menu-row mx-res-pick-row"
+        data-test="creator-option-all"
+        @click="creatorFilter = ''; picker = null; loadResources()"
+      >
+        <span class="mx-menu-row__main">
+          <span class="mx-menu-row__label">{{ t('settings.resources.creatorAll') }}</span>
+        </span>
+        <span class="mx-menu-row__right">
+          <span v-if="creatorFilter === ''" class="mx-check-mark">✓</span>
+        </span>
+      </button>
+      <button
+        type="button"
+        class="mx-menu-row mx-res-pick-row"
+        data-test="creator-option--1"
+        @click="creatorFilter = '-1'; picker = null; loadResources()"
+      >
+        <span class="mx-menu-row__main">
+          <span class="mx-menu-row__label">{{ t('settings.resources.creatorOperator') }}</span>
+        </span>
+        <span class="mx-menu-row__right">
+          <span v-if="creatorFilter === '-1'" class="mx-check-mark">✓</span>
+        </span>
+      </button>
+      <button
+        v-for="agent in agents"
+        :key="agent.id ?? agent.name"
+        type="button"
+        class="mx-menu-row mx-res-pick-row"
+        :data-test="`creator-option-${agent.id}`"
+        @click="creatorFilter = String(agent.id); picker = null; loadResources()"
+      >
+        <span class="mx-menu-row__main">
+          <span class="mx-menu-row__label">{{ agent.name }}</span>
+        </span>
+        <span class="mx-menu-row__right">
+          <span v-if="creatorFilter === String(agent.id)" class="mx-check-mark">✓</span>
+        </span>
+      </button>
+      <button type="button" class="mx-cell-action" @click="picker = null">{{ t('common.cancel') }}</button>
+    </SettingsSection>
+  </div>
+
+  <div v-else class="mx-stack">
     <SettingsSection :title="t('settings.resources.title')">
       <div class="mx-panel-block">
-        <label class="mx-field">
-          <span class="mx-field__label">{{ t('settings.resources.teamLabel') }}</span>
-          <select
-            class="mx-select"
-            data-test="team-select"
-            :value="teamSelectValue"
-            @change="selectTeam(($event.target as HTMLSelectElement).value)"
-          >
-            <option v-if="!teams.length" value="">{{ t('settings.teams.noTeams') }}</option>
-            <option v-for="team in teams" :key="team.id" :value="String(team.id)">{{ team.name }}</option>
-          </select>
-        </label>
+        <button type="button" class="mx-kv-row mx-kv-row--link" data-test="team-select" @click="picker = 'team'">
+          <span class="mx-kv-row__label">{{ t('settings.resources.teamLabel') }}</span>
+          <span class="mx-kv-row__right">
+            <span class="mx-kv-row__value">{{ selectedTeamName }}</span>
+            <span class="mx-kv-row__chevron" aria-hidden="true">›</span>
+          </span>
+        </button>
 
-        <div class="mx-panel-line">
-          <div class="mx-panel-line__text">
-            <span class="mx-panel-line__note" data-test="total-label">{{ totalLabel }}</span>
+        <div class="mx-kv-row">
+          <span class="mx-kv-row__label" data-test="total-label">{{ totalLabel }}</span>
+          <div class="mx-res-inline-actions">
+            <button type="button" class="mx-res-link" data-test="toggle-filters" @click="filtersOpen = !filtersOpen">
+              {{ filtersOpen ? t('common.collapse') : t('common.filter') }}
+            </button>
+            <button v-if="hasFilters" type="button" class="mx-res-link" data-test="clear-filters" @click="clearFilters()">
+              {{ t('settings.resources.clearFilters') }}
+            </button>
+            <button type="button" class="mx-res-link" data-test="refresh" :disabled="isLoading" @click="loadResources()">
+              {{ t('common.refresh') }}
+            </button>
           </div>
-        </div>
-
-        <div class="mx-inline-actions">
-          <button type="button" class="mx-btn" data-test="toggle-filters" @click="filtersOpen = !filtersOpen">
-            {{ filtersOpen ? t('common.collapse') : t('common.expand') }} · {{ t('settings.resources.filterPrefix') }}
-          </button>
-          <button v-if="hasFilters" type="button" class="mx-btn" data-test="clear-filters" @click="clearFilters()">
-            {{ t('settings.resources.clearFilters') }}
-          </button>
-          <button type="button" class="mx-btn" data-test="refresh" :disabled="isLoading" @click="loadResources()">
-            {{ t('common.refresh') }}
-          </button>
         </div>
 
         <!-- 筛选：四个维度与 PC 同（路径前缀 / 类型 / 来源 / 关键词） -->
         <template v-if="filtersOpen">
-          <label class="mx-field">
-            <span class="mx-field__label">{{ t('settings.resources.filterPrefix') }}</span>
+          <label class="mx-kv-row">
+            <span class="mx-kv-row__label">{{ t('settings.resources.filterPrefix') }}</span>
             <input
               v-model="prefixFilter"
-              class="mx-input"
+              class="mx-kv-row__input"
               data-test="filter-prefix"
               type="text"
               :placeholder="t('settings.resources.filterPrefixPlaceholder')"
               @change="loadResources()"
             />
           </label>
-          <label class="mx-field">
-            <span class="mx-field__label">{{ t('settings.resources.filterMime') }}</span>
-            <select v-model="mimeFilter" class="mx-select" data-test="filter-mime" @change="loadResources()">
-              <option v-for="option in MIME_FILTERS" :key="option.value" :value="option.value">{{ option.label }}</option>
-            </select>
-          </label>
-          <label class="mx-field">
-            <span class="mx-field__label">{{ t('settings.resources.filterCreator') }}</span>
-            <select v-model="creatorFilter" class="mx-select" data-test="filter-creator" @change="loadResources()">
-              <option value="">{{ t('settings.resources.creatorAll') }}</option>
-              <option value="-1">{{ t('settings.resources.creatorOperator') }}</option>
-              <option v-for="agent in agents" :key="agent.id ?? agent.name" :value="String(agent.id)">{{ agent.name }}</option>
-            </select>
-          </label>
-          <label class="mx-field">
-            <span class="mx-field__label">{{ t('settings.resources.filterKeyword') }}</span>
+          <button type="button" class="mx-kv-row mx-kv-row--link" data-test="filter-mime" @click="picker = 'mime'">
+            <span class="mx-kv-row__label">{{ t('settings.resources.filterMime') }}</span>
+            <span class="mx-kv-row__right">
+              <span class="mx-kv-row__value">{{ selectedMimeLabel }}</span>
+              <span class="mx-kv-row__chevron" aria-hidden="true">›</span>
+            </span>
+          </button>
+          <button type="button" class="mx-kv-row mx-kv-row--link" data-test="filter-creator" @click="picker = 'creator'">
+            <span class="mx-kv-row__label">{{ t('settings.resources.filterCreator') }}</span>
+            <span class="mx-kv-row__right">
+              <span class="mx-kv-row__value">{{ selectedCreatorLabel }}</span>
+              <span class="mx-kv-row__chevron" aria-hidden="true">›</span>
+            </span>
+          </button>
+          <label class="mx-kv-row">
+            <span class="mx-kv-row__label">{{ t('settings.resources.filterKeyword') }}</span>
             <input
               v-model="keywordFilter"
-              class="mx-input"
+              class="mx-kv-row__input"
               data-test="filter-keyword"
               type="search"
               :placeholder="t('settings.resources.filterKeywordPlaceholder')"
@@ -592,11 +696,9 @@ onBeforeUnmount(() => {
 
         <template v-else-if="listError">
           <p class="mx-inline-error" data-test="list-error">{{ listError }}</p>
-          <div class="mx-panel-actions">
-            <button type="button" class="mx-btn" data-test="list-retry" @click="loadResources()">
-              {{ t('settings.feedback.retry') }}
-            </button>
-          </div>
+          <button type="button" class="mx-cell-action mx-cell-action--primary" data-test="list-retry" @click="loadResources()">
+            {{ t('settings.feedback.retry') }}
+          </button>
         </template>
 
         <p v-else-if="!items.length" class="mx-empty" data-test="list-empty">{{ t('settings.resources.empty') }}</p>
@@ -617,7 +719,7 @@ onBeforeUnmount(() => {
                 {{ creatorLabel(item.creator_id) }} · {{ formatTimestamp(item.created_at) }}
               </span>
             </div>
-            <div class="mx-inline-actions">
+            <div class="mx-res-inline-actions">
               <button
                 type="button"
                 class="mx-chip"
@@ -627,18 +729,18 @@ onBeforeUnmount(() => {
               >
                 #{{ item.id }}
               </button>
-              <button type="button" class="mx-btn" :data-test="`preview-${item.id}`" @click="openPreview(item)">
+              <button type="button" class="mx-res-link" :data-test="`preview-${item.id}`" @click="openPreview(item)">
                 {{ t('settings.resources.preview') }}
               </button>
               <template v-if="pendingDeleteId === item.id">
-                <button type="button" class="mx-btn mx-btn--danger" :data-test="`delete-confirm-${item.id}`" @click="confirmDelete()">
+                <button type="button" class="mx-inline-link--danger" :data-test="`delete-confirm-${item.id}`" @click="confirmDelete()">
                   {{ t('common.delete') }}
                 </button>
-                <button type="button" class="mx-btn" :data-test="`delete-cancel-${item.id}`" @click="pendingDeleteId = null">
+                <button type="button" class="mx-res-link" :data-test="`delete-cancel-${item.id}`" @click="pendingDeleteId = null">
                   {{ t('common.cancel') }}
                 </button>
               </template>
-              <button v-else type="button" class="mx-btn mx-btn--danger" :data-test="`delete-${item.id}`" @click="pendingDeleteId = item.id">
+              <button v-else type="button" class="mx-inline-link--danger" :data-test="`delete-${item.id}`" @click="pendingDeleteId = item.id">
                 {{ t('common.delete') }}
               </button>
             </div>
@@ -647,36 +749,29 @@ onBeforeUnmount(() => {
             </p>
           </div>
 
-          <div v-if="hasMore" class="mx-panel-actions">
-            <button
-              type="button"
-              class="mx-btn"
-              data-test="load-more"
-              :disabled="isLoading"
-              @click="loadResources({ append: true })"
-            >
-              {{ isLoading ? t('common.loading') : t('settings.resources.loadMore') }}
-            </button>
-          </div>
+          <button
+            v-if="hasMore"
+            type="button"
+            class="mx-cell-action mx-cell-action--primary"
+            data-test="load-more"
+            :disabled="isLoading"
+            @click="loadResources({ append: true })"
+          >
+            {{ isLoading ? t('common.loading') : t('settings.resources.loadMore') }}
+          </button>
         </template>
       </div>
     </SettingsSection>
 
-    <!-- 上传（页内表单；`<input type="file" multiple>` 替代 PC 的拖拽区） -->
+    <!-- 上传 -->
     <SettingsSection :title="t('settings.resources.uploadTitle')">
       <div class="mx-panel-block">
-        <div class="mx-panel-actions">
-          <button type="button" class="mx-btn" data-test="toggle-upload" @click="uploadOpen = !uploadOpen">
-            {{ uploadOpen ? t('common.collapse') : t('settings.resources.upload') }}
-          </button>
-        </div>
+        <button type="button" class="mx-text-action-row" data-test="toggle-upload" @click="uploadOpen = !uploadOpen">
+          {{ uploadOpen ? t('common.collapse') : t('settings.resources.upload') }}
+        </button>
 
         <template v-if="uploadOpen">
-          <!-- 原生 `<input type="file">` 的按钮文字与配色由浏览器/系统决定（Chrome 是英文
-               「Choose Files」+ 系统灰），塞在深色卡片里像块没接上的外挂控件。所以把 input
-               **视觉隐藏**（仍可聚焦、仍可点 label 触发），外面用 `mx-btn` 做统一的可点面。
-               手机上「选择文件」这三个字还能被 i18n 控制，原生控件做不到。 -->
-          <div class="mx-field">
+          <div class="mx-kv-row">
             <label class="mx-file-picker">
               <input
                 class="mx-file-input"
@@ -686,7 +781,7 @@ onBeforeUnmount(() => {
                 :disabled="uploadBusy"
                 @change="onFileChange"
               />
-              <span class="mx-btn">{{ t('settings.resources.chooseFile') }}</span>
+              <span class="mx-res-link">{{ t('settings.resources.chooseFile') }}</span>
             </label>
             <span class="mx-field__hint">{{ t('settings.resources.uploadDropHint', { max: maxSizeLabel }) }}</span>
           </div>
@@ -709,23 +804,23 @@ onBeforeUnmount(() => {
 
           <p v-if="uploadBlockingIssue" class="mx-inline-error" data-test="upload-blocking">{{ issueMessage(uploadBlockingIssue) }}</p>
 
-          <label class="mx-field">
-            <span class="mx-field__label">{{ t('settings.resources.uploadPathLabel') }}</span>
+          <label class="mx-kv-row">
+            <span class="mx-kv-row__label">{{ t('settings.resources.uploadPathLabel') }}</span>
             <input
               v-model="uploadPath"
-              class="mx-input"
+              class="mx-kv-row__input"
               data-test="upload-path"
               type="text"
               :placeholder="t('settings.resources.uploadPathPlaceholder')"
             />
-            <span class="mx-field__hint">{{ t('settings.resources.uploadPathHelp') }}</span>
           </label>
+          <p class="mx-panel-note">{{ t('settings.resources.uploadPathHelp') }}</p>
 
-          <label class="mx-field">
-            <span class="mx-field__label">{{ t('settings.resources.uploadDescriptionLabel') }}</span>
+          <label class="mx-kv-row">
+            <span class="mx-kv-row__label">{{ t('settings.resources.uploadDescriptionLabel') }}</span>
             <input
               v-model="uploadDescription"
-              class="mx-input"
+              class="mx-kv-row__input"
               data-test="upload-description"
               type="text"
               :placeholder="t('settings.resources.uploadDescriptionPlaceholder')"
@@ -753,25 +848,23 @@ onBeforeUnmount(() => {
             {{ failure.fileName }}：{{ failure.message }}
           </p>
 
-          <div class="mx-panel-actions">
-            <button type="button" class="mx-btn" :disabled="uploadBusy" @click="uploadOpen = false">
-              {{ t('common.cancel') }}
-            </button>
-            <button
-              type="button"
-              class="mx-btn mx-btn--primary"
-              data-test="upload-submit"
-              :disabled="!canUpload"
-              @click="submitUpload()"
-            >
-              {{ uploadBusy ? t('settings.resources.uploadingShort') : t('settings.resources.upload') }}
-            </button>
-          </div>
+          <button
+            type="button"
+            class="mx-cell-action mx-cell-action--primary"
+            data-test="upload-submit"
+            :disabled="!canUpload"
+            @click="submitUpload()"
+          >
+            {{ uploadBusy ? t('settings.resources.uploadingShort') : t('settings.resources.upload') }}
+          </button>
+          <button type="button" class="mx-cell-action" :disabled="uploadBusy" @click="uploadOpen = false">
+            {{ t('common.cancel') }}
+          </button>
         </template>
       </div>
     </SettingsSection>
 
-    <!-- 预览（底部弹出层：点击预览立即可见，不依赖页面滚到底部） -->
+    <!-- 预览（底部弹出层） -->
     <div v-if="previewTarget" class="mx-preview-overlay" @click.self="closePreview()">
       <div class="mx-preview-sheet" data-test="preview-panel" role="dialog" aria-modal="true">
         <div class="mx-preview-sheet__header">
@@ -779,7 +872,7 @@ onBeforeUnmount(() => {
             <span class="mx-panel-line__label">{{ fileNameOf(previewTarget.resource_path) }}</span>
             <span class="mx-panel-line__note">{{ previewTarget.resource_path }}</span>
           </div>
-          <button type="button" class="mx-btn mx-btn--compact" data-test="preview-close" @click="closePreview()">
+          <button type="button" class="mx-res-link" data-test="preview-close" @click="closePreview()">
             {{ t('common.close') }}
           </button>
         </div>
@@ -834,11 +927,9 @@ onBeforeUnmount(() => {
           </template>
         </div>
 
-        <div class="mx-inline-actions">
-          <button type="button" class="mx-btn mx-btn--primary" data-test="preview-download" @click="downloadResource(previewTarget)">
-            {{ t('settings.resources.download') }}
-          </button>
-        </div>
+        <button type="button" class="mx-cell-action mx-cell-action--primary" data-test="preview-download" @click="downloadResource(previewTarget)">
+          {{ t('settings.resources.download') }}
+        </button>
       </div>
     </div>
   </div>
@@ -848,6 +939,33 @@ onBeforeUnmount(() => {
 .mx-stack {
   display: flex;
   flex-direction: column;
+}
+
+.mx-res-pick-row {
+  padding-right: 14px;
+}
+
+.mx-res-inline-actions {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 14px;
+}
+
+.mx-res-link {
+  border: 0;
+  background: transparent;
+  color: var(--state-info);
+  font-family: inherit;
+  font-size: 0.86rem;
+  font-weight: 500;
+  padding: 2px 0;
+  cursor: pointer;
+}
+
+.mx-res-link:disabled {
+  opacity: 0.45;
+  cursor: default;
 }
 
 /* 字段下的一句说明（路径前缀规则等），字号跟行内注释一致 */

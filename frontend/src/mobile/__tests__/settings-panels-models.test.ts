@@ -185,7 +185,7 @@ describe('#512 设置面板 · 模型服务（提交语义）', () => {
 
     await wrapper.get('[data-test="slot-primary"]').trigger('click');
     await flushPromises();
-    await wrapper.get('[data-test="slot-option-empty"]').trigger('click');
+    await wrapper.get('[data-test="slot-option-gpt-4o-mini@openai"]').trigger('click');
     await flushPromises();
     await saveWithConfirm(wrapper);
 

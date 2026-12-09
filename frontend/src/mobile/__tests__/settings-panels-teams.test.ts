@@ -239,7 +239,7 @@ describe('#512 设置面板 · 团队管理（清空数据的范围选择）', (
     await flushPromises();
     await openClearScope(wrapper);
 
-    await wrapper.get('[data-test="clear-agent-select"]').setValue('11');
+    await wrapper.get('[data-test="clear-agent-11"]').trigger('click');
     await flushPromises();
     await wrapper.get('[data-test="danger-confirm-ok"]').trigger('click');
     await flushPromises();

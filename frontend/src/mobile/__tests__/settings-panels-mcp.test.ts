@@ -83,18 +83,21 @@ describe('#512 设置面板 · MCP 服务（列表与凭据显示）', () => {
     expect(text).not.toContain(zhCN.settings.thirdParty.loading);
   });
 
-  it('凭据默认掩码；勾「显示完整凭证值」后出原文（两头都断言）', async () => {
+  it('凭据默认不在列表裸显；进子菜单默认密码掩码，打开「显示完整凭证值」后明文可见', async () => {
     const wrapper = mountPanel();
     await flushPromises();
 
-    const maskedText = wrapper.text();
-    expect(maskedText).not.toContain('Bearer sk-very-secret-token');
-    // 掩码口径：首个空格前 token（≤8 字符）+ ***
-    expect(maskedText).toContain('Bearer***');
+    expect(wrapper.text()).not.toContain('Bearer sk-very-secret-token');
 
-    await wrapper.get('[data-test="show-full-credentials"]').setValue(true);
+    await wrapper.get('[data-test="edit-fs-tools"]').trigger('click');
     await flushPromises();
-    expect(wrapper.text()).toContain('Bearer sk-very-secret-token');
+
+    const valueInputs = wrapper.findAll('.mx-mcp-cred-row input');
+    expect((valueInputs[1].element as HTMLInputElement).type).toBe('password');
+
+    await wrapper.get('[data-test="show-full-credentials"]').trigger('click');
+    await flushPromises();
+    expect((valueInputs[1].element as HTMLInputElement).type).toBe('text');
   });
 
   it('空列表显示空态而不是白屏', async () => {
@@ -136,6 +139,8 @@ describe('#512 设置面板 · MCP 服务（即时保存的动作）', () => {
     const wrapper = mountPanel();
     await flushPromises();
 
+    await wrapper.get('[data-test="edit-fs-tools"]').trigger('click');
+    await flushPromises();
     await wrapper.get('[data-test="delete-fs-tools"]').trigger('click');
     await flushPromises();
     // 未确认：不删，且把「删哪个」写出来了
@@ -163,7 +168,7 @@ describe('#512 设置面板 · MCP 服务（编辑器）', () => {
     await wrapper.get('[data-test="form-name"]').setValue('new-server');
     await wrapper.get('[data-test="form-target"]').setValue('https://new.example.com/mcp');
     await wrapper.get('[data-test="add-credential"]').trigger('click');
-    const rows = wrapper.findAll('.mx-inline-row input');
+    const rows = wrapper.findAll('.mx-mcp-cred-row input');
     await rows[0].setValue('X-Api-Key');
     await rows[1].setValue('k-1');
 
@@ -185,7 +190,9 @@ describe('#512 设置面板 · MCP 服务（编辑器）', () => {
 
     await wrapper.get('[data-test="add-server"]').trigger('click');
     await flushPromises();
-    await wrapper.get('[data-test="form-protocol"]').setValue('stdio');
+    await wrapper.get('[data-test="form-protocol"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-test="protocol-option-stdio"]').trigger('click');
     await flushPromises();
 
     expect(wrapper.text()).toContain(zhCN.settings.mcpServers.mcpServersEnvTitle);
@@ -193,7 +200,7 @@ describe('#512 设置面板 · MCP 服务（编辑器）', () => {
     await wrapper.get('[data-test="form-name"]').setValue('local-fs');
     await wrapper.get('[data-test="form-target"]').setValue('npx -y server-filesystem /tmp');
     await wrapper.get('[data-test="add-credential"]').trigger('click');
-    const rows = wrapper.findAll('.mx-inline-row input');
+    const rows = wrapper.findAll('.mx-mcp-cred-row input');
     await rows[0].setValue('API_KEY');
     await rows[1].setValue('v123');
 
@@ -216,7 +223,9 @@ describe('#512 设置面板 · MCP 服务（编辑器）', () => {
     expect(nameInput.readOnly).toBe(true);
 
     // 切成 openapi → 协议选择器消失（protocol 不再有意义）
-    await wrapper.get('[data-test="form-kind"]').setValue('openapi');
+    await wrapper.get('[data-test="form-kind"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-test="kind-option-openapi"]').trigger('click');
     await flushPromises();
     expect(wrapper.find('[data-test="form-protocol"]').exists()).toBe(false);
 

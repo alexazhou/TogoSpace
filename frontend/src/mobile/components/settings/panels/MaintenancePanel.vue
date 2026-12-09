@@ -80,6 +80,13 @@ function teamLabel(team: TeamSummary): string {
   return displayName(team) || String(team.id);
 }
 
+const teamPickerOpen = ref(false);
+
+const selectedTeamLabel = computed(() => {
+  const found = teams.value.find((team) => team.id === selectedTeamId.value);
+  return found ? teamLabel(found) : t('settings.maintenance.exportTeamPlaceholder');
+});
+
 /** 文件名清洗与 PC 完全一致（`SystemMaintenanceSection.buildTeamPresetFileName`）。 */
 function buildFileName(teamName: string): string {
   const base = teamName.trim().replace(/[\\/:*?"<>|]/g, '_') || 'team_preset';
@@ -130,23 +137,21 @@ function onTeamChange(event: Event): void {
           <p class="mx-panel-line__note">{{ t('settings.maintenance.backupLocation') }}</p>
         </div>
 
-        <div class="mx-panel-actions">
-          <template v-if="!backupConfirming">
-            <button type="button" class="mx-btn" :disabled="backingUp" @click="askBackup">
-              {{ backingUp ? t('settings.maintenance.backingUp') : t('settings.maintenance.backupButton') }}
-            </button>
-          </template>
-          <template v-else>
-            <!-- 内联二次确认：把「确认了什么」写在按钮上方，不靠记忆 -->
-            <p class="mx-confirm-text">{{ t('settings.maintenance.backupConfirmMsg') }}</p>
-            <button type="button" class="mx-btn mx-btn--primary" :disabled="backingUp" @click="confirmBackup">
-              {{ backingUp ? t('settings.maintenance.backingUp') : t('settings.maintenance.backupConfirmBtn') }}
-            </button>
-            <button type="button" class="mx-btn" :disabled="backingUp" @click="backupConfirming = false">
-              {{ t('common.cancel') }}
-            </button>
-          </template>
-        </div>
+        <template v-if="!backupConfirming">
+          <button type="button" class="mx-cell-action mx-cell-action--primary" :disabled="backingUp" @click="askBackup">
+            {{ backingUp ? t('settings.maintenance.backingUp') : t('settings.maintenance.backupButton') }}
+          </button>
+        </template>
+        <template v-else>
+          <!-- 内联二次确认：把「确认了什么」写在按钮上方，不靠记忆 -->
+          <p class="mx-panel-note">{{ t('settings.maintenance.backupConfirmMsg') }}</p>
+          <button type="button" class="mx-cell-action mx-cell-action--primary" :disabled="backingUp" @click="confirmBackup">
+            {{ backingUp ? t('settings.maintenance.backingUp') : t('settings.maintenance.backupConfirmBtn') }}
+          </button>
+          <button type="button" class="mx-cell-action" :disabled="backingUp" @click="backupConfirming = false">
+            {{ t('common.cancel') }}
+          </button>
+        </template>
       </div>
     </SettingsSection>
 
@@ -158,28 +163,39 @@ function onTeamChange(event: Event): void {
           <p class="mx-panel-line__note">{{ t('settings.maintenance.exportNote') }}</p>
         </div>
 
-        <label class="mx-field">
-          <span class="mx-field__label">{{ t('settings.maintenance.exportTeamLabel') }}</span>
-          <select
-            class="mx-select"
-            :value="selectedTeamId ?? ''"
-            :disabled="!teams.length || exporting"
-            @change="onTeamChange"
-          >
-            <option v-if="!teams.length" value="">
-              {{ t('settings.maintenance.exportTeamPlaceholder') }}
-            </option>
-            <option v-for="team in teams" :key="team.id" :value="team.id">
-              {{ teamLabel(team) }}
-            </option>
-          </select>
-        </label>
+        <button
+          type="button"
+          class="mx-kv-row mx-kv-row--link"
+          :disabled="!teams.length || exporting"
+          @click="teamPickerOpen = !teamPickerOpen"
+        >
+          <span class="mx-kv-row__label">{{ t('settings.maintenance.exportTeamLabel') }}</span>
+          <span class="mx-kv-row__right">
+            <span class="mx-kv-row__value">{{ selectedTeamLabel }}</span>
+            <span class="mx-kv-row__chevron" aria-hidden="true">›</span>
+          </span>
+        </button>
 
-        <div class="mx-panel-actions">
-          <button type="button" class="mx-btn" :disabled="!canExport" @click="exportTeam">
-            {{ exporting ? t('settings.maintenance.exporting') : t('settings.maintenance.exportButton') }}
+        <template v-if="teamPickerOpen && teams.length">
+          <button
+            v-for="team in teams"
+            :key="team.id"
+            type="button"
+            class="mx-menu-row mx-maint-pick-row"
+            @click="selectedTeamId = team.id; teamPickerOpen = false"
+          >
+            <span class="mx-menu-row__main">
+              <span class="mx-menu-row__label">{{ teamLabel(team) }}</span>
+            </span>
+            <span class="mx-menu-row__right">
+              <span v-if="selectedTeamId === team.id" class="mx-check-mark">✓</span>
+            </span>
           </button>
-        </div>
+        </template>
+
+        <button type="button" class="mx-cell-action mx-cell-action--primary" :disabled="!canExport" @click="exportTeam">
+          {{ exporting ? t('settings.maintenance.exporting') : t('settings.maintenance.exportButton') }}
+        </button>
       </div>
     </SettingsSection>
   </div>
@@ -190,6 +206,10 @@ function onTeamChange(event: Event): void {
   display: flex;
   flex-direction: column;
   gap: 4px;
+}
+
+.mx-maint-pick-row {
+  padding-right: 14px;
 }
 
 .mx-confirm-text {

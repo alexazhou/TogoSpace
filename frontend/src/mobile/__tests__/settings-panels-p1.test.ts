@@ -237,11 +237,13 @@ describe('#512 设置面板 · 数据维护', () => {
     const wrapper = mountPanel(MaintenancePanel);
     await flushPromises();
 
-    const select = wrapper.find('select');
-    expect(select.exists()).toBe(true);
-    // 两个团队都列出来，默认选第一个
-    expect(select.findAll('option').map((o) => o.text())).toEqual(['Alpha', 'Beta']);
-    await select.setValue('2');
+    const pickerBtn = wrapper.find('.mx-kv-row--link');
+    expect(pickerBtn.exists()).toBe(true);
+    expect(pickerBtn.text()).toContain('Alpha');
+    await pickerBtn.trigger('click');
+    const options = wrapper.findAll('.mx-maint-pick-row');
+    expect(options.map((o) => o.text().trim())).toEqual(['Alpha✓', 'Beta']);
+    await options[1].trigger('click');
 
     await wrapper.findAll('button').find((b) => b.text().includes('导出 JSON'))?.trigger('click');
     await flushPromises();
@@ -261,7 +263,7 @@ describe('#512 设置面板 · 数据维护', () => {
 
     const exportBtn = wrapper.findAll('button').find((b) => b.text().includes('导出 JSON'));
     expect(exportBtn?.attributes('disabled')).toBeDefined();
-    expect(wrapper.find('select').attributes('disabled')).toBeDefined();
+    expect(wrapper.find('.mx-kv-row--link').attributes('disabled')).toBeDefined();
   });
 
   it('导出失败：给可读错误，不静默', async () => {

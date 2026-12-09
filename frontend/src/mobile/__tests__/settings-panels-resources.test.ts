@@ -193,7 +193,8 @@ describe('#512 设置面板 · 资源管理（列表 / 筛选 / 团队）', () =
     const wrapper = mountPanel();
     await flushPromises();
 
-    await wrapper.find('[data-test="team-select"]').setValue('2');
+    await wrapper.find('[data-test="team-select"]').trigger('click');
+    await wrapper.find('[data-test="team-option-2"]').trigger('click');
     await flushPromises();
 
     expect(setPreferredTeamId).toHaveBeenCalledWith(2);
@@ -208,7 +209,8 @@ describe('#512 设置面板 · 资源管理（列表 / 筛选 / 团队）', () =
     await flushPromises();
 
     await wrapper.find('[data-test="toggle-filters"]').trigger('click');
-    await wrapper.find('[data-test="filter-mime"]').setValue('image/');
+    await wrapper.find('[data-test="filter-mime"]').trigger('click');
+    await wrapper.find('[data-test="mime-option-image/"]').trigger('click');
     await flushPromises();
     expect(listResources).toHaveBeenLastCalledWith(1, expect.objectContaining({ mimeType: 'image/' }));
 
@@ -231,11 +233,13 @@ describe('#512 设置面板 · 资源管理（列表 / 筛选 / 团队）', () =
     expect(lastQueryOf(listResources).creatorId).toBeNull();
 
     await wrapper.find('[data-test="toggle-filters"]').trigger('click');
-    await wrapper.find('[data-test="filter-creator"]').setValue('-1');
+    await wrapper.find('[data-test="filter-creator"]').trigger('click');
+    await wrapper.find('[data-test="creator-option--1"]').trigger('click');
     await flushPromises();
     expect(listResources).toHaveBeenLastCalledWith(1, expect.objectContaining({ creatorId: -1 }));
 
-    await wrapper.find('[data-test="filter-creator"]').setValue('7');
+    await wrapper.find('[data-test="filter-creator"]').trigger('click');
+    await wrapper.find('[data-test="creator-option-7"]').trigger('click');
     await flushPromises();
     expect(listResources).toHaveBeenLastCalledWith(1, expect.objectContaining({ creatorId: 7 }));
   });
@@ -280,7 +284,7 @@ describe('#512 设置面板 · 资源管理（上传）', () => {
 
     // 原生 `<input type="file">` 的按钮文字由浏览器决定（英文 Choose Files），
     // 所以可点面是我们自己的按钮：文案必须走 i18n，且 input 被视觉隐藏。
-    expect(wrapper.find('.mx-file-picker .mx-btn').text()).toBe(zhCN.settings.resources.chooseFile);
+    expect(wrapper.find('.mx-file-picker .mx-res-link').text()).toBe(zhCN.settings.resources.chooseFile);
     expect(wrapper.find('[data-test="upload-file"]').classes()).toContain('mx-file-input');
 
     await pickFiles(wrapper, [fakeFile('a.txt', 10), fakeFile('b.txt', 20)]);

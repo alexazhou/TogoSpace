@@ -17,7 +17,7 @@
  *
  * 形态差异（393px 导致）：确认对话框 → 内联二次确认；测试弹窗 → 详情页内的内联测试区。
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
   getThirdPartyServicesConfig,
@@ -35,6 +35,7 @@ import SettingsToggle from '../SettingsToggle.vue';
 
 const emit = defineEmits<{
   notify: [message: string, tone?: 'error'];
+  subpageTitle: [title: string];
 }>();
 
 const { t } = useI18n();
@@ -54,8 +55,32 @@ const serviceForms = ref<Record<ThirdPartySearchService, ServiceForm>>({
   xiaomi_mimo: { enabled: false, api_key: '' },
 });
 
-const view = ref<{ kind: 'list' } | { kind: 'detail'; service: ThirdPartySearchService }>({ kind: 'list' });
+const view = ref<{ kind: 'list' } | { kind: 'defaultPicker' } | { kind: 'detail'; service: ThirdPartySearchService }>({ kind: 'list' });
 const showApiKey = ref(false);
+
+const currentSubpageTitle = computed(() => {
+  if (view.value.kind === 'defaultPicker') {
+    return t('settings.thirdParty.defaultSearchService');
+  }
+  if (view.value.kind === 'detail') {
+    return serviceLabel(view.value.service);
+  }
+  return '';
+});
+
+watch(currentSubpageTitle, (title) => {
+  emit('subpageTitle', title);
+}, { immediate: true });
+
+function handleBack(): boolean {
+  if (view.value.kind === 'list') {
+    return false;
+  }
+  backToList();
+  return true;
+}
+
+defineExpose({ handleBack });
 
 /** 启用开关的内联二次确认（同一时刻只有一个）。 */
 const pendingToggle = ref<{ service: ThirdPartySearchService; next: boolean } | null>(null);
@@ -239,9 +264,7 @@ onMounted(() => {
 
     <template v-else-if="loadError">
       <p class="mx-inline-error">{{ loadError }}</p>
-      <div class="mx-panel-actions">
-        <button type="button" class="mx-btn" @click="load">{{ t('settings.feedback.retry') }}</button>
-      </div>
+      <button type="button" class="mx-cell-action mx-cell-action--primary" @click="load">{{ t('settings.feedback.retry') }}</button>
     </template>
 
     <!-- ═══ 服务详情 ═══ -->
@@ -262,11 +285,11 @@ onMounted(() => {
               @update:model-value="requestToggle(view.service, $event)"
             />
           </div>
-          <div v-if="pendingToggle && pendingToggle.service === view.service" class="mx-inline-actions">
-            <button type="button" class="mx-btn mx-btn--primary" data-test="toggle-confirm" :disabled="isSaving" @click="confirmToggle()">
+          <div v-if="pendingToggle && pendingToggle.service === view.service" class="mx-confirm">
+            <button type="button" class="mx-cell-action mx-cell-action--primary" data-test="toggle-confirm" :disabled="isSaving" @click="confirmToggle()">
               {{ pendingToggle.next ? t('settings.thirdParty.enableConfirmMessage') : t('settings.thirdParty.disableConfirmMessage') }}
             </button>
-            <button type="button" class="mx-btn" @click="pendingToggle = null">{{ t('common.cancel') }}</button>
+            <button type="button" class="mx-cell-action" @click="pendingToggle = null">{{ t('common.cancel') }}</button>
           </div>
 
           <div class="mx-chip-row">
@@ -278,21 +301,32 @@ onMounted(() => {
 
       <SettingsSection :title="t('settings.thirdParty.serviceConfigTitle')">
         <div class="mx-panel-block">
-          <label class="mx-field">
-            <span class="mx-field__label">{{ t('settings.thirdParty.apiKey') }}</span>
-            <span class="mx-secret">
-              <input
-                v-model="serviceForms[view.service].api_key"
-                class="mx-input"
-                data-test="api-key-input"
-                :type="showApiKey ? 'text' : 'password'"
-                autocomplete="off"
-                :placeholder="apiKeyPlaceholder(view.service)"
-              />
-              <button type="button" class="mx-btn mx-btn--ghost" @click="showApiKey = !showApiKey">
-                {{ showApiKey ? t('settings.thirdParty.hideKey') : t('settings.thirdParty.showKey') }}
-              </button>
-            </span>
+          <label class="mx-kv-row">
+            <span class="mx-kv-row__label">{{ t('settings.thirdParty.apiKey') }}</span>
+            <input
+              v-model="serviceForms[view.service].api_key"
+              class="mx-kv-row__input"
+              data-test="api-key-input"
+              :type="showApiKey ? 'text' : 'password'"
+              autocomplete="off"
+              :placeholder="apiKeyPlaceholder(view.service)"
+            />
+            <button
+              type="button"
+              class="mx-eye-btn"
+              :aria-label="showApiKey ? t('settings.thirdParty.hideKey') : t('settings.thirdParty.showKey')"
+              :title="showApiKey ? t('settings.thirdParty.hideKey') : t('settings.thirdParty.showKey')"
+              @click="showApiKey = !showApiKey"
+            >
+              <svg v-if="showApiKey" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                <path d="M2 12s3.8-6.5 10-6.5S22 12 22 12s-3.8 6.5-10 6.5S2 12 2 12Z" fill="none" stroke="currentColor" stroke-width="1.7" />
+                <circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="1.7" />
+              </svg>
+              <svg v-else viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
+                <path d="M3 3l18 18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+                <path d="M10.6 5.6A10.7 10.7 0 0 1 12 5.5c6.2 0 10 6.5 10 6.5a17.6 17.6 0 0 1-3.3 4.1M6.6 6.7C3.8 8.7 2 12 2 12s3.8 6.5 10 6.5c1.7 0 3.3-.4 4.7-1" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" />
+              </svg>
+            </button>
           </label>
         </div>
       </SettingsSection>
@@ -300,20 +334,18 @@ onMounted(() => {
       <!-- 测试能力（PC 的 ModelTestDialog 同款入口，这里内联） -->
       <SettingsSection :title="t('settings.thirdParty.testDialogTitle')">
         <div class="mx-panel-block">
-          <label class="mx-field">
-            <span class="mx-field__label">{{ t('settings.thirdParty.testQuery') }}</span>
+          <label class="mx-kv-row">
+            <span class="mx-kv-row__label">{{ t('settings.thirdParty.testQuery') }}</span>
             <input
               v-model="testQuery"
-              class="mx-input"
+              class="mx-kv-row__input"
               data-test="test-query"
               :placeholder="t('settings.thirdParty.testQueryPlaceholder')"
             />
           </label>
-          <div class="mx-panel-actions">
-            <button type="button" class="mx-btn" data-test="test-run" :disabled="isTesting" @click="runTest()">
-              {{ isTesting ? t('settings.thirdParty.testing') : t('settings.thirdParty.testButton') }}
-            </button>
-          </div>
+          <button type="button" class="mx-cell-action mx-cell-action--primary" data-test="test-run" :disabled="isTesting" @click="runTest()">
+            {{ isTesting ? t('settings.thirdParty.testing') : t('settings.thirdParty.testButton') }}
+          </button>
 
           <div v-if="testResult" class="mx-panel-line mx-panel-line--stack" data-test="test-result">
             <span :class="testResult.success ? 'mx-test-ok' : 'mx-inline-error'">
@@ -335,91 +367,105 @@ onMounted(() => {
         </div>
       </SettingsSection>
 
-      <SettingsSection :title="t('settings.thirdParty.listTitle')">
+      <SettingsSection v-if="isDirty">
         <div class="mx-panel-block">
-          <div class="mx-panel-actions">
-            <button type="button" class="mx-btn" @click="backToList()">
-              {{ t('settings.thirdParty.backToList') }}
+          <template v-if="!saveConfirming">
+            <button type="button" class="mx-cell-action mx-cell-action--primary" data-test="save-button" :disabled="isSaving" @click="saveConfirming = true">
+              {{ isSaving ? t('settings.thirdParty.saving') : t('settings.thirdParty.saveButton') }}
             </button>
-            <button v-if="isDirty" type="button" class="mx-btn" data-test="reset-changes" :disabled="isSaving" @click="resetChanges()">
-              {{ t('settings.thirdParty.resetChanges') }}
+          </template>
+          <template v-else>
+            <p class="mx-panel-note">{{ t('settings.thirdParty.saveConfirmMessage') }}</p>
+            <button type="button" class="mx-cell-action mx-cell-action--primary" data-test="save-confirm" :disabled="isSaving" @click="confirmSave()">
+              {{ t('common.confirm') }}
             </button>
-            <template v-if="!saveConfirming">
-              <button type="button" class="mx-btn mx-btn--primary" data-test="save-button" :disabled="isSaving || !isDirty" @click="saveConfirming = true">
-                {{ isSaving ? t('settings.thirdParty.saving') : t('settings.thirdParty.saveButton') }}
-              </button>
-            </template>
-            <template v-else>
-              <button type="button" class="mx-btn mx-btn--primary" data-test="save-confirm" :disabled="isSaving" @click="confirmSave()">
-                {{ t('common.confirm') }}
-              </button>
-              <button type="button" class="mx-btn" @click="saveConfirming = false">{{ t('common.cancel') }}</button>
-            </template>
-          </div>
-          <p v-if="saveConfirming" class="mx-panel-line__note">{{ t('settings.thirdParty.saveConfirmMessage') }}</p>
+            <button type="button" class="mx-cell-action" @click="saveConfirming = false">{{ t('common.cancel') }}</button>
+          </template>
+          <button type="button" class="mx-cell-action" data-test="reset-changes" :disabled="isSaving" @click="resetChanges()">
+            {{ t('settings.thirdParty.resetChanges') }}
+          </button>
+        </div>
+      </SettingsSection>
+    </template>
+
+    <!-- ═══ 默认搜索服务单选子菜单 ═══ -->
+    <template v-else-if="view.kind === 'defaultPicker'">
+      <SettingsSection :title="t('settings.thirdParty.defaultSearchService')">
+        <div class="mx-panel-block" role="radiogroup">
+          <button
+            v-for="service in SERVICE_NAMES"
+            :key="service"
+            type="button"
+            class="mx-menu-row"
+            role="radio"
+            :aria-checked="defaultSearchService === service"
+            :data-test="`default-service-option-${service}`"
+            @click="defaultSearchService = service; view = { kind: 'list' }"
+          >
+            <span class="mx-menu-row__label">{{ serviceLabel(service) }}</span>
+            <span v-if="defaultSearchService === service" class="mx-picker-check" aria-hidden="true">✓</span>
+          </button>
         </div>
       </SettingsSection>
     </template>
 
     <!-- ═══ 服务列表 ═══ -->
     <template v-else>
-      <SettingsSection :title="t('settings.thirdParty.listTitle')">
+      <SettingsSection :hint="t('settings.thirdParty.listSubtitle')">
         <div class="mx-panel-block">
-          <p class="mx-panel-note">{{ t('settings.thirdParty.listSubtitle') }}</p>
-          <label class="mx-field">
-            <span class="mx-field__label">{{ t('settings.thirdParty.defaultSearchService') }}</span>
-            <select v-model="defaultSearchService" class="mx-select" data-test="default-service">
-              <option value="deepseek">{{ serviceLabel('deepseek') }}</option>
-              <option value="xiaomi_mimo">{{ serviceLabel('xiaomi_mimo') }}</option>
-            </select>
-          </label>
-          <div class="mx-panel-actions">
-            <template v-if="!saveConfirming">
-              <button type="button" class="mx-btn mx-btn--primary" data-test="save-button" :disabled="isSaving || !isDirty" @click="saveConfirming = true">
-                {{ isSaving ? t('settings.thirdParty.saving') : t('settings.thirdParty.saveButton') }}
-              </button>
-            </template>
-            <template v-else>
-              <button type="button" class="mx-btn mx-btn--primary" data-test="save-confirm" :disabled="isSaving" @click="confirmSave()">
-                {{ t('common.confirm') }}
-              </button>
-              <button type="button" class="mx-btn" @click="saveConfirming = false">{{ t('common.cancel') }}</button>
-            </template>
-          </div>
-          <p v-if="saveConfirming" class="mx-panel-line__note">{{ t('settings.thirdParty.saveConfirmMessage') }}</p>
+          <button
+            type="button"
+            class="mx-menu-row"
+            data-test="default-service"
+            @click="view = { kind: 'defaultPicker' }"
+          >
+            <span class="mx-menu-row__label">{{ t('settings.thirdParty.defaultSearchService') }}</span>
+            <span class="mx-menu-row__right">
+              <span class="mx-menu-row__value">{{ serviceLabel(defaultSearchService) }}</span>
+              <span class="mx-menu-row__chevron" aria-hidden="true">›</span>
+            </span>
+          </button>
         </div>
       </SettingsSection>
 
-      <SettingsSection :title="t('settings.thirdParty.searchCapability')">
-        <div
-          v-for="service in SERVICE_NAMES"
-          :key="service"
-          class="mx-panel-block"
-        >
-          <div class="mx-panel-line">
-            <div class="mx-panel-line__text">
-              <span class="mx-panel-line__label">{{ serviceLabel(service) }}</span>
-              <span class="mx-panel-line__note">{{ serviceSubtitle(service) }}</span>
-            </div>
-            <SettingsToggle
-              :model-value="serviceForms[service].enabled"
-              :label="serviceLabel(service)"
-              :disabled="isSaving"
-              :data-test="`enable-toggle-${service}`"
-              @update:model-value="requestToggle(service, $event)"
-            />
-          </div>
-          <div class="mx-inline-actions">
-            <template v-if="pendingToggle && pendingToggle.service === service">
-              <button type="button" class="mx-btn mx-btn--primary" data-test="toggle-confirm" :disabled="isSaving" @click="confirmToggle()">
-                {{ pendingToggle.next ? t('settings.thirdParty.enableConfirmMessage') : t('settings.thirdParty.disableConfirmMessage') }}
-              </button>
-              <button type="button" class="mx-btn" @click="pendingToggle = null">{{ t('common.cancel') }}</button>
-            </template>
-            <button v-else type="button" class="mx-btn" :data-test="`configure-${service}`" @click="openService(service)">
-              {{ t('settings.thirdParty.configure') }}
+      <SettingsSection :title="t('settings.thirdParty.servicesTitle')">
+        <div class="mx-panel-block">
+          <button
+            v-for="service in SERVICE_NAMES"
+            :key="service"
+            type="button"
+            class="mx-menu-row"
+            :data-test="`configure-${service}`"
+            @click="openService(service)"
+          >
+            <span class="mx-menu-row__main">
+              <span class="mx-menu-row__label">{{ serviceLabel(service) }}</span>
+              <span class="mx-menu-row__sub">{{ serviceSubtitle(service) }}</span>
+            </span>
+            <span class="mx-menu-row__right">
+              <span class="mx-menu-row__value">
+                {{ serviceForms[service].enabled ? t('settings.thirdParty.enabled') : t('settings.thirdParty.disabled') }}
+              </span>
+              <span class="mx-menu-row__chevron" aria-hidden="true">›</span>
+            </span>
+          </button>
+        </div>
+      </SettingsSection>
+
+      <SettingsSection v-if="isDirty">
+        <div class="mx-panel-block">
+          <template v-if="!saveConfirming">
+            <button type="button" class="mx-cell-action mx-cell-action--primary" data-test="save-button" :disabled="isSaving" @click="saveConfirming = true">
+              {{ isSaving ? t('settings.thirdParty.saving') : t('settings.thirdParty.saveButton') }}
             </button>
-          </div>
+          </template>
+          <template v-else>
+            <p class="mx-panel-note">{{ t('settings.thirdParty.saveConfirmMessage') }}</p>
+            <button type="button" class="mx-cell-action mx-cell-action--primary" data-test="save-confirm" :disabled="isSaving" @click="confirmSave()">
+              {{ t('common.confirm') }}
+            </button>
+            <button type="button" class="mx-cell-action" @click="saveConfirming = false">{{ t('common.cancel') }}</button>
+          </template>
         </div>
       </SettingsSection>
     </template>
@@ -442,6 +488,77 @@ onMounted(() => {
 .mx-secret .mx-input {
   flex: 1 1 auto;
   min-width: 0;
+}
+
+.mx-picker-check {
+  color: var(--state-info);
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+.mx-kv-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 48px;
+  padding: 12px 14px;
+  border: 0;
+  border-top: 1px solid var(--border-subtle);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  font-size: 0.94rem;
+  box-sizing: border-box;
+}
+
+.mx-kv-row:first-child {
+  border-top: 0;
+}
+
+.mx-kv-row__label {
+  flex: 0 0 auto;
+  color: var(--text-primary);
+  font-size: 0.94rem;
+}
+
+.mx-kv-row__input {
+  flex: 1 1 auto;
+  min-width: 0;
+  border: 0;
+  outline: none;
+  background: transparent;
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.94rem;
+  text-align: right;
+  padding: 0;
+}
+
+.mx-kv-row__input:focus {
+  color: var(--text-primary);
+}
+
+.mx-eye-btn {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--text-tertiary);
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mx-eye-btn:active {
+  background: var(--surface-panel-muted);
+  color: var(--text-primary);
 }
 
 .mx-pre {

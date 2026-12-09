@@ -14,7 +14,7 @@
  *
  * 形态差异：模态 → 面板内视图；三个 `ConfirmDialog` → 内联确认条（保存 / 删除 / 放弃改动）。
  */
-import { computed, onMounted, ref } from 'vue';
+import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import {
   createRoleTemplate,
@@ -29,6 +29,7 @@ import SettingsSection from '../SettingsSection.vue';
 
 const emit = defineEmits<{
   notify: [message: string, tone?: 'error'];
+  subpageTitle: [title: string];
 }>();
 
 const { t } = useI18n();
@@ -48,6 +49,30 @@ const form = ref({ name: '', soul: '' });
 
 /** 内联确认：同一时刻只有一种。 */
 const confirming = ref<'save' | 'delete' | 'discard' | null>(null);
+
+const currentSubpageTitle = computed(() => {
+  if (view.value.kind !== 'editor') {
+    return '';
+  }
+  if (isCreating.value) {
+    return t('settings.roles.newTitle');
+  }
+  return currentDetail.value ? displayName(currentDetail.value) : t('settings.roles.detailFallback');
+});
+
+watch(currentSubpageTitle, (title) => {
+  emit('subpageTitle', title);
+}, { immediate: true });
+
+function handleBack(): boolean {
+  if (view.value.kind !== 'editor') {
+    return false;
+  }
+  requestBack();
+  return true;
+}
+
+defineExpose({ handleBack });
 
 function equalsIgnoreCase(value: string | null | undefined, expected: string): boolean {
   return String(value ?? '').trim().toLowerCase() === expected.toLowerCase();
@@ -217,102 +242,99 @@ onMounted(() => {
           <p v-if="editorLoading" class="mx-skeleton">{{ t('settings.roles.loading') }}</p>
 
           <template v-else>
-            <div class="mx-panel-line">
-              <span class="mx-chip">{{ isCreating ? t('settings.roles.unsaved') : (isSystemTemplate ? t('settings.roles.systemTemplate') : t('settings.roles.userTemplate')) }}</span>
-            </div>
-
-            <label class="mx-field">
-              <span class="mx-field__label">{{ t('settings.roles.nameLabel') }}</span>
+            <div class="mx-kv-row">
+              <span class="mx-kv-row__label">{{ t('settings.roles.nameLabel') }}</span>
               <input
                 v-model="form.name"
-                class="mx-input"
+                class="mx-kv-row__input"
                 data-test="role-name"
                 type="text"
                 :placeholder="t('settings.roles.namePlaceholder')"
                 :readonly="isNameReadonly"
               />
-            </label>
+            </div>
 
-            <label class="mx-field">
-              <span class="mx-field__label">Soul</span>
+            <div class="mx-kv-row">
+              <span class="mx-kv-row__label">{{ t('settings.roles.typeLabel') }}</span>
+              <span class="mx-kv-row__value">{{ isCreating ? t('settings.roles.unsaved') : (isSystemTemplate ? t('settings.roles.systemTemplate') : t('settings.roles.userTemplate')) }}</span>
+            </div>
+
+            <div class="mx-kv-textarea-wrap">
+              <span class="mx-kv-row__label">Soul</span>
               <textarea
                 v-model="form.soul"
-                class="mx-textarea"
+                class="mx-kv-textarea"
                 data-test="role-soul"
                 rows="10"
                 :placeholder="t('settings.roles.soulPlaceholder')"
                 :readonly="isSystemReadonlyFields"
               />
-            </label>
-            <p v-if="isSystemTemplate" class="mx-panel-line__note">
+            </div>
+            <p v-if="isSystemTemplate" class="mx-panel-note">
               {{ t('settings.roles.systemReadonlyHint', '系统模板为只读，可复制一份改名后编辑。') }}
             </p>
           </template>
 
-          <div class="mx-panel-actions">
-            <button type="button" class="mx-btn" data-test="role-back" @click="requestBack()">
-              {{ t('common.back') }}
-            </button>
-            <button
-              v-if="canDelete"
-              type="button"
-              class="mx-btn mx-btn--danger"
-              data-test="role-delete"
-              :disabled="isDeleting"
-              @click="confirming = 'delete'"
-            >
-              {{ isDeleting ? t('settings.roles.deleting') : t('settings.roles.deleteBtn') }}
-            </button>
-            <button
-              type="button"
-              class="mx-btn mx-btn--primary"
-              data-test="role-save"
-              :disabled="!canSave"
-              @click="confirming = 'save'"
-            >
-              {{ isSaving ? t('settings.roles.saving') : (isCreating ? t('settings.roles.createBtn') : t('settings.roles.saveBtn')) }}
-            </button>
-          </div>
+          <button
+            type="button"
+            class="mx-cell-action mx-cell-action--primary"
+            data-test="role-save"
+            :disabled="!canSave"
+            @click="confirming = 'save'"
+          >
+            {{ isSaving ? t('settings.roles.saving') : (isCreating ? t('settings.roles.createBtn') : t('settings.roles.saveBtn')) }}
+          </button>
+          <button
+            v-if="canDelete"
+            type="button"
+            class="mx-cell-action mx-cell-action--danger"
+            data-test="role-delete"
+            :disabled="isDeleting"
+            @click="confirming = 'delete'"
+          >
+            {{ isDeleting ? t('settings.roles.deleting') : t('settings.roles.deleteBtn') }}
+          </button>
+          <button type="button" class="mx-cell-action" data-test="role-back" @click="requestBack()">
+            {{ t('common.back') }}
+          </button>
 
           <!-- 内联确认：把「确认的是什么」写在按钮上方 -->
           <div v-if="confirming" class="mx-confirm" data-test="role-confirm">
-            <p class="mx-panel-line__note">
+            <p class="mx-panel-note">
               <template v-if="confirming === 'save'">{{ t('settings.roles.saveConfirmMsg') }}</template>
               <template v-else-if="confirming === 'delete'">{{ t('settings.roles.deleteConfirmMsg', { name: currentDetail?.name || '' }) }}</template>
               <template v-else>{{ t('settings.roles.cancelConfirmMsg') }}</template>
             </p>
-            <div class="mx-panel-actions">
-              <button
-                v-if="confirming === 'save'"
-                type="button"
-                class="mx-btn mx-btn--primary"
-                data-test="role-confirm-ok"
-                @click="doSave()"
-              >
-                {{ t('common.save') }}
-              </button>
-              <button
-                v-else-if="confirming === 'delete'"
-                type="button"
-                class="mx-btn mx-btn--danger"
-                data-test="role-confirm-ok"
-                @click="doDelete()"
-              >
-                {{ t('settings.roles.deleteConfirmBtn') }}
-              </button>
-              <button
-                v-else
-                type="button"
-                class="mx-btn mx-btn--danger"
-                data-test="role-confirm-ok"
-                @click="discardAndBack()"
-              >
-                {{ t('common.confirm') }}
-              </button>
-              <button type="button" class="mx-btn" @click="confirming = null">
-                {{ t('common.cancel') }}
-              </button>
-            </div>
+            <button
+              v-if="confirming === 'save'"
+              type="button"
+              class="mx-cell-action mx-cell-action--primary"
+              data-test="role-confirm-ok"
+              @click="doSave()"
+            >
+              {{ t('common.save') }}
+            </button>
+            <button
+              v-else-if="confirming === 'delete'"
+              type="button"
+              class="mx-cell-action mx-cell-action--danger"
+              data-test="role-confirm-ok"
+              @click="doDelete()"
+            >
+              {{ t('settings.roles.deleteConfirmBtn') }}
+            </button>
+            <button
+              v-else
+              type="button"
+              class="mx-cell-action mx-cell-action--danger"
+              data-test="role-confirm-ok"
+              @click="discardAndBack()"
+            >
+              {{ t('common.confirm') }}
+            </button>
+            <button type="button" class="mx-cell-action" @click="confirming = null">
+              {{ t('common.cancel') }}
+            </button>
           </div>
         </div>
       </SettingsSection>
@@ -326,32 +348,33 @@ onMounted(() => {
 
           <template v-else-if="loadError">
             <p class="mx-inline-error">{{ loadError }}</p>
-            <div class="mx-panel-actions">
-              <button type="button" class="mx-btn" @click="loadTemplates">{{ t('settings.feedback.retry') }}</button>
-            </div>
+            <button type="button" class="mx-cell-action mx-cell-action--primary" @click="loadTemplates">{{ t('settings.feedback.retry') }}</button>
           </template>
 
           <p v-else-if="!templates.length" class="mx-empty">{{ t('settings.roles.empty') }}</p>
 
           <template v-else>
-            <div v-for="template in templates" :key="template.id" class="mx-panel-line">
-              <div class="mx-panel-line__text">
-                <span class="mx-panel-line__label">{{ displayName(template) }}</span>
-                <span class="mx-panel-line__note">
+            <button
+              v-for="template in templates"
+              :key="template.id"
+              type="button"
+              class="mx-menu-row"
+              :data-test="`role-edit-${template.id}`"
+              @click="openEdit(template.id)"
+            >
+              <span class="mx-menu-row__main">
+                <span class="mx-menu-row__label">{{ displayName(template) }}</span>
+                <span class="mx-menu-row__sub">
                   #{{ template.id }} · {{ isSystemType(template.type) ? t('settings.roles.systemTemplate') : t('settings.roles.userTemplate') }}
                 </span>
-              </div>
-              <button type="button" class="mx-btn mx-btn--compact" :data-test="`role-edit-${template.id}`" @click="openEdit(template.id)">
-                {{ t('common.edit') }}
-              </button>
-            </div>
+              </span>
+              <span class="mx-menu-row__chevron" aria-hidden="true">›</span>
+            </button>
           </template>
 
-          <div class="mx-panel-actions">
-            <button type="button" class="mx-btn mx-btn--primary" data-test="role-new" @click="openCreate()">
-              {{ t('settings.roles.newTemplate') }}
-            </button>
-          </div>
+          <button type="button" class="mx-text-action-row" data-test="role-new" @click="openCreate()">
+            {{ t('settings.roles.newTemplate') }}
+          </button>
         </div>
       </SettingsSection>
     </template>

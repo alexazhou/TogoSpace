@@ -59,6 +59,12 @@ const form = ref({
 });
 
 const apiKeyVisible = ref(false);
+type SubView = 'main' | 'type' | { kind: 'urlProto'; index: number };
+const subView = ref<SubView>('main');
+
+const selectedTypeLabel = computed(
+  () => typeOptions.value.find((o) => o.value === form.value.type)?.label || form.value.type,
+);
 
 /** 编辑态只取有值的 url 行（PC 同：`if (v) push`）。 */
 const urlsForm = ref<{ type: string; url: string }[]>(
@@ -111,11 +117,48 @@ function handleSave(): void {
 </script>
 
 <template>
-  <div class="mx-panel-block">
-    <div class="mx-panel-line">
-      <div class="mx-panel-line__text">
-        <span class="mx-panel-line__label">{{ t('settings.models.enabled') }}</span>
-      </div>
+  <!-- 子菜单：服务类型选择 -->
+  <div v-if="subView === 'type'" class="mx-panel-block">
+    <button
+      v-for="opt in typeOptions"
+      :key="opt.value"
+      type="button"
+      class="mx-menu-row mx-provider-pick-row"
+      @click="form.type = opt.value; subView = 'main'"
+    >
+      <span class="mx-menu-row__main">
+        <span class="mx-menu-row__label">{{ opt.label }}</span>
+      </span>
+      <span class="mx-menu-row__right">
+        <span v-if="form.type === opt.value" class="mx-provider-check">✓</span>
+      </span>
+    </button>
+    <button type="button" class="mx-cell-action" @click="subView = 'main'">{{ t('common.cancel') }}</button>
+  </div>
+
+  <!-- 子菜单：Base URL 协议选择 -->
+  <div v-else-if="typeof subView === 'object' && subView.kind === 'urlProto'" class="mx-panel-block">
+    <button
+      v-for="proto in URL_PROTOCOLS"
+      :key="proto"
+      type="button"
+      class="mx-menu-row mx-provider-pick-row"
+      @click="urlsForm[subView.index].type = proto; subView = 'main'"
+    >
+      <span class="mx-menu-row__main">
+        <span class="mx-menu-row__label">{{ proto }}</span>
+      </span>
+      <span class="mx-menu-row__right">
+        <span v-if="urlsForm[subView.index]?.type === proto" class="mx-provider-check">✓</span>
+      </span>
+    </button>
+    <button type="button" class="mx-cell-action" @click="subView = 'main'">{{ t('common.cancel') }}</button>
+  </div>
+
+  <!-- 主表单：iOS Key-Value 列表 -->
+  <div v-else class="mx-panel-block">
+    <div class="mx-kv-row">
+      <span class="mx-kv-row__label">{{ t('settings.models.enabled') }}</span>
       <SettingsToggle
         :model-value="form.enable"
         :label="t('settings.models.enabled')"
@@ -123,20 +166,19 @@ function handleSave(): void {
       />
     </div>
 
-    <label class="mx-field">
-      <span class="mx-field__label">{{ t('settings.models.typeLabel') }}</span>
-      <select v-model="form.type" class="mx-select">
-        <option v-for="opt in typeOptions" :key="opt.value" :value="opt.value">
-          {{ opt.label }}
-        </option>
-      </select>
-    </label>
+    <button type="button" class="mx-kv-row mx-kv-row--link" @click="subView = 'type'">
+      <span class="mx-kv-row__label">{{ t('settings.models.typeLabel') }}</span>
+      <span class="mx-kv-row__right">
+        <span class="mx-kv-row__value">{{ selectedTypeLabel }}</span>
+        <span class="mx-kv-row__chevron" aria-hidden="true">›</span>
+      </span>
+    </button>
 
-    <label class="mx-field">
-      <span class="mx-field__label">{{ t('settings.models.nameLabel') }}</span>
+    <label class="mx-kv-row">
+      <span class="mx-kv-row__label">{{ t('settings.models.nameLabel') }}</span>
       <input
         v-model="form.name"
-        class="mx-input"
+        class="mx-kv-row__input"
         data-test="provider-name"
         type="text"
         :readonly="!isCreating"
@@ -144,13 +186,12 @@ function handleSave(): void {
       />
     </label>
 
-    <label class="mx-field">
-      <!-- PC 的 FormField 也是硬编码 "API Key"，不另立 i18n 键 -->
-      <span class="mx-field__label">API Key</span>
-      <span class="mx-secret">
+    <div class="mx-kv-row">
+      <span class="mx-kv-row__label">API Key</span>
+      <div class="mx-secret-kv">
         <input
           v-model="form.api_key"
-          class="mx-input"
+          class="mx-kv-row__input"
           data-test="provider-key"
           :type="apiKeyVisible ? 'text' : 'password'"
           autocomplete="off"
@@ -158,36 +199,45 @@ function handleSave(): void {
         />
         <button
           type="button"
-          class="mx-btn mx-btn--ghost"
+          class="mx-eye-btn"
           :aria-label="apiKeyVisible ? t('settings.models.hideKey') : t('settings.models.showKey')"
           @click="apiKeyVisible = !apiKeyVisible"
         >
-          {{ apiKeyVisible ? t('settings.models.hideKey') : t('settings.models.showKey') }}
-        </button>
-      </span>
-    </label>
-
-    <div class="mx-field">
-      <span class="mx-field__label">Base URLs</span>
-      <!-- 与 PC 的 BaseUrlSection 同语义：一行一个「协议 → URL」，留空的行保存时丢弃 -->
-      <div v-for="(row, index) in urlsForm" :key="index" class="mx-inline-row">
-        <select v-model="row.type" class="mx-select mx-inline-row__type">
-          <option v-for="proto in URL_PROTOCOLS" :key="proto" :value="proto">
-            {{ proto }}
-          </option>
-        </select>
-        <input
-          v-model="row.url"
-          class="mx-input"
-          type="text"
-          inputmode="url"
-          :placeholder="presetUrls[row.type] || 'https://'"
-        />
-        <button type="button" class="mx-btn mx-btn--danger" @click="removeUrlRow(index)">
-          {{ t('common.delete') }}
+          <svg v-if="apiKeyVisible" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19m-6.72-1.07a3 3 0 1 1-4.24-4.24"/>
+            <line x1="1" y1="1" x2="23" y2="23"/>
+          </svg>
+          <svg v-else width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"/>
+            <circle cx="12" cy="12" r="3"/>
+          </svg>
         </button>
       </div>
-      <button type="button" class="mx-btn" data-test="add-url" @click="addUrlRow">
+    </div>
+
+    <div class="mx-url-group">
+      <div class="mx-url-group__head">Base URLs</div>
+      <div v-for="(row, index) in urlsForm" :key="index" class="mx-url-entry">
+        <button type="button" class="mx-kv-row mx-kv-row--link" @click="subView = { kind: 'urlProto', index }">
+          <span class="mx-kv-row__label">{{ row.type }}</span>
+          <span class="mx-kv-row__right">
+            <span class="mx-kv-row__chevron" aria-hidden="true">›</span>
+          </span>
+        </button>
+        <div class="mx-kv-row">
+          <input
+            v-model="row.url"
+            class="mx-kv-row__input mx-kv-row__input--left"
+            type="text"
+            inputmode="url"
+            :placeholder="presetUrls[row.type] || 'https://'"
+          />
+          <button type="button" class="mx-inline-link--danger" @click="removeUrlRow(index)">
+            {{ t('common.delete') }}
+          </button>
+        </div>
+      </div>
+      <button type="button" class="mx-text-action-row" data-test="add-url" @click="addUrlRow">
         {{ t('settings.models.addUrl') }}
       </button>
     </div>
@@ -205,32 +255,63 @@ function handleSave(): void {
 </template>
 
 <style scoped>
-.mx-secret {
-  display: flex;
-  gap: 8px;
-  align-items: center;
+.mx-provider-pick-row {
+  padding-right: 14px;
 }
 
-.mx-secret .mx-input {
+.mx-provider-check {
+  color: var(--state-info);
+  font-size: 1rem;
+  font-weight: 600;
+}
+
+.mx-secret-kv {
   flex: 1 1 auto;
   min-width: 0;
-}
-
-.mx-inline-row {
   display: flex;
-  gap: 8px;
   align-items: center;
-  margin-bottom: 8px;
+  gap: 8px;
 }
 
-.mx-inline-row__type {
-  width: 104px;
+.mx-eye-btn {
   flex: 0 0 auto;
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  padding: 4px;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
 }
 
-.mx-inline-row .mx-input {
-  flex: 1 1 auto;
-  min-width: 0;
+.mx-url-group {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.mx-url-group__head {
+  padding: 10px 14px 4px;
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.mx-url-entry {
+  border-top: 1px solid var(--border-subtle);
+}
+
+.mx-kv-row__input--left {
+  text-align: left;
+}
+
+.mx-inline-link--danger {
+  flex: 0 0 auto;
+  border: 0;
+  background: transparent;
+  color: var(--state-danger);
+  font-family: inherit;
+  font-size: 0.86rem;
+  font-weight: 500;
+  cursor: pointer;
 }
 
 .mx-cell-action {

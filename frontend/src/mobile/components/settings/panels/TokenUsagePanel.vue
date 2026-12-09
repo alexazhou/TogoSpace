@@ -322,14 +322,14 @@ function barWidth(item: TokenUsageItem): string {
         </button>
       </div>
 
-      <div v-if="preset === 'custom'" class="mx-field-row">
-        <label class="mx-field mx-field--half">
-          <span class="mx-field__label">{{ t('settings.tokenUsage.range.from') }}</span>
-          <input v-model="customFrom" type="date" class="mx-input" />
+      <div v-if="preset === 'custom'" class="mx-panel-block">
+        <label class="mx-kv-row">
+          <span class="mx-kv-row__label">{{ t('settings.tokenUsage.range.from') }}</span>
+          <input v-model="customFrom" type="date" class="mx-kv-row__input" />
         </label>
-        <label class="mx-field mx-field--half">
-          <span class="mx-field__label">{{ t('settings.tokenUsage.range.to') }}</span>
-          <input v-model="customTo" type="date" class="mx-input" />
+        <label class="mx-kv-row">
+          <span class="mx-kv-row__label">{{ t('settings.tokenUsage.range.to') }}</span>
+          <input v-model="customTo" type="date" class="mx-kv-row__input" />
         </label>
       </div>
 
@@ -393,7 +393,7 @@ function barWidth(item: TokenUsageItem): string {
 
       <template v-else-if="errorMessage">
         <p class="mx-inline-error">{{ errorMessage }}</p>
-        <button type="button" class="mx-btn mx-retry" @click="load">
+        <button type="button" class="mx-cell-action mx-cell-action--primary" @click="load">
           {{ t('settings.tokenUsage.error.retry') }}
         </button>
       </template>

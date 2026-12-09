@@ -157,8 +157,10 @@ async function handleSubmit(): Promise<void> {
 }
 
 function goBack(): void {
-  // 直接深链进聊天页时没有上一页，回退会离开应用，这时改为回列表。
-  if (window.history.length > 1) {
+  // 只有上一条历史明确是消息列表时才用 router.back()；其余场景（深链、刷新、从设置/任务切入等）
+  // 必须显式回到消息列表，避免退回无关页面或退不出当前页。
+  const backPath = typeof window !== 'undefined' ? (window.history.state as { back?: unknown } | null)?.back : null;
+  if (backPath === '/rooms' || backPath === '/') {
     router.back();
     return;
   }

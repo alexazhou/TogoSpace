@@ -369,7 +369,8 @@ function openSlotPicker(slotKey: keyof DefaultModelSlots, label: string): void {
 }
 
 function pickSlotModel(slotKey: keyof DefaultModelSlots, value: string): void {
-  setSlot(slotKey, value);
+  const current = slotValue(config.value?.default_models?.[slotKey] ?? null);
+  setSlot(slotKey, current === value ? '' : value);
   view.value = { kind: 'root' };
 }
 
@@ -499,9 +500,7 @@ onMounted(() => {
 
     <template v-else-if="loadError">
       <p class="mx-inline-error">{{ t('settings.models.loadFailed') }}</p>
-      <div class="mx-panel-actions">
-        <button type="button" class="mx-btn" @click="load">{{ t('settings.feedback.retry') }}</button>
-      </div>
+      <button type="button" class="mx-cell-action mx-cell-action--primary" @click="load">{{ t('settings.feedback.retry') }}</button>
     </template>
 
     <template v-else-if="config">
@@ -528,26 +527,14 @@ onMounted(() => {
         />
       </template>
 
-      <!-- ═══ 默认模型选择器（手机端原生单选列表） ═══ -->
+      <!-- ═══ 默认模型选择器（手机端原生单选列表；再次点击已选项可取消） ═══ -->
       <template v-else-if="view.kind === 'slotPicker'">
-        <SettingsSection :title="view.label">
+        <SettingsSection v-if="slotIsOrphan(config.default_models?.[view.slotKey] ?? null)">
           <div class="mx-panel-block">
             <button
               type="button"
-              class="mx-picker-row"
-              :class="{ 'is-selected': slotValue(config.default_models?.[view.slotKey] ?? null) === '' }"
-              data-test="slot-option-empty"
-              @click="pickSlotModel(view.slotKey, '')"
-            >
-              <span class="mx-picker-row__text">{{ t('common.notConfigured') }}</span>
-              <span v-if="slotValue(config.default_models?.[view.slotKey] ?? null) === ''" class="mx-picker-row__check" aria-hidden="true">✓</span>
-            </button>
-
-            <button
-              v-if="slotIsOrphan(config.default_models?.[view.slotKey] ?? null)"
-              type="button"
               class="mx-picker-row is-selected"
-              @click="backToRoot()"
+              @click="pickSlotModel(view.slotKey, slotValue(config.default_models?.[view.slotKey] ?? null))"
             >
               <span class="mx-picker-row__text">
                 {{ config.default_models?.[view.slotKey] }} · {{ t('settings.models.disabled') }}
@@ -590,10 +577,10 @@ onMounted(() => {
       <template v-else-if="view.kind === 'context'">
         <SettingsSection :title="t('settings.models.contextConfigTitle')">
           <div class="mx-panel-block">
-            <label v-for="field in contextFields" :key="field.key" class="mx-field">
-              <span class="mx-field__label">{{ field.label }}</span>
+            <label v-for="field in contextFields" :key="field.key" class="mx-kv-row">
+              <span class="mx-kv-row__label">{{ field.label }}</span>
               <input
-                class="mx-input"
+                class="mx-kv-row__input"
                 type="number"
                 inputmode="decimal"
                 :data-test="`context-${field.key}`"
@@ -601,11 +588,9 @@ onMounted(() => {
                 @change="setContextNumber(field.key, ($event.target as HTMLInputElement).value)"
               />
             </label>
-            <div class="mx-panel-actions">
-              <button type="button" class="mx-btn" :disabled="!frontendConfig" @click="resetContextToDefaults()">
-                {{ t('settings.models.contextReset') }}
-              </button>
-            </div>
+            <button type="button" class="mx-cell-action" :disabled="!frontendConfig" @click="resetContextToDefaults()">
+              {{ t('settings.models.contextReset') }}
+            </button>
           </div>
         </SettingsSection>
       </template>
@@ -640,11 +625,9 @@ onMounted(() => {
 
           <SettingsSection v-if="providers[view.index].models.length" :title="t('settings.models.testBtn')">
             <div class="mx-panel-block">
-              <div class="mx-panel-actions">
-                <button type="button" class="mx-btn mx-btn--primary" data-test="run-test-btn" :disabled="testRunning" @click="runTest()">
-                  {{ testRunning ? t('settings.models.testing') : t('settings.models.testBtn') }}
-                </button>
-              </div>
+              <button type="button" class="mx-cell-action mx-cell-action--primary" data-test="run-test-btn" :disabled="testRunning" @click="runTest()">
+                {{ testRunning ? t('settings.models.testing') : t('settings.models.testBtn') }}
+              </button>
               <div v-if="testResult" class="mx-panel-line mx-panel-line--stack">
                 <span :class="testResult.status === 'ok' ? 'mx-test-ok' : 'mx-inline-error'">
                   {{ testResult.status === 'ok' ? t('settings.models.testOk') : t('settings.models.testFailed') }}
@@ -748,16 +731,16 @@ onMounted(() => {
                   </span>
                 </div>
                 <div class="mx-row-btns">
-                  <button type="button" class="mx-btn mx-btn--compact" :data-test="`model-edit-${mIndex}`" @click="openModelForm(view.index, mIndex)">
+                  <button type="button" class="mx-inline-link" :data-test="`model-edit-${mIndex}`" @click="openModelForm(view.index, mIndex)">
                     {{ t('common.edit') }}
                   </button>
                   <template v-if="pendingDelete && pendingDelete.kind === 'model' && pendingDelete.providerIndex === view.index && pendingDelete.modelIndex === mIndex">
-                    <button type="button" class="mx-btn mx-btn--compact mx-btn--danger" @click="confirmDelete()">
+                    <button type="button" class="mx-inline-link--danger" @click="confirmDelete()">
                       {{ t('common.confirm') }}
                     </button>
-                    <button type="button" class="mx-btn mx-btn--compact" @click="cancelDelete()">{{ t('common.cancel') }}</button>
+                    <button type="button" class="mx-inline-link" @click="cancelDelete()">{{ t('common.cancel') }}</button>
                   </template>
-                  <button v-else type="button" class="mx-btn mx-btn--compact mx-btn--danger" @click="askDeleteModel(view.index, mIndex)">
+                  <button v-else type="button" class="mx-inline-link--danger" @click="askDeleteModel(view.index, mIndex)">
                     {{ t('common.delete') }}
                   </button>
                 </div>
@@ -792,12 +775,10 @@ onMounted(() => {
             <div class="mx-panel-block">
               <template v-if="pendingDelete && pendingDelete.kind === 'provider' && pendingDelete.providerIndex === view.index">
                 <p class="mx-panel-note">{{ t('settings.models.deleteConfirmMsg', { name: providers[view.index].name }) }}</p>
-                <div class="mx-inline-actions">
-                  <button type="button" class="mx-btn" @click="cancelDelete()">{{ t('common.cancel') }}</button>
-                  <button type="button" class="mx-btn mx-btn--danger" data-test="provider-del-confirm" @click="confirmDelete()">
-                    {{ t('common.confirm') }}
-                  </button>
-                </div>
+                <button type="button" class="mx-cell-action mx-cell-action--danger" data-test="provider-del-confirm" @click="confirmDelete()">
+                  {{ t('common.confirm') }}
+                </button>
+                <button type="button" class="mx-cell-action" @click="cancelDelete()">{{ t('common.cancel') }}</button>
               </template>
               <button
                 v-else
@@ -891,22 +872,20 @@ onMounted(() => {
       <SettingsSection v-if="isDirty" :title="t('settings.models.unsavedTitle')">
         <div class="mx-panel-block">
           <p class="mx-panel-note">{{ t('settings.models.unsavedHint') }}</p>
-          <div class="mx-inline-actions">
-            <button type="button" class="mx-btn" data-test="discard-button" :disabled="isSaving" @click="discardChanges()">
-              {{ t('settings.models.discard') }}
+          <template v-if="!saveConfirming">
+            <button type="button" class="mx-cell-action mx-cell-action--primary" data-test="save-button" :disabled="isSaving" @click="saveConfirming = true">
+              {{ t('common.save') }}
             </button>
-            <template v-if="!saveConfirming">
-              <button type="button" class="mx-btn mx-btn--primary" data-test="save-button" :disabled="isSaving" @click="saveConfirming = true">
-                {{ t('common.save') }}
-              </button>
-            </template>
-            <template v-else>
-              <button type="button" class="mx-btn mx-btn--primary" data-test="save-confirm" :disabled="isSaving" @click="confirmSave()">
-                {{ isSaving ? t('settings.models.saving') : t('common.confirm') }}
-              </button>
-              <button type="button" class="mx-btn" @click="saveConfirming = false">{{ t('common.cancel') }}</button>
-            </template>
-          </div>
+          </template>
+          <template v-else>
+            <button type="button" class="mx-cell-action mx-cell-action--primary" data-test="save-confirm" :disabled="isSaving" @click="confirmSave()">
+              {{ isSaving ? t('settings.models.saving') : t('common.confirm') }}
+            </button>
+            <button type="button" class="mx-cell-action" @click="saveConfirming = false">{{ t('common.cancel') }}</button>
+          </template>
+          <button type="button" class="mx-cell-action mx-cell-action--danger" data-test="discard-button" :disabled="isSaving" @click="discardChanges()">
+            {{ t('settings.models.discard') }}
+          </button>
         </div>
       </SettingsSection>
     </template>

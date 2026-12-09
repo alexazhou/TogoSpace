@@ -253,14 +253,12 @@ function handleSave(): void {
 
       <SettingsSection title="Extra Headers">
         <div class="mx-panel-block">
-          <div v-for="(row, index) in headerRows" :key="index" class="mx-panel-line">
-            <div class="mx-inline-row">
-              <input v-model="row.key" class="mx-input" type="text" placeholder="Header" />
-              <input v-model="row.value" class="mx-input" type="text" placeholder="Value" />
-              <button type="button" class="mx-btn mx-btn--compact mx-btn--danger" @click="removeHeaderRow(index)">
-                {{ t('common.delete') }}
-              </button>
-            </div>
+          <div v-for="(row, index) in headerRows" :key="index" class="mx-kv-row">
+            <input v-model="row.key" class="mx-kv-row__input mx-kv-row__input--left" type="text" placeholder="Header" />
+            <input v-model="row.value" class="mx-kv-row__input" type="text" placeholder="Value" />
+            <button type="button" class="mx-inline-link--danger" @click="removeHeaderRow(index)">
+              {{ t('common.delete') }}
+            </button>
           </div>
           <button type="button" class="mx-cell-action mx-cell-action--primary" @click="addHeaderRow">
             {{ t('settings.models.addHeader') }}
@@ -270,10 +268,10 @@ function handleSave(): void {
 
       <SettingsSection :title="t('settings.models.extraParams')">
         <div class="mx-panel-block">
-          <div class="mx-field">
+          <div class="mx-kv-textarea-wrap">
             <textarea
               v-model="form.extra_params"
-              class="mx-textarea"
+              class="mx-kv-textarea"
               rows="5"
               spellcheck="false"
               placeholder="{ }"
