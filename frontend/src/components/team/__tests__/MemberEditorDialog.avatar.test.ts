@@ -48,37 +48,33 @@ function mountDialog(overrides: Record<string, unknown> = {}) {
   });
 }
 
-describe('MemberEditorDialog 头像（#517，团队管理后台入口）', () => {
+function detail(avatar: string | null) {
+  return {
+    id: 5,
+    name: 'Alice',
+    i18n: {},
+    avatar,
+    model: '',
+    status: 'idle',
+    exec_env: 'host',
+    current_container_id: null,
+    role_template_id: null,
+  };
+}
+
+describe('MemberEditorDialog 头像（#517 / #518 字符串引用，团队管理后台入口）', () => {
   beforeEach(() => {
     __resetAgentAvatarOverrides();
     getAgentDetailMock.mockReset();
     updateAgentPropertiesMock.mockReset();
     successToastMock.mockReset();
-    getAgentDetailMock.mockResolvedValue({
-      id: 5,
-      name: 'Alice',
-      i18n: {},
-      avatar_index: 57,
-      model: '',
-      status: 'idle',
-      exec_env: 'host',
-      current_container_id: null,
-      role_template_id: null,
-    });
-    updateAgentPropertiesMock.mockImplementation(async (_id: number, payload: Record<string, unknown>) => ({
-      id: 5,
-      name: 'Alice',
-      i18n: {},
-      avatar_index: payload.avatar_index,
-      model: '',
-      status: 'idle',
-      exec_env: 'host',
-      current_container_id: null,
-      role_template_id: null,
-    }));
+    getAgentDetailMock.mockResolvedValue(detail('builtin:057'));
+    updateAgentPropertiesMock.mockImplementation(async (_id: number, payload: Record<string, unknown>) =>
+      detail(payload.avatar as string | null),
+    );
   });
 
-  it('打开时读该 Agent 的详情，选择器落在已存编号上', async () => {
+  it('打开时读该 Agent 的详情，选择器落在已存引用上', async () => {
     const wrapper = mountDialog();
     await flushPromises();
 
@@ -88,7 +84,7 @@ describe('MemberEditorDialog 头像（#517，团队管理后台入口）', () =>
   });
 
   it('未存值（null）时显示「未设置」', async () => {
-    getAgentDetailMock.mockResolvedValue({ id: 5, name: 'Alice', i18n: {}, avatar_index: null });
+    getAgentDetailMock.mockResolvedValue(detail(null));
     const wrapper = mountDialog();
     await flushPromises();
     expect(wrapper.find('.avatar-picker__current-text').text()).toContain('未设置');
@@ -102,21 +98,21 @@ describe('MemberEditorDialog 头像（#517，团队管理后台入口）', () =>
     await flushPromises();
 
     expect(updateAgentPropertiesMock).toHaveBeenCalledTimes(1);
-    expect(updateAgentPropertiesMock.mock.calls[0]).toEqual([5, { avatar_index: 3 }]);
+    expect(updateAgentPropertiesMock.mock.calls[0]).toEqual([5, { avatar: 'builtin:003' }]);
     expect(successToastMock).toHaveBeenCalled();
     // 关键：不 emit save —— 不是走草稿树那条路
     expect(wrapper.emitted('save')).toBeUndefined();
     expect(wrapper.find('.avatar-picker__item.is-selected').attributes('data-avatar-index')).toBe('3');
   });
 
-  it('点「用默认」⇒ 提交 null 清除设置', async () => {
+  it('点「用默认」⇒ 提交 avatar: null 清除设置', async () => {
     const wrapper = mountDialog();
     await flushPromises();
 
     await wrapper.find('.avatar-picker__default-btn').trigger('click');
     await flushPromises();
 
-    expect(updateAgentPropertiesMock.mock.calls[0]).toEqual([5, { avatar_index: null }]);
+    expect(updateAgentPropertiesMock.mock.calls[0]).toEqual([5, { avatar: null }]);
     expect(wrapper.findAll('.avatar-picker__item.is-selected')).toHaveLength(0);
   });
 

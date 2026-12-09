@@ -1,17 +1,16 @@
-"""0028 迁移（`agents.avatar_index` 单列）的生命周期测试（#517）。
+"""0028 迁移（`agents.avatar` 字符串列）的生命周期测试（#517 引入、#518 改为字符串形态）。
 
-本迁移只做一件事：给 `agents` 加一列可空的 `avatar_index`。
+本迁移只做一件事：给 `agents` 加一列可空的 `avatar TEXT`，值为 `<kind>:<payload>`
+（`NULL` = 未设置 ⇒ 前端走名字哈希；`builtin:044` = 内置素材；`user:` 等未来形态）。
 
-产品硬线是「加字段不许让存量 Agent 的头像洗牌」。头像在本迁移之前**完全由名字哈希
-决定**（`frontend/src/avatar.ts`：`hash(name) % 100 + 1`，无任何持久化字段），所以
-「不洗牌」在数据层落到两条可验的性质上：
+#518 把它从首版的 `avatar_index INTEGER` 改写过来。**为什么可以改写而不是加 0029**：
+该迁移从未在任何持久库执行过（运行库 `_migrations` 停在 `0027`），也没随发布包出去。
+下面第二组用例就钉「列类型是 TEXT，不是 INTEGER」——如果有人把 0029 补丁那条路走回来，
+这里会立刻红。
 
-1. 存量行迁移后 `avatar_index` 一律是 **NULL**（= 未设置 ⇒ 前端继续走哈希）；
-   如果迁移回填了任何值，等于把「展示规则」变成「数据」，之后调整哈希分配就不再生效。
+产品硬线是「加字段不许让存量 Agent 的头像洗牌」，所以除了数据结构，还要钉两条：
+1. 存量行迁移后 `avatar` 一律是 **NULL**（= 未设置 ⇒ 前端继续走哈希）；
 2. 其它列逐列不变（ALTER 不动存量数据）。
-
-另外钉住执行器的三条既有行为：账本幂等、账本丢失后重跑安全（`duplicate column name`
-被识别为可忽略）、全新库一次到位。
 """
 
 from __future__ import annotations
@@ -57,6 +56,12 @@ def _columns(db_path: Path) -> dict[str, bool]:
         return {row[1]: bool(row[3]) for row in conn.execute("PRAGMA table_info(agents)")}
 
 
+def _column_types(db_path: Path) -> dict[str, str]:
+    """{列名: 声明类型}"""
+    with sqlite3.connect(str(db_path)) as conn:
+        return {row[1]: (row[2] or "").upper() for row in conn.execute("PRAGMA table_info(agents)")}
+
+
 def _rows(db_path: Path) -> list[tuple]:
     """存量列（不含头像列）—— 迁移前后都能查，用来证明「其它列一字未变」。"""
     with sqlite3.connect(str(db_path)) as conn:
@@ -71,17 +76,18 @@ def _rows(db_path: Path) -> list[tuple]:
 def _avatar_values(db_path: Path) -> list[tuple]:
     """头像列（迁移后才存在）。"""
     with sqlite3.connect(str(db_path)) as conn:
-        return list(conn.execute("SELECT avatar_index FROM agents ORDER BY id"))
+        return list(conn.execute("SELECT avatar FROM agents ORDER BY id"))
 
 
 def test_0028_adds_nullable_avatar_column(tmp_path: Path) -> None:
-    """存量库升到 0028：`avatar_index` 存在且可空，老行是 NULL，其它列不变。"""
+    """存量库升到 0028：`avatar` 存在且可空，老行是 NULL，其它列不变。"""
     db_path = tmp_path / "test.db"
     _migrate_before_0028(db_path)
     _seed_agents(db_path)
 
     columns_before = _columns(db_path)
-    assert "avatar_index" not in columns_before, "0028 之前不该有 avatar_index"
+    assert "avatar" not in columns_before, "0028 之前不该有 avatar"
+    assert "avatar_index" not in columns_before, "0028 之前不该有 avatar_index（首版已按 #518 改写掉）"
     rows_before = _rows(db_path)
 
     applied = db.migrate_database(db_path, migrations_dir=MIGRATIONS_DIR)
@@ -89,7 +95,7 @@ def test_0028_adds_nullable_avatar_column(tmp_path: Path) -> None:
     assert MIGRATION_0028 in applied
     assert applied.index(MIGRATION_0028) == 0, f"0028 之后不该还有更早的待执行迁移：{applied}"
     columns = _columns(db_path)
-    assert columns["avatar_index"] is False, "avatar_index 必须可空：「未设置」与「选了 1 号」是两种状态"
+    assert columns["avatar"] is False, "avatar 必须可空：「未设置」与「设为某张」是两种状态"
     # 其它列的可空性没被 ALTER 改掉
     assert columns["team_id"] is True
     assert columns["name"] is True
@@ -99,6 +105,37 @@ def test_0028_adds_nullable_avatar_column(tmp_path: Path) -> None:
     assert _avatar_values(db_path) == [(None,)] * len(rows_before)
     # 其它列逐值未变
     assert _rows(db_path) == rows_before
+
+
+def test_0028_column_is_text_not_integer(tmp_path: Path) -> None:
+    """**#518 的关键断言**：列声明类型是 TEXT（字符串形态），不是 INTEGER。
+
+    `avatar` 要能装 `<kind>:<payload>`（`builtin:044`、未来的 `user:123`）。
+    若有人把这条迁移改回 INTEGER，或者另加一条 0029 做类型补丁，这里会红；
+    同时断言不存在 `avatar_index` 中转列（改写方案不留残壳）。
+    """
+    db_path = tmp_path / "test.db"
+    db.migrate_database(db_path, migrations_dir=MIGRATIONS_DIR)
+
+    types = _column_types(db_path)
+    assert types["avatar"] in {"TEXT", "VARCHAR", "CHAR"}, f"avatar 应为文本列，实际 {types['avatar']!r}"
+    assert "avatar_index" not in types, f"不该保留 INTEGER 中转列：{sorted(types)}"
+
+
+def test_0028_stores_and_reads_back_full_ref(tmp_path: Path) -> None:
+    """列能原样存下带前缀的引用串（不是只装得下数字）。"""
+    db_path = tmp_path / "test.db"
+    db.migrate_database(db_path, migrations_dir=MIGRATIONS_DIR)
+    _seed_agents(db_path)
+
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute("UPDATE agents SET avatar = ? WHERE name = 'alice'", ("builtin:044",))
+
+    assert _avatar_values(db_path)[0] == ("builtin:044",)
+    # 未来形态的**编码**能进列（写入路径是否放行是 API 层的事，不归迁移管）
+    with sqlite3.connect(str(db_path)) as conn:
+        conn.execute("UPDATE agents SET avatar = ? WHERE name = 'bob'", ("user:123",))
+    assert _avatar_values(db_path)[1] == ("user:123",)
 
 
 def test_0028_keeps_existing_indexes_and_uniqueness(tmp_path: Path) -> None:
@@ -182,5 +219,5 @@ def test_fresh_database_has_avatar_column(tmp_path: Path) -> None:
 
     assert MIGRATION_0028 in applied
     columns = _columns(db_path)
-    assert "avatar_index" in columns
-    assert columns["avatar_index"] is False
+    assert "avatar" in columns
+    assert columns["avatar"] is False

@@ -1,8 +1,16 @@
+import re
 from typing import Optional
 
-from pydantic import BaseModel, Field, StrictInt
+from pydantic import BaseModel, Field, StrictStr
 
-from constants import AVATAR_INDEX_MAX, AVATAR_INDEX_MIN, DriverType, AgentStatus
+from constants import (
+    AVATAR_INDEX_MAX,
+    AVATAR_INDEX_MIN,
+    AVATAR_KIND_BUILTIN,
+    AVATAR_REF_MAX_LEN,
+    AgentStatus,
+    DriverType,
+)
 from controller.baseController import BaseHandler
 from dal.db import gtTeamManager, gtAgentManager, gtRoleTemplateManager, gtAgentTaskManager
 from service.agentService.toolRegistry import validate_tool_allow_specs
@@ -399,43 +407,113 @@ class AgentModifyPropertiesRequest(BaseModel):
     model: str | None = None
     allow_tools: list[str] | None = None
     allow_skills: list[str] | None = None
-    # 头像编号（#517）。显式传 `null` = 清除设置、回到「按 name 哈希」；
-    # 字段缺席 = 不改动（与上面三个字段一致，靠 `model_fields_set` 区分）。
+    # 头像引用（#517 引入、#518 改为字符串形态）。显式传 `null` = 清除设置、回到
+    # 「按 name 哈希」；字段缺席 = 不改动（与上面三个字段一致，靠 `model_fields_set` 区分）。
+    # 值形如 `<kind>:<payload>`，当前只放行 `builtin:<1..116>`，见 `_assert_valid_avatar_ref`。
     #
-    # 用 `StrictInt` 而不是 `int`：pydantic 的宽松模式里 `true` 会被当成 1（Python 里
-    # `bool` 是 `int` 的子类），请求体里一个 `"avatar_index": true` 就会静默改成 1 号头像。
-    # 严格模式把这类类型错误挡在解析阶段（`1.5` / `"57"` 同理）。
-    avatar_index: StrictInt | None = None
+    # 用 `StrictStr` 而不是 `str`：宽松模式下 pydantic 会做类型转换，`1` / `true` 这类
+    # 值可能被悄悄"转成字符串"写进库；严格模式把它们挡在解析阶段。
+    avatar: StrictStr | None = None
 
 
-def _assert_valid_avatar_index(value: int | None) -> None:
-    """校验头像编号落在素材范围内（`None` = 清除设置，永远合法）。
+#: `avatar` 的编码形态：`<kind>:<payload>`。
+#: kind 限定 `[a-z][a-z0-9_]{0,15}`（小写、便于 SQL `LIKE 'builtin:%'` 筛选与未来扩展），
+#: payload 由各自的 kind 自行解释（`builtin` 是十进制编号）。
+_AVATAR_REF_RE = re.compile(r"^(?P<kind>[a-z][a-z0-9_]{0,15}):(?P<payload>.+)$")
 
-    为什么不放进 pydantic 的约束（`Field(ge=...)`）：pydantic 的 `None` 与「越界整型」
-    会走同一套校验报错，而本接口要区分「清除设置」与「非法值」两种语义；且范围来自
-    `constants`（素材张数会变），放在这里能给出带上下界的错误信息。
-    也拦 `bool`：Python 里 `True` 是 `int` 的子类，不加这一条会把 `true` 当成 1。
-    HTTP 入口已经由 `avatar_index: StrictInt` 挡住布尔/浮点/字符串，这里是**兜底**：
-    本函数可能被别的写入路径直接调用（不经那个请求模型）。
+
+def _assert_valid_avatar_ref(value: str | None) -> None:
+    """校验头像引用的形态与取值范围（`None` = 清除设置，永远合法）。
+
+    分成三层，各自有独立理由：
+
+    1. **类型/长度**：必须是字符串且不超过 `AVATAR_REF_MAX_LEN`。`bool` 单独拦一次 ——
+       Python 里 `True` 是 `int` 的子类，虽然 `StrictStr` 已挡住 HTTP 入口，但本函数
+       也可能被别的写入路径直接调用（不经请求模型），这里是兜底。
+    2. **编码形态**：必须匹配 `<kind>:<payload>`。不匹配就拒绝，而不是当"未设置"处理 ——
+       把非法值静默降级成 NULL，等于用户以为设置成功了、库里却什么都没有。
+    3. **kind 白名单 + 载荷范围**：当前白名单只有 `builtin`（内置素材，编号
+       `AVATAR_INDEX_MIN..AVATAR_INDEX_MAX`）。**编码空间能容纳未来形态（`user:` /
+       `url:` 都符合第 2 层），但本版不放行**：写进一个前端渲染不出来的形态等于写坏数据，
+       等该形态真的实现时再往这里加一项。
+
+    为什么不放进 pydantic 的约束（`Field(pattern=...)`）：本接口要区分「清除设置（null）」
+    与「非法值」两种语义，而 pydantic 的校验失败会统一走「参数不合法」；此外范围来自
+    `constants`（素材张数会变），放在这里能一次给全「支持哪些 kind + 编号区间」。
     """
     if value is None:
         return
     assertUtil.assertFalse(
         isinstance(value, bool),
-        error_message=f"avatar_index 必须是整数，收到布尔值 {value!r}",
-        error_code="invalid_avatar_index",
+        error_message=f"avatar 必须是字符串，收到布尔值 {value!r}",
+        error_code="invalid_avatar",
     )
     assertUtil.assertTrue(
-        isinstance(value, int) and AVATAR_INDEX_MIN <= value <= AVATAR_INDEX_MAX,
-        error_message=(
-            f"avatar_index 必须在 {AVATAR_INDEX_MIN}..{AVATAR_INDEX_MAX} 之间，收到 {value!r}"
-        ),
-        error_code="invalid_avatar_index",
+        isinstance(value, str),
+        error_message=f"avatar 必须是字符串，收到 {type(value).__name__}: {value!r}",
+        error_code="invalid_avatar",
     )
+    assertUtil.assertTrue(
+        len(value) <= AVATAR_REF_MAX_LEN,
+        error_message=f"avatar 长度不得超过 {AVATAR_REF_MAX_LEN}，收到 {len(value)} 字符",
+        error_code="invalid_avatar",
+    )
+
+    match = _AVATAR_REF_RE.match(value)
+    assertUtil.assertNotNull(
+        match,
+        error_message=(
+            f"avatar 必须形如 <kind>:<payload>（当前只支持 kind='{AVATAR_KIND_BUILTIN}'），"
+            f"收到 {value!r}"
+        ),
+        error_code="invalid_avatar",
+    )
+    kind = match.group("kind")
+    payload = match.group("payload")
+
+    assertUtil.assertEqual(
+        kind,
+        AVATAR_KIND_BUILTIN,
+        error_message=(
+            f"avatar 的 kind 当前只支持 '{AVATAR_KIND_BUILTIN}'（其他形态尚未实现），"
+            f"收到 {kind!r}；完整值 {value!r}"
+        ),
+        error_code="invalid_avatar",
+    )
+
+    # `isascii()` 是为了挡住 `"٠٤٤"` 这类 `isdigit()` 为真、`int()` 也能解析的非 ASCII 数字 ——
+    # 否则同一个编号会出现多种写法，而前端按 ASCII 解析会认不出来。
+    assertUtil.assertTrue(
+        payload.isascii() and payload.isdigit() and len(payload) <= 3
+        and AVATAR_INDEX_MIN <= int(payload) <= AVATAR_INDEX_MAX,
+        error_message=(
+            f"avatar 的编号必须是 {AVATAR_INDEX_MIN}..{AVATAR_INDEX_MAX} 之间的十进制数字，"
+            f"收到 {payload!r}；完整值 {value!r}"
+        ),
+        error_code="invalid_avatar",
+    )
+
+
+def _normalize_avatar_ref(value: str | None) -> str | None:
+    """把校验通过的引用规范化成库里唯一的写法（`None` 原样返回）。
+
+    只做一件事：`builtin` 的编号补零到 3 位，与素材文件名对齐。
+    ⇒ `builtin:57` 与 `builtin:057` 是同一个设置，**入库只保留 `builtin:057` 这一种写法**，
+    避免同一语义在库里出现多种表现（读侧、`LIKE` 筛选、后续 diff 都会因此变复杂）。
+    """
+    if value is None:
+        return None
+    match = _AVATAR_REF_RE.match(value)
+    if match is None:
+        return value
+    payload = match.group("payload")
+    if match.group("kind") == AVATAR_KIND_BUILTIN:
+        return f"{AVATAR_KIND_BUILTIN}:{int(payload):03d}"
+    return value
 
 
 class AgentModifyPropertiesHandler(BaseHandler):
-    """POST /agents/<agent_id>/modify_properties.json - 修改 Agent 的运行时属性 (allow_tools, allow_skills)"""
+    """POST /agents/<agent_id>/modify_properties.json - 修改 Agent 的运行时属性 (model, allow_tools, allow_skills, avatar)"""
 
     async def post(self, agent_id_str: str) -> None:
         agent_id = int(agent_id_str)
@@ -456,9 +534,9 @@ class AgentModifyPropertiesHandler(BaseHandler):
         if "allow_skills" in request.model_fields_set:
             agent.allow_skills = request.allow_skills
 
-        if "avatar_index" in request.model_fields_set:
-            _assert_valid_avatar_index(request.avatar_index)
-            agent.avatar_index = request.avatar_index
+        if "avatar" in request.model_fields_set:
+            _assert_valid_avatar_ref(request.avatar)
+            agent.avatar = _normalize_avatar_ref(request.avatar)
 
         await gtAgentManager.save_agent(agent)
 
