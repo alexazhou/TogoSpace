@@ -26,6 +26,9 @@ const form = ref<DefaultModelSlots>({
   advanced: '',
 });
 
+/** 打开弹窗时的快照：用来判断有没有真的改过，没改就别让「确认」能点。 */
+const initialForm = ref<DefaultModelSlots>({ ...form.value });
+
 const enabledProviders = computed(() =>
   props.providers.filter(p => p.enable && p.models.length > 0)
 );
@@ -39,8 +42,13 @@ const modelSlots = [
 
 function openDialog(): void {
   form.value = { ...props.defaultModels };
+  initialForm.value = { ...props.defaultModels };
   visible.value = true;
 }
+
+const hasChanges = computed(() =>
+  modelSlots.some(slot => (form.value[slot.key] ?? '') !== (initialForm.value[slot.key] ?? ''))
+);
 
 function closeDialog(): void {
   visible.value = false;
@@ -110,7 +118,7 @@ function resolveProviderName(value: string | null): string {
 
           <template #footer-trailing>
         <button type="button" class="secondary-button" @click="closeDialog">{{ t('common.cancel') }}</button>
-        <button type="button" class="secondary-button" @click="handleSave">{{ t('common.confirm') }}</button>
+        <button type="button" class="secondary-button" :disabled="!hasChanges" @click="handleSave">{{ t('common.confirm') }}</button>
       </template>
     </ModalDialog>
   </section>

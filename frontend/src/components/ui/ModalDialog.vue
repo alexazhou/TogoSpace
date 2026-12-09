@@ -94,7 +94,7 @@ function handleOverlayClick(e: MouseEvent): void {
           </div>
           <button
             type="button"
-            class="ghost-button ui-modal__close"
+            class="icon-button ui-modal__close"
             :aria-label="closeLabel || undefined"
             @click="emit('close')"
           >
@@ -176,10 +176,6 @@ function handleOverlayClick(e: MouseEvent): void {
 
 .ui-modal__close {
   flex-shrink: 0;
-  min-width: 32px;
-  height: 32px;
-  padding: 0;
-  font-size: 1rem;
 }
 
 .ui-modal__footer {
@@ -197,6 +193,9 @@ function handleOverlayClick(e: MouseEvent): void {
 
 .ui-modal__footer-trailing {
   justify-content: flex-end;
+  /* 只用 footer-trailing 时（没有 leading/footer），space-between 会把它留在左边；
+     这里强制靠右，底部动作按钮永远贴右下。 */
+  margin-left: auto;
 }
 
 @media (max-width: 640px) {
@@ -213,6 +212,10 @@ function handleOverlayClick(e: MouseEvent): void {
   .ui-modal__footer {
     align-items: stretch;
     flex-direction: column;
+  }
+
+  .ui-modal__footer-trailing {
+    margin-left: 0;
   }
 }
 </style>

@@ -232,7 +232,7 @@ onBeforeUnmount(() => {
             </button>
             <button
               type="button"
-              class="avatar-picker__popup-close"
+              class="icon-button avatar-picker__popup-close"
               :aria-label="t('common.close')"
               @click="closePopup"
             >
@@ -362,27 +362,12 @@ onBeforeUnmount(() => {
   color: var(--text-strong);
 }
 
-/* 关窗按钮是纯图标按钮：不加边框，只在 hover/focus 时给底色。
-   全局的通用按钮（`.ghost-button` 等）都带边框，没有无边框图标按钮这一档，所以这里单独写。 */
+/* 关窗按钮用通用的无边框图标按钮 `.icon-button`，这里只把尺寸收到弹层头部这一档。 */
 .avatar-picker__popup-close {
   flex: 0 0 auto;
   width: 24px;
   height: 24px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border: none;
   border-radius: 6px;
-  background: transparent;
-  color: var(--muted);
-  font-size: 1rem;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.avatar-picker__popup-close:hover {
-  background: var(--surface-soft, rgba(255, 255, 255, 0.08));
-  color: var(--text-strong);
 }
 
 .avatar-picker__grid {

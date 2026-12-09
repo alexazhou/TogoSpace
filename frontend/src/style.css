@@ -146,6 +146,35 @@ textarea {
   transform: none;
 }
 
+/* 纯图标按钮（关窗 × 这类）：不画边框和底色，hover/focus 才给一层底色。
+   尺寸默认 32px 方形，需要的场合在组件里覆盖 width/height 即可。 */
+.icon-button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 32px;
+  height: 32px;
+  padding: 0;
+  border: none;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 1rem;
+  line-height: 1;
+  cursor: pointer;
+  transition: background 0.18s ease, color 0.18s ease;
+}
+
+.icon-button:hover:not(:disabled) {
+  background: var(--surface-soft);
+  color: var(--text-strong);
+}
+
+.icon-button:disabled {
+  opacity: 0.56;
+  cursor: not-allowed;
+}
+
 .button-danger {
   color: #e5484d;
   border-color: #e5484d;
