@@ -5,6 +5,7 @@ import { createMemoryHistory, createRouter } from 'vue-router';
 import { ref } from 'vue';
 import zhCN from '../../locales/zh-CN.json';
 import type { AgentTask } from '../../types';
+import { useMobileTheme } from '../composables/useMobileTheme';
 
 /**
  * #502 标准 1–5 的页面级判据（挂真页面，只把网络/运行时依赖替换掉）：
@@ -23,9 +24,9 @@ vi.mock('../../api', () => ({
 }));
 
 /**
- * 运行时状态做成**同一份且可改**：`teamId` 是 ref、`switchTeam` 真的把它改掉——
- * 只有这样才验得出「顶栏切团队 → 列表拿新 id 重拉」（#510），
- * 若 mock 成固定 ref，切换类判据就永远恒绿。每条用例前由 `beforeEach` 复位成团队 2。
+ * 运行时状态做成**同一份且可改**：`teamId` 是 ref，可以在用例里直接改它来模拟
+ * 「团队在别处被切换」——只有这样才验得出「任务列表跟着新团队重拉」，
+ * 若 mock 成固定 ref，这类判据就永远恒绿。每条用例前由 `beforeEach` 复位成团队 2。
  */
 vi.mock('../composables/useMobileRuntime', async () => {
   const { ref } = await import('vue');
@@ -44,34 +45,6 @@ vi.mock('../composables/useMobileRuntime', async () => {
     }),
   };
 });
-
-// 顶栏的团队名与下拉取自 teamStore（切团队走运行时，不自己另造状态）。
-vi.mock('../../teamStore', () => ({
-  teams: ref([
-    {
-      id: 2,
-      name: 'product',
-      i18n: { display_name: { 'zh-CN': '产品组' } },
-      working_directory: '',
-      config: {},
-      max_function_calls: null,
-      enabled: true,
-      created_at: '2026-12-06T10:00:00',
-      updated_at: '2026-12-06T10:00:00',
-    },
-    {
-      id: 3,
-      name: 'core',
-      i18n: { display_name: { 'zh-CN': '内核组' } },
-      working_directory: '',
-      config: {},
-      max_function_calls: null,
-      enabled: true,
-      created_at: '2026-12-06T10:00:00',
-      updated_at: '2026-12-06T10:00:00',
-    },
-  ]),
-}));
 
 vi.mock('../../realtime/selectors', () => ({
   useTeamAgents: () => ref([
@@ -138,6 +111,9 @@ beforeEach(() => {
   getTaskDetail.mockReset();
   runtime.teamId.value = 2;
   runtime.switchTeam.mockClear();
+  // 主题是模块级状态，别的用例可能留下暗色；顶栏主题按钮的文案随它变，
+  // 逐条用例先钉回亮色，断言才不会看别人的脸色。
+  useMobileTheme().setMode('light');
 });
 
 describe('mobile 任务页 · 列表', () => {
@@ -524,37 +500,51 @@ describe('mobile 任务页 · 分组空态（#509：修 #502 遗留的文案自�
   });
 });
 
-describe('mobile 任务页 · 顶栏与切团队（#510）', () => {
-  it('列表页有顶栏：团队名来自当前团队，且没有头像、没有搜索/新建任务入口', async () => {
+describe('mobile 任务页 · 合并头部（#510）', () => {
+  it('标题、条数、筛选 chips、主题按钮收在同一个 header 里；没有团队切换、搜索、新建', async () => {
     getTeamTasks.mockResolvedValue([makeTask({ id: 1, status: 'IN_PROGRESS', title: '在做的事' })]);
     const { wrapper, t } = await mountPage();
 
-    expect(wrapper.find('.mx-topbar').exists()).toBe(true);
-    expect(wrapper.find('.mx-topbar__team-name').text()).toBe('产品组');
+    // 不再有独立的顶栏：只剩一个头部。
+    expect(wrapper.find('.mx-topbar').exists()).toBe(false);
+    const header = wrapper.find('.mx-tasks__header');
+    expect(header.exists()).toBe(true);
 
-    // 头像：DOM 里一条都没有（不是盖住/缩成 0）
-    expect(wrapper.find('.mx-topbar__team-icon').exists()).toBe(false);
-    expect(wrapper.findAll('.mx-topbar img')).toHaveLength(0);
+    // 合并后的头部：标题 + 条数 + 筛选 chips + 主题按钮都在这一个元素里。
+    expect(header.find('.mx-page__title').text()).toBe(t('console.taskListTitle'));
+    expect(header.find('.mx-page__subtitle').text()).toBe(t('console.taskSummary', { count: 1 }));
+    expect(header.find('.mx-filters').exists()).toBe(true);
+    expect(header.findAll('.mx-filters__chip')).toHaveLength(3);
 
-    // 只留主题这一个图标入口：搜索与新建任务都不渲染
-    expect(wrapper.findAll('.mx-topbar__icon-btn')).toHaveLength(1);
-    const labels = wrapper.findAll('.mx-topbar button').map((button) => button.attributes('aria-label'));
+    const labels = header.findAll('button').map((button) => button.attributes('aria-label'));
+    expect(labels).toContain(t('topbar.switchToDark'));
+    // 团队切换整个不渲染（不只是置灰/收起）；搜索与新建任务也不渲染。
+    expect(labels).not.toContain(t('topbar.selectTeam'));
     expect(labels).not.toContain(t('console.searchRoomsPlaceholder'));
     expect(labels).not.toContain(t('room.newRoom'));
+    expect(wrapper.find('.mx-topbar__team').exists()).toBe(false);
+    expect(wrapper.find('.mx-topbar__menu').exists()).toBe(false);
   });
 
-  it('顶栏切团队：switchTeam 收到目标 id，列表用新团队 id 重拉（数据跟着团队走）', async () => {
+  it('头部只有一道下边框：标题条与筛选条之间不再各画一条分隔线', async () => {
     getTeamTasks.mockResolvedValue([makeTask({ id: 1, status: 'IN_PROGRESS', title: '在做的事' })]);
     const { wrapper } = await mountPage();
+
+    // chips 在 header 内部，而不是 header 之后的兄弟节点。
+    const header = wrapper.find('.mx-tasks__header');
+    expect(header.find('.mx-filters').exists()).toBe(true);
+    expect(wrapper.findAll('.mx-page__header')).toHaveLength(1);
+  });
+
+  it('团队在别处被切换后，任务列表仍跟着新团队 id 重拉（数据跟着团队走）', async () => {
+    getTeamTasks.mockResolvedValue([makeTask({ id: 1, status: 'IN_PROGRESS', title: '在做的事' })]);
+    await mountPage();
     expect(getTeamTasks).toHaveBeenLastCalledWith(2, true, 1000);
 
-    await wrapper.find('.mx-topbar__team').trigger('click');
-    await wrapper.findAll('.mx-topbar__menu-item')[1].trigger('click');
+    // 模拟在会话列表页切了团队：运行时 teamId 变 3，任务页要跟着重拉。
+    runtime.teamId.value = 3;
     await flushPromises();
 
-    expect(runtime.switchTeam).toHaveBeenCalledWith(3);
-    // 关键：不是只换顶栏文字，列表也按团队 3 重拉了
     expect(getTeamTasks).toHaveBeenLastCalledWith(3, true, 1000);
-    expect(wrapper.find('.mx-topbar__team-name').text()).toBe('内核组');
   });
 });

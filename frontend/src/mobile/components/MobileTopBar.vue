@@ -3,10 +3,10 @@ import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { displayName } from '../../utils';
 import type { TeamSummary } from '../../types';
-import { useMobileTheme } from '../composables/useMobileTheme';
+import MobileThemeButton from './MobileThemeButton.vue';
 
 /**
- * 手机端紧凑顶栏（#492 标准 3）：团队切换下拉 + 搜索 + 隐藏 Agent 间对话 + 新建对话 + 日/夜主题切换。
+ * 手机端会话页紧凑顶栏（#492 标准 3）：团队切换下拉 + 搜索 + 隐藏 Agent 间对话 + 新建对话 + 日/夜主题切换。
  *
  * 设计取舍：
  * - 入口挤在一行里，宽度只够放「图标」；搜索展开时**整行让给输入框**（占位替换），
@@ -15,20 +15,20 @@ import { useMobileTheme } from '../composables/useMobileTheme';
  *   与设计稿的紧凑弹出层差得远。
  * - **不放团队头像**（#510，Operator 定）：头像占 30px 却只承担装饰，去掉后团队名直接
  *   从行首起、留给名字的宽度更多；它的占位底色块一并删掉，不靠空白撑位置。
- * - 任务页复用同一条顶栏但**关掉搜索与新建**（搜索后端无接口、手机端无新建任务能力，
- *   放上去就是空壳）：入口用 props 关，而不是复制一份组件，避免两套团队下拉走两条维护线。
+ * - 只有会话列表页用它。任务页的头部把标题、条数、筛选 chips 与主题按钮合成一条
+ *   （见 `MobileTasksPage`），不再叠两层栏，所以不在这里开「关掉某入口」的开关。
  */
 const props = withDefaults(defineProps<{
   teams: TeamSummary[];
   teamId: number | null;
   /** 搜索结果条数，给输入框右侧一个计数（让「搜了但没结果」与「列表为空」区分开）。 */
   resultCount?: number | null;
-  /** 是否给搜索入口（任务页置 false）。 */
+  /** 是否给搜索入口。 */
   showSearch?: boolean;
-  /** 是否给「新建对话」入口（任务页置 false）。 */
+  /** 是否给「新建对话」入口。 */
   showNewRoom?: boolean;
   /**
-   * #513「隐藏 Agent 间对话」的切换图标：只在会话列表页出现（任务页置 false）。
+   * #513「隐藏 Agent 间对话」的切换图标：只在会话列表页出现。
    * 形态与 PC 顶栏一致——**隐藏中时图标压一道灰斜杠**，颜色不额外高亮。
    */
   showAgentChatFilter?: boolean;
@@ -54,15 +54,12 @@ const emit = defineEmits<{
 const query = defineModel<string>('query', { default: '' });
 
 const { t } = useI18n();
-const { isDark, toggle: toggleTheme } = useMobileTheme();
 
 const menuOpen = ref(false);
 const searchOpen = ref(false);
 
 const activeTeam = computed(() => props.teams.find((team) => team.id === props.teamId) ?? null);
 const activeTeamName = computed(() => (activeTeam.value ? displayName(activeTeam.value) : ''));
-
-const themeLabel = computed(() => (isDark.value ? t('topbar.switchToLight') : t('topbar.switchToDark')));
 
 /** 与 PC 同一套文案：显示中 = 「隐藏 Agent 间对话」；隐藏中 = 「显示 Agent 间对话（已隐藏 N 个）」。 */
 const agentChatLabel = computed(() => (
@@ -187,28 +184,8 @@ watch(menuOpen, (open) => {
             <path d="M12 5v14M5 12h14" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" />
           </svg>
         </button>
-        <button type="button" class="mx-topbar__icon-btn" :aria-label="themeLabel" :title="themeLabel" @click="toggleTheme">
-          <!-- 当前是暗色 → 按钮给出「切换到亮色」的太阳；反之给月亮 -->
-          <svg v-if="isDark" viewBox="0 0 24 24" class="mx-topbar__icon" aria-hidden="true">
-            <circle cx="12" cy="12" r="4.2" fill="none" stroke="currentColor" stroke-width="1.8" />
-            <path
-              d="M12 3v2.2M12 18.8V21M3 12h2.2M18.8 12H21M5.6 5.6l1.6 1.6M16.8 16.8l1.6 1.6M18.4 5.6l-1.6 1.6M7.2 16.8l-1.6 1.6"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.7"
-              stroke-linecap="round"
-            />
-          </svg>
-          <svg v-else viewBox="0 0 24 24" class="mx-topbar__icon" aria-hidden="true">
-            <path
-              d="M20 14.2A8.2 8.2 0 0 1 9.8 4a8.6 8.6 0 1 0 10.2 10.2z"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.8"
-              stroke-linejoin="round"
-            />
-          </svg>
-        </button>
+        <!-- 主题按钮与任务页头部共用同一个组件，避免两处各画一套日/月图标。 -->
+        <MobileThemeButton />
       </div>
     </template>
 

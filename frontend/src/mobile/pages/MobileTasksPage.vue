@@ -5,11 +5,10 @@ import { useRoute, useRouter } from 'vue-router';
 import { getTaskDetail, getTeamTasks } from '../../api';
 import { getAgentAvatarUrl } from '../../avatar';
 import { useTeamAgents } from '../../realtime/selectors';
-import { teams } from '../../teamStore';
 import { displayName } from '../../utils';
 import type { AgentTask } from '../../types';
 import { useMobileRuntime } from '../composables/useMobileRuntime';
-import MobileTopBar from '../components/MobileTopBar.vue';
+import MobileThemeButton from '../components/MobileThemeButton.vue';
 import MobileTaskDetailPanel from '../components/tasks/MobileTaskDetailPanel.vue';
 import MobileTaskRow from '../components/tasks/MobileTaskRow.vue';
 import {
@@ -43,7 +42,7 @@ const props = defineProps<{ taskId?: number }>();
 const { t } = useI18n();
 const router = useRouter();
 const route = useRoute();
-const { teamId, switchTeam } = useMobileRuntime();
+const { teamId } = useMobileRuntime();
 const agents = useTeamAgents(teamId);
 
 const tasks = ref<AgentTask[]>([]);
@@ -176,14 +175,6 @@ watch(teamId, () => {
   void load();
 });
 
-/**
- * 顶栏切团队（#510）：只调既有 `switchTeam`，不另造团队状态——
- * 切换后的重拉由上面的 `watch(teamId)` 负责，这里不再写一份加载逻辑（两处并存必然漂移）。
- */
-async function onTeamSwitch(nextTeamId: number): Promise<void> {
-  await switchTeam(nextTeamId);
-}
-
 watch(selectedTaskId, (id) => {
   if (id === null) {
     detail.value = null;
@@ -274,46 +265,42 @@ function selectFilter(filter: TaskFilter): void {
   />
 
   <section v-else class="mx-page">
-    <!-- 顶栏（#510）：团队名可点开切团队 + 主题快捷按钮；**不给搜索与新建任务**
-         （搜索后端无接口、手机端无新建任务能力，放上去是空壳）。头像按 Operator 口径不做。 -->
-    <MobileTopBar
-      :teams="teams"
-      :team-id="teamId"
-      :show-search="false"
-      :show-new-room="false"
-      @switch-team="onTeamSwitch"
-    />
+    <!-- 头部一条到底：标题 + 条数 + 主题切换 + 筛选 chips（不再叠「顶栏 / 标题条」两层）。
+         **不给团队切换**——任务列表跟随当前团队，在这一页切团队只会让人分不清看到的是哪队任务；
+         也**不给搜索与新建任务**（搜索后端无接口、手机端无新建任务能力，放上去是空壳）。 -->
+    <header class="mx-page__header mx-tasks__header">
+      <div class="mx-tasks__header-row">
+        <div class="mx-page__title-block">
+          <h1 class="mx-page__title">{{ t('console.taskListTitle') }}</h1>
+          <p class="mx-page__subtitle">
+            {{ t('console.taskSummary', { count: tasks.length }) }}
+          </p>
+        </div>
+        <MobileThemeButton />
+      </div>
 
-    <header class="mx-page__header mx-page__header--under-topbar">
-      <div class="mx-page__title-block">
-        <h1 class="mx-page__title">{{ t('console.taskListTitle') }}</h1>
-        <p class="mx-page__subtitle">
-          {{ t('console.taskSummary', { count: tasks.length }) }}
-        </p>
+      <!-- 筛选 chips（#508）：三档 + **真实条数**，数字与切档后列表条数同源（见 taskFilterCounts）。
+           加载中/失败时不渲染，避免显示一排 0 让人以为「真的没有任务」。 -->
+      <div
+        v-if="!loading && !failed && tasks.length > 0"
+        class="mx-filters"
+        role="group"
+        :aria-label="t('console.taskListTitle')"
+      >
+        <button
+          v-for="filter in TASK_FILTERS"
+          :key="filter"
+          type="button"
+          class="mx-filters__chip"
+          :class="{ 'mx-filters__chip--active': activeFilter === filter }"
+          :aria-pressed="activeFilter === filter"
+          @click="selectFilter(filter)"
+        >
+          {{ filterLabel(filter) }}
+          <span class="mx-filters__count">({{ filterCounts[filter] }})</span>
+        </button>
       </div>
     </header>
-
-    <!-- 筛选 chips（#508）：三档 + **真实条数**，数字与切档后列表条数同源（见 taskFilterCounts）。
-         加载中/失败时不渲染，避免显示一排 0 让人以为「真的没有任务」。 -->
-    <div
-      v-if="!loading && !failed && tasks.length > 0"
-      class="mx-filters"
-      role="group"
-      :aria-label="t('console.taskListTitle')"
-    >
-      <button
-        v-for="filter in TASK_FILTERS"
-        :key="filter"
-        type="button"
-        class="mx-filters__chip"
-        :class="{ 'mx-filters__chip--active': activeFilter === filter }"
-        :aria-pressed="activeFilter === filter"
-        @click="selectFilter(filter)"
-      >
-        {{ filterLabel(filter) }}
-        <span class="mx-filters__count">({{ filterCounts[filter] }})</span>
-      </button>
-    </div>
 
     <div class="mx-page__body">
       <p v-if="loading" class="mx-hint">{{ t('console.loadingTasks') }}</p>
@@ -392,10 +379,22 @@ function selectFilter(filter: TaskFilter): void {
 </template>
 
 <style scoped>
-/* 顶栏已经吃掉 `--mx-safe-top`（状态栏安全区），标题条不再叠一次，否则刘海机上多出一条空白带。
-   顶栏自带下边框，标题条这条下边框留着——两段内容各画自己的分隔线，视觉上是「栏/标题/列表」三段。 */
-.mx-page__header--under-topbar {
-  padding-top: 12px;
+/* 合并头部：标题行 + 筛选 chips 合成一条，只画一道下边框。
+   基础内边距来自 `.mx-page__header`（含 `--mx-safe-top`），这里只把方向改成竖排。 */
+.mx-tasks__header {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 12px;
+}
+
+.mx-tasks__header-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.mx-tasks__header-row .mx-page__title-block {
+  flex: 1 1 auto;
 }
 
 /* 筛选 chips（#508）：胶囊 + 真实条数；选中态用既有 info 色实心，不用装饰色。
@@ -403,13 +402,12 @@ function selectFilter(filter: TaskFilter): void {
    1) `flex: 0 0 auto` —— 缺这一行时它是可压缩的 flex item，列表一长（实测 484 条）就被
       压到 8px 内容高，chip 只剩 14px、底边被 `overflow` 裁掉，看起来像「chips 被切了一半」；
       条数少时不会出现，所以只有在真实积压数据上才暴露。
-   2) 左右内边距 16 → 28 —— 与卡片文字同一列（`.mx-page__body` 12 + 行内 16）；
-      原来 chips 在 16、列表文字在 28，两条竖线错开 12px，是「看着乱」的一部分。 */
+   2) 左右留白跟随头部（16px）——chips 现在是标题行下面的同一块头部内容，
+      与标题左对齐；列表文字仍在自己那一列（body 12 + 行内 16）。 */
 .mx-filters {
   display: flex;
   flex: 0 0 auto;
   gap: 8px;
-  padding: 0 28px 12px;
   overflow-x: auto;
   scrollbar-width: none;
 }
