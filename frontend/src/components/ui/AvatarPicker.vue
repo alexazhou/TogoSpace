@@ -199,7 +199,7 @@ onBeforeUnmount(() => {
       <button
         ref="triggerRef"
         type="button"
-        class="avatar-picker__trigger"
+        class="avatar-picker__trigger ghost-button"
         :disabled="disabled"
         :aria-expanded="open"
         aria-haspopup="dialog"
@@ -223,7 +223,7 @@ onBeforeUnmount(() => {
           <div class="avatar-picker__popup-actions">
             <button
               type="button"
-              class="avatar-picker__default-btn"
+              class="ghost-button avatar-picker__default-btn"
               :class="{ 'is-active': usingDefault }"
               :disabled="disabled"
               @click="useDefault"
@@ -300,26 +300,14 @@ onBeforeUnmount(() => {
   cursor: not-allowed;
 }
 
+/* 触发按钮直接用通用的 `.ghost-button`（小号按钮：24px 高），尺寸、配色、hover/disabled
+   都由全局样式负责，这里只补「跟头像同一行」的布局和展开态高亮，别再自己写一套按钮外观。 */
 .avatar-picker__trigger {
   flex: 0 0 auto;
-  border: 1px solid var(--panel-border);
-  background: var(--panel-bg);
-  color: var(--text-strong);
-  border-radius: 8px;
-  padding: 5px 11px;
-  font-size: 0.74rem;
-  cursor: pointer;
-  transition: border-color 0.15s ease;
 }
 
-.avatar-picker__trigger:hover:not(:disabled),
-.avatar-picker__trigger:focus-visible:not(:disabled),
 .avatar-picker.is-open .avatar-picker__trigger {
-  border-color: var(--focus-border, var(--accent, #6b8afd));
-}
-
-.avatar-picker__trigger:disabled {
-  cursor: not-allowed;
+  border-color: var(--interactive-focus-border);
 }
 
 .avatar-picker__current-text {
@@ -339,22 +327,12 @@ onBeforeUnmount(() => {
 
 .avatar-picker__default-btn {
   flex: 0 0 auto;
-  border: 1px solid var(--panel-border);
-  background: var(--panel-bg);
-  color: var(--text-strong);
-  border-radius: 6px;
-  padding: 3px 8px;
-  font-size: 0.7rem;
-  cursor: pointer;
 }
 
-.avatar-picker__default-btn:disabled {
-  cursor: not-allowed;
-}
-
+/* 通用 `.ghost-button` 没有选中态，这里只补「当前用的就是默认头像」这一个状态色。 */
 .avatar-picker__default-btn.is-active {
-  border-color: var(--accent, #6b8afd);
-  color: var(--accent, #6b8afd);
+  border-color: var(--state-info);
+  color: var(--state-info);
 }
 
 .avatar-picker__popup {
@@ -389,9 +367,12 @@ onBeforeUnmount(() => {
   color: var(--text-strong);
 }
 
+/* 关窗按钮是纯图标按钮：不加边框，只在 hover/focus 时给底色。
+   全局的通用按钮（`.ghost-button` 等）都带边框，没有无边框图标按钮这一档，所以这里单独写。 */
 .avatar-picker__popup-close {
-  width: 22px;
-  height: 22px;
+  flex: 0 0 auto;
+  width: 24px;
+  height: 24px;
   display: inline-flex;
   align-items: center;
   justify-content: center;
