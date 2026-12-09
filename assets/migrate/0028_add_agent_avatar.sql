@@ -17,8 +17,63 @@
 --   不含 #517 ⇒ 也没随任何发布包出去。
 -- ⇒ 直接改写本文件即可，不需要 `0029` 的 INTEGER→TEXT 补丁，也不留 INTEGER 中转列
 --   （中转列会在库里永久留下一个没人读的字段，且「哪列是真身」从此说不清）。
--- **一旦出现「某个库确实执行过首版 0028」的证据，立即停手改走 0029**：那种库的账本里
--- 已有 `0028`，改写后的内容不会重跑，它会永远缺 `avatar` 列，只能靠新迁移补。
+-- 若出现「某个库执行过 0028」的证据，要分两种（详见下一节的判定与对齐）：
+--   * 跑过的是**旧形态同名** 0028 ⇒ **可检测、可一次性修复**，不必改走 0029；
+--   * 跑过但列形态既非旧形态也非本方案 ⇒ 不可检测 ⇒ **立即停手改走 0029**。
+--
+-- ── ⚠️ 旧形态窗口：本文件被改写过，而账本按「文件名」判已应用 ─────────────────────
+-- **事实**：`origin/0.7_dev` 自 2026-12-09 09:04 push 起（旧形态由 `a4d582ff` 引入，属 #517）
+-- 到本文件被改写为止，远端携带的是**旧形态** `ADD COLUMN avatar_index INTEGER`（约 13.7 小时）。
+-- 本文件**从未改名**（`git diff --name-status` 为 `M`，不是 `R`），而执行器
+-- `src/db.py::migrate_database` 的判据是
+-- `pending = [f for f in files if f.name not in applied_names]` —— **按文件名比对**；
+-- `DatabaseAheadOfCodeError` 只在「账本里有、代码里没有」这个反方向才抛。
+-- ⇒ **任何在该窗口内 clone/pull 过 `0.7_dev` 并起过服务跑过 migrate 的开发库，账本里是
+--   同一个文件名**，新代码会认为已应用、**静默跳过、不报错**，该库实际停在
+--   `avatar_index INTEGER`，直到读头像时才炸（实测：`backend_main` 启动即失败
+--   `no such column: t1.avatar`，退出码 1，fail-fast）。
+--
+-- **判定「我这个库是不是旧形态」——不能只看 `_migrations`**：
+--   ① `SELECT name FROM _migrations WHERE name = '0028_add_agent_avatar.sql';`  → 有记录
+--   ② `SELECT name FROM pragma_table_info('agents') WHERE name LIKE 'avatar%';` → 无 `avatar`
+--      （或仍能查到 `avatar_index`）
+--   ①② **同时成立** ⇒ 旧形态；①有记录 + ②有 `avatar` ⇒ 已是新形态；①无记录 ⇒ 正常，下次
+--   启动会自动跑新内容。
+--
+-- **对齐步骤**（**先看有没有数据，别直接 DROP**；本手册已按情形 A/B 实测通过，
+-- 见 `shared/518-交付证据-Mock开发/verify_repair_recipe_518.py` 与 `repair518.log`）：
+--
+--   步骤 0（必做）——旧列里有没有真设过值？
+--     SELECT id, name, avatar_index FROM agents WHERE avatar_index IS NOT NULL;
+--
+--   情形 A：结果为空（预期如此）⇒ 删旧列 + 删账本行，让迁移按新内容重跑：
+--     ALTER TABLE agents DROP COLUMN avatar_index;
+--     DELETE FROM _migrations WHERE name = '0028_add_agent_avatar.sql';
+--     -- 重启服务：迁移执行 ADD COLUMN avatar TEXT 并重新记账；存量行仍 NULL（不洗牌）。
+--
+--   情形 B：有值 ⇒ **先把值搬过去，再删旧列**（顺序关键，`avatar` 必须先存在）：
+--     ALTER TABLE agents ADD COLUMN avatar TEXT;                        -- ① 先加新列
+--     UPDATE agents SET avatar = 'builtin:' || printf('%03d', avatar_index)
+--      WHERE avatar_index IS NOT NULL;                                  -- ② 搬值 + 补零 3 位
+--     SELECT id, name, avatar_index, avatar FROM agents
+--      WHERE avatar IS NOT NULL;                                        -- ③ 核对（记进对齐记录）
+--     ALTER TABLE agents DROP COLUMN avatar_index;                      -- ④ 删旧列
+--     -- 不需要删账本行：新列已手工建好、账本记的「已应用」与新内容效果一致。
+--     -- （若想统一走迁移：④ 后再 DELETE 账本行并重启，此时会命中 `duplicate column name`，
+--     --   执行器把它视为可忽略并照常记账 —— 幂等设计，两条路终点相同。）
+--
+--   **原则：对齐是「把旧形态的值搬过去」，不是「把旧列扔掉」。**
+--
+-- 环境前提：SQLite ≥ 3.35 才有 `DROP COLUMN`（实测宿主 3.45.1 / 容器 3.46.1 满足）；
+-- `avatar_index` 是普通可空列、无索引/约束引用，可安全 DROP。
+--
+-- **0029 的门限（别放宽）**：旧形态同名库**不走 0029** —— 它的数据可搬、偏差可检测，
+-- 处置就是「删列 + 删账本行重新对齐」。0029 只在「**不可检测或不可对齐**」时才用
+-- （例如某库的 0028 记账存在、但列形态既非旧形态也非本方案，无从判断该搬什么）。
+--
+-- **通则**：迁移一旦改名，必须同步改账本比对逻辑（`migrate_database` 按文件名判已应用）。
+-- 改名会让所有老库把同一条迁移再跑一遍（或反向：新库永远跳过），而「改名看起来无害」
+-- 正是它的危险之处。本次**没有改名**（改的是同名文件的内容）。
 --
 -- ── 命名契约（三处一个名字，2026-12-09 小马哥拍定）───────────────────────────────
 -- DB 列 = `avatar`、API 响应字段 = `avatar`、前端 props / store = `avatar`。
