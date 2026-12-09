@@ -128,11 +128,14 @@ export interface AgentInfo {
   allow_tools?: string[] | null;
   allow_skills?: string[] | null;
   /**
-   * 显式设置的头像编号（#517，对应 `public/avatars/NNN.png`）。
+   * 显式设置的头像引用（#517 引入、#518 改为字符串形态）：`<kind>:<payload>`。
+   * 当前只有 `builtin:NNN`（对应 `public/avatars/NNN.png`，编号补零 3 位）；
+   * `user:` / `url:` 之类未来形态共享同一编码空间，但本版不放行。
+   *
    * `null` / 缺省 = **未设置**，沿用「按名字哈希」的老规则（`src/avatar.ts`）。
    * 与「未设置」区分开是产品硬线：加这个字段不允许让存量头像洗牌。
    */
-  avatar_index?: number | null;
+  avatar?: string | null;
   /** 当前执行环境；未加载的 Agent 后端恒给 host，此处仍按可空容错。 */
   exec_env?: AgentExecEnv | null;
   /** 当前所在容器的 12 位短 ID；宿主环境为 null。 */

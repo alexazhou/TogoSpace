@@ -9,7 +9,7 @@ import CustomSelect from '../ui/CustomSelect.vue';
 import AgentTemplateViewDialog from './AgentTemplateViewDialog.vue';
 import type { AgentDetail, AvailableModelOption, ModelSlotOption } from '../../types';
 import { buildModelPickerOptions, type ModelPickerOption } from '../../utils/modelPickerOptions';
-import { normalizeAvatarIndex } from '../../avatar';
+import { normalizeAvatarRef } from '../../avatar';
 
 const props = defineProps<{
   agentId: number | null;
@@ -65,7 +65,7 @@ const selectedModel = ref('');
 const selectedTools = ref<string[]>([]);
 const selectedSkills = ref<string[]>([]);
 /** 头像编号（#517）：`null` = 未设置，沿用按名字哈希。 */
-const selectedAvatar = ref<number | null>(null);
+const selectedAvatar = ref<string | null>(null);
 
 const templateDialogOpen = ref(false);
 
@@ -118,7 +118,7 @@ watch(
   (agent) => {
     if (agent) {
       selectedModel.value = agent.model || '';
-      selectedAvatar.value = normalizeAvatarIndex(agent.avatar_index);
+      selectedAvatar.value = normalizeAvatarRef(agent.avatar);
       if (agent.allow_tools === null || agent.allow_tools === undefined) {
         configModeTools.value = 'auto';
         selectedTools.value = [];
@@ -156,7 +156,7 @@ const hasChanges = computed(() => {
 
   if ((props.initialAgent.model || '') !== selectedModel.value) return true;
 
-  if (normalizeAvatarIndex(props.initialAgent.avatar_index) !== selectedAvatar.value) return true;
+  if (normalizeAvatarRef(props.initialAgent.avatar) !== selectedAvatar.value) return true;
 
   const initialAutoTools = props.initialAgent.allow_tools === null || props.initialAgent.allow_tools === undefined;
   const isCurrentlyAuto = configModeTools.value === 'auto';
@@ -186,7 +186,7 @@ const hasChanges = computed(() => {
 function handleRestore() {
   if (props.initialAgent) {
     selectedModel.value = props.initialAgent.model || '';
-    selectedAvatar.value = normalizeAvatarIndex(props.initialAgent.avatar_index);
+    selectedAvatar.value = normalizeAvatarRef(props.initialAgent.avatar);
     if (props.initialAgent.allow_tools === null || props.initialAgent.allow_tools === undefined) {
       configModeTools.value = 'auto';
       selectedTools.value = [];
@@ -213,7 +213,7 @@ async function handleSave() {
       allow_tools: configModeTools.value === 'auto' ? null : selectedTools.value,
       allow_skills: configModeSkills.value === 'auto' ? null : selectedSkills.value,
       // `null` = 清除设置（回到按名字哈希），不是「第 0 张」。
-      avatar_index: selectedAvatar.value,
+      avatar: selectedAvatar.value,
     });
     showGlobalSuccessToast(t('agent.propertiesSaved'));
     emit('saved', updatedAgent);

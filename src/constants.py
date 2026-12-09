@@ -589,9 +589,38 @@ CONTAINER_LABEL_RECORD_ID = "com.togospace.container_record_id"
 CONTAINER_SELF_MOUNT_PATH = "/workspace/self"
 CONTAINER_SHARED_MOUNT_PATH = "/workspace/team_shared"
 
-# Agent 头像素材范围（#517）：对应 `frontend/public/avatars/NNN.png` 的编号区间。
-# 只在这里定义一次，写入路径（`agentController.AgentModifyPropertiesHandler`）据此校验；
-# 前端 `frontend/src/avatar.ts` 的同名常量是它的镜像，改素材时两边一起改。
-# 注意：`NULL` = 未设置（沿用按名字哈希），与「设置为某个编号」是两个不同状态。
+# ── Agent 头像（#517 引入，#518 改为「形态 + 载荷」字符串）────────────────────────
+#
+# **命名契约（三处一个名字，2026-12-09 小马哥拍定）**：
+#   DB 列 = `avatar`、API 响应字段 = `avatar`、前端 props / store = `avatar`。
+#   不许出现「两名一实」（例如库里叫 avatar、接口叫 avatar_index）：同一个概念在层与层
+#   之间换名字，下一个人就得靠猜，且序列化漏字段这类 bug 会变得不可 grep。
+#
+# **规范形唯一（#518 追加要求）**：`builtin` 的编号统一补零到 3 位（`builtin:044`）。
+#   非补零写法（`builtin:44` / `builtin:1`）**合法但会被归一** —— 即在写库前
+#   `_normalize_avatar_ref` 转成规范形，而不是拒收：外部调用方不该被迫知道补零约定，
+#   而库里必须只有一种写法。二选一取「归一」，理由见 `agentController._normalize_avatar_ref`。
+#
+# 存储形态：`agents.avatar` 是**可空 TEXT**，值为 `<kind>:<payload>`
+#   * `NULL`          = **未设置** ⇒ 前端沿用「按 name 哈希」的老展示规则
+#   * `builtin:044`   = 内置素材（`frontend/public/avatars/NNN.png`，编号补零 3 位）
+#   * `user:<id>` / `url:<...>` = 未来形态，本版**尚未实现**
+# 「未设置」与「显式设为某个内置素材」必须是两个状态，所以不能用空串/0 代替 NULL；
+# 空串是**非法值**（写入被拒），不是「未设置」的第二种写法。
+#
+# 为什么是带前缀的字符串而不是整数下标（#518，Operator 判定）：
+#   整数只能表达「第几张内置图」，加不了「用户自选/上传」这类新形态；而且以后两种形态
+#   共用同一个数字空间时，「60」到底指内置还是用户的自选图无法区分。前缀编码把
+#   **形态**和**载荷**分开表达，新增形态不需要再改列。
+#
+# 编码空间能容纳未来形态，但**写入校验只放行已实现的 kind**（当前仅 `builtin`）：
+# 存进一个前端渲染不出来的形态等于写坏数据，等该形态真的实现时再往白名单加一项。
+AVATAR_KIND_BUILTIN = "builtin"
+
+# 内置素材编号区间：对应 `frontend/public/avatars/NNN.png`（1..116）。
+# 前端 `frontend/src/avatarRef.ts` 的同名常量是它的镜像，改素材时两边一起改。
 AVATAR_INDEX_MIN = 1
 AVATAR_INDEX_MAX = 116
+
+# `avatar` 整串的最大长度（防御性上限）。当前最长合法值 `builtin:116` 只有 11 字符。
+AVATAR_REF_MAX_LEN = 64

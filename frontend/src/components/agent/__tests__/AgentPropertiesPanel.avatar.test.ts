@@ -47,12 +47,12 @@ const saveButton = (wrapper: ReturnType<typeof mountPanel>) => wrapper.find('.sa
 const avatarItem = (wrapper: ReturnType<typeof mountPanel>, index: number) =>
   wrapper.find(`[data-avatar-index="${index}"]`);
 
-describe('AgentPropertiesPanel 头像（#517）', () => {
+describe('AgentPropertiesPanel 头像（#517 / #518 字符串引用）', () => {
   beforeEach(() => {
     __resetAgentAvatarOverrides();
     updateAgentPropertiesMock.mockReset();
     updateAgentPropertiesMock.mockImplementation(async (_id: number, payload: Record<string, unknown>) =>
-      createAgent({ avatar_index: payload.avatar_index as number | null }),
+      createAgent({ avatar: payload.avatar as string | null }),
     );
   });
 
@@ -63,15 +63,15 @@ describe('AgentPropertiesPanel 头像（#517）', () => {
     expect(wrapper.findAll('[data-avatar-index]')).toHaveLength(116);
   });
 
-  it('avatar_index 为 null 时选择器显示「未设置」，无改动 ⇒ 保存按钮禁用', async () => {
-    const wrapper = mountPanel(createAgent({ avatar_index: null }));
+  it('avatar 为 null 时选择器显示「未设置」，无改动 ⇒ 保存按钮禁用', async () => {
+    const wrapper = mountPanel(createAgent({ avatar: null }));
     await flushPromises();
     expect(wrapper.find('.avatar-picker__current-text').text()).toContain('未设置');
     expect(saveButton(wrapper).attributes('disabled')).toBeDefined();
   });
 
-  it('挑一张头像即产生改动 ⇒ 保存时 payload 带上该编号', async () => {
-    const wrapper = mountPanel(createAgent({ avatar_index: null }));
+  it('挑一张头像即产生改动 ⇒ 保存时 payload 带上引用串', async () => {
+    const wrapper = mountPanel(createAgent({ avatar: null }));
     await flushPromises();
 
     await avatarItem(wrapper, 57).trigger('click');
@@ -85,12 +85,12 @@ describe('AgentPropertiesPanel 头像（#517）', () => {
 
     expect(updateAgentPropertiesMock).toHaveBeenCalledTimes(1);
     const payload = updateAgentPropertiesMock.mock.calls[0][1] as Record<string, unknown>;
-    expect(payload.avatar_index).toBe(57);
+    expect(payload.avatar).toBe('builtin:057');
     expect(wrapper.emitted('saved')).toHaveLength(1);
   });
 
-  it('已设置时点「用默认」⇒ 提交 avatar_index: null（清除，不是 0）', async () => {
-    const wrapper = mountPanel(createAgent({ avatar_index: 57 }));
+  it('已设置时点「用默认」⇒ 提交 avatar: null（清除，不是空串）', async () => {
+    const wrapper = mountPanel(createAgent({ avatar: 'builtin:057' }));
     await flushPromises();
 
     expect(wrapper.find('.avatar-picker__item.is-selected').attributes('data-avatar-index')).toBe('57');
@@ -104,12 +104,12 @@ describe('AgentPropertiesPanel 头像（#517）', () => {
 
     const payload = updateAgentPropertiesMock.mock.calls[0][1] as Record<string, unknown>;
     // 必须是显式的 null：后端靠 model_fields_set 区分「清空」与「不改」
-    expect('avatar_index' in payload).toBe(true);
-    expect(payload.avatar_index).toBeNull();
+    expect('avatar' in payload).toBe(true);
+    expect(payload.avatar).toBeNull();
   });
 
   it('库里已有值时，光是打开属性页不产生改动（不会平白写库/误清空）', async () => {
-    const wrapper = mountPanel(createAgent({ avatar_index: 57 }));
+    const wrapper = mountPanel(createAgent({ avatar: 'builtin:057' }));
     await flushPromises();
 
     expect(saveButton(wrapper).attributes('disabled')).toBeDefined();
@@ -117,7 +117,7 @@ describe('AgentPropertiesPanel 头像（#517）', () => {
   });
 
   it('点「取消」回滚到头像原值', async () => {
-    const wrapper = mountPanel(createAgent({ avatar_index: 57 }));
+    const wrapper = mountPanel(createAgent({ avatar: 'builtin:057' }));
     await flushPromises();
 
     await avatarItem(wrapper, 3).trigger('click');
@@ -134,15 +134,24 @@ describe('AgentPropertiesPanel 头像（#517）', () => {
   });
 
   it('切换到另一个 Agent 时选择器跟随新 Agent 的值', async () => {
-    const wrapper = mountPanel(createAgent({ avatar_index: 57 }));
+    const wrapper = mountPanel(createAgent({ avatar: 'builtin:057' }));
     await flushPromises();
     expect(wrapper.find('.avatar-picker__item.is-selected').attributes('data-avatar-index')).toBe('57');
 
-    await wrapper.setProps({ agentId: 6, initialAgent: createAgent({ id: 6, name: 'Bob', avatar_index: null }) });
+    await wrapper.setProps({ agentId: 6, initialAgent: createAgent({ id: 6, name: 'Bob', avatar: null }) });
     await flushPromises();
 
     expect(wrapper.find('.avatar-picker__current-text').text()).toContain('未设置');
     expect(wrapper.findAll('.avatar-picker__item.is-selected')).toHaveLength(0);
+    expect(saveButton(wrapper).attributes('disabled')).toBeDefined();
+  });
+
+  it('库里是非规范写法（builtin:57）时按已设置处理，保存不会把它降级成未设置', async () => {
+    const wrapper = mountPanel(createAgent({ avatar: 'builtin:57' }));
+    await flushPromises();
+
+    // 归一后与 ref 相等 ⇒ 无改动
+    expect(wrapper.find('.avatar-picker__item.is-selected').attributes('data-avatar-index')).toBe('57');
     expect(saveButton(wrapper).attributes('disabled')).toBeDefined();
   });
 });

@@ -4,7 +4,7 @@ import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { getAgentDetail, updateAgentProperties } from '../../api';
 import { showGlobalSuccessToast } from '../../appUiState';
-import { normalizeAvatarIndex } from '../../avatar';
+import { normalizeAvatarRef } from '../../avatar';
 import AvatarPicker from '../ui/AvatarPicker.vue';
 import AgentCardBase from '../agent/AgentCardBase.vue';
 import AgentTemplateCard from '../agent/AgentTemplateCard.vue';
@@ -84,7 +84,7 @@ const selectedMemberAvatarSeed = computed(() => props.memberName.trim());
  * 「立即生效」。好处是权限/状态无关（成员编辑要求团队停用，而 modify_properties
  * 走 `hot_reload_agent`，停用状态下同样可用）。
  */
-const avatarIndex = ref<number | null>(null);
+const avatarRef = ref<string | null>(null);
 const avatarLoading = ref(false);
 const avatarSaving = ref(false);
 
@@ -94,16 +94,16 @@ const avatarEditable = computed(() => Boolean(props.editable) && props.agentId !
 watch(
   () => [props.open, props.agentId] as const,
   async ([open, agentId]) => {
-    avatarIndex.value = null;
+    avatarRef.value = null;
     if (!open || agentId === null) {
       return;
     }
     avatarLoading.value = true;
     try {
       // 自己取一次详情：头像不属于组织树草稿，父组件没有把它传进来。
-      // 这次请求顺带把 `avatar_index` 灌进全局注册表（见 `api/agents.ts`）。
+      // 这次请求顺带把 `avatar` 引用灌进全局注册表（见 `api/agents.ts`）。
       const detail = await getAgentDetail(agentId);
-      avatarIndex.value = normalizeAvatarIndex(detail.avatar_index);
+      avatarRef.value = normalizeAvatarRef(detail.avatar);
     } catch (error) {
       console.error('Failed to load agent avatar', error);
     } finally {
@@ -113,20 +113,20 @@ watch(
   { immediate: true },
 );
 
-async function saveAvatar(value: number | null): Promise<void> {
+async function saveAvatar(value: string | null): Promise<void> {
   if (!avatarEditable.value || props.agentId === null) {
     return;
   }
-  const previous = avatarIndex.value;
+  const previous = avatarRef.value;
   // 乐观更新：选择器要立刻显示选中态；失败时回滚。
-  avatarIndex.value = value;
+  avatarRef.value = value;
   avatarSaving.value = true;
   try {
-    const detail = await updateAgentProperties(props.agentId, { avatar_index: value });
-    avatarIndex.value = normalizeAvatarIndex(detail.avatar_index);
+    const detail = await updateAgentProperties(props.agentId, { avatar: value });
+    avatarRef.value = normalizeAvatarRef(detail.avatar);
     showGlobalSuccessToast(t('agent.avatarSaved'));
   } catch (error) {
-    avatarIndex.value = previous;
+    avatarRef.value = previous;
     console.error('Failed to save avatar', error);
   } finally {
     avatarSaving.value = false;
@@ -227,7 +227,7 @@ async function saveAvatar(value: number | null): Promise<void> {
           </small>
         </div>
         <AvatarPicker
-          :model-value="avatarIndex"
+          :model-value="avatarRef"
           :agent-name="memberNameModel"
           :disabled="!avatarEditable"
           @update:model-value="saveAvatar"

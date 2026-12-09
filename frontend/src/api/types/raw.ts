@@ -33,7 +33,8 @@ export type RawAgentInfo = Partial<AgentInfo> & {
   allow_tools?: string[] | null;
   allow_skills?: string[] | null;
   /** 头像编号（#517）：`null` = 未设置（沿用名字哈希）。 */
-  avatar_index?: number | null;
+  /** 头像引用 `<kind>:<payload>`（#517 引入、#518 改为字符串）；缺省/null = 未设置。 */
+  avatar?: string | null;
 };
 
 /** 后端 Agent 列表 / 详情的运行时外壳：DB 字段在 `agent`，运行时字段在外层。 */

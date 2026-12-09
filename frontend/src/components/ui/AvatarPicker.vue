@@ -7,16 +7,20 @@
  * 只做「选」这一件事：不自己发请求、不自己弹 toast。写库由调用方决定（属性页跟随
  * 该页的「保存」按钮；成员编辑弹窗是即时保存），这样同一个控件在两种保存节奏下都能用。
  *
- * `modelValue === null` 表示**未设置**（沿用按名字哈希），不是「第 0 张」。
+ * `modelValue` 是**头像引用字符串**（`builtin:NNN`，见 `src/avatarRef.ts`），
+ * `null` 表示**未设置**（沿用按名字哈希），不是「第 0 张」。
  * 这是产品硬线：加头像字段不允许让存量 Agent 洗牌，所以「清除设置」必须是独立状态。
+ *
+ * 本控件只负责挑**内置素材**；`user:` / `url:` 之类未来形态若实现了，入口不外乎
+ * 「再加一个 Tab」，不会影响这里的 `modelValue` 契约（它本来就是通用引用）。
  */
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { getAgentAvatarIndex, listAvatarUrls, normalizeAvatarIndex } from '../../avatar';
+import { avatarIndexFromRef, buildBuiltinAvatarRef, getEffectiveAvatarIndex, listAvatarUrls } from '../../avatar';
 
 const props = withDefaults(defineProps<{
-  /** 当前选中的素材编号；`null` = 未设置（沿用名字哈希）。 */
-  modelValue: number | null;
+  /** 当前选中的头像引用（`builtin:NNN`）；`null` = 未设置（沿用名字哈希）。 */
+  modelValue: string | null;
   /** 未设置时用来算「默认会是哪张」，仅作展示，不写库。 */
   agentName?: string;
   disabled?: boolean;
@@ -26,20 +30,29 @@ const props = withDefaults(defineProps<{
 });
 
 const emit = defineEmits<{
-  'update:modelValue': [value: number | null];
+  'update:modelValue': [value: string | null];
 }>();
 
 const { t } = useI18n();
 
 const avatars = listAvatarUrls();
 
-/** 未设置时实际显示的那张（hash 结果），用于「默认」按钮旁边的预览。 */
-const defaultIndex = computed(() => getAgentAvatarIndex(props.agentName));
+/**
+ * 未设置时实际显示的那张，用于「默认」按钮旁边的预览与网格里的虚线标记。
+ *
+ * 用 `getEffectiveAvatarIndex`（而不是纯哈希 `getAgentAvatarIndex`）：界面上这一格
+ * 应当与「真实渲染出来的头像」一致 —— 若该 Agent 的头像已由别处设置（注册表里有值），
+ * 而本控件拿到的 `modelValue` 还是 null（页面数据较旧），显示 hash 结果就会自相矛盾。
+ */
+const defaultIndex = computed(() => getEffectiveAvatarIndex(props.agentName));
+
+/** 显式设置里的内置素材编号；`null` = 未设置（或值不是本版能渲染的形态）。 */
+const selectedIndex = computed(() => avatarIndexFromRef(props.modelValue));
 
 /** 当前**实际生效**的编号（未设置时等于默认值），用于高亮。 */
-const effectiveIndex = computed(() => normalizeAvatarIndex(props.modelValue) ?? defaultIndex.value);
+const effectiveIndex = computed(() => selectedIndex.value ?? defaultIndex.value);
 
-const usingDefault = computed(() => normalizeAvatarIndex(props.modelValue) === null);
+const usingDefault = computed(() => selectedIndex.value === null);
 
 /**
  * 只看当前这一个 Agent：列表每次切换 Agent 要重置滚动位置，否则会停在上一位的浏览位置。
@@ -53,7 +66,9 @@ function select(index: number): void {
   if (props.disabled) {
     return;
   }
-  emit('update:modelValue', index);
+  // 对外emit的是**引用串**（`builtin:057`），不是裸编号：调用方拿到的就是写库形态，
+  // 不需要各自再拼一次前缀（拼法只有 `avatarRef.ts` 一处定义）。
+  emit('update:modelValue', buildBuiltinAvatarRef(index));
 }
 
 function useDefault(): void {

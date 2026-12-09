@@ -1,10 +1,11 @@
-// 头像规则（PC / 移动端共用）。
+// 头像展示规则（PC / 移动端共用）。
 //
 // 两层：
 //   1. **默认**：由 Agent 名字哈希决定（老规则，不改）——`hash(name) % AVATAR_COUNT + 1`。
-//   2. **显式设置**（#517）：Agent 在 `agents.avatar_index` 里存了编号时，覆盖哈希结果。
+//   2. **显式设置**（#517 引入、#518 改为字符串形态）：Agent 在 `agents.avatar` 里存了
+//      `<kind>:<payload>` 引用时（当前只有 `builtin:NNN`），覆盖哈希结果。
 //
-// 为什么用「名字 → 编号」的进程内注册表，而不是让每个调用点自己读 Agent 对象：
+// 为什么用「名字 → 引用」的进程内注册表，而不是让每个调用点自己读 Agent 对象：
 // 头像的调用点遍布消息流、成员抽屉、房间列表、Agent 卡片、移动端页面（14+ 处），
 // 其中多数手上**只有 name 字符串**（例如消息流按 `sender_id` 反查出 name 再取图）。
 // 若改成「每处都传 Agent 对象」，等于把 14 个调用点全部改一遍、且任何漏改的地方
@@ -20,25 +21,32 @@
 //
 // 这里用 Vue 的 `reactive` 存表：模板/`computed` 里读 `avatarOverrides[name]` 会建立依赖，
 // 设置后所有正在展示该 Agent 的位置自动重渲染。用普通 `Map` 不会触发更新。
+//
+// 编码形态的解析/校验**不在本文件**：在无 Vue 依赖的 `avatarRef.ts` 里，与
+// `api/normalizers/agent.ts` 共用同一份 kind 白名单与编号范围（#518）。
 import { reactive } from 'vue';
+import { avatarIndexFromRef, avatarUrlByIndex, isValidAvatarIndex, normalizeAvatarRef } from './avatarRef';
 
-// 参与 hash 分配的头像张数：只在 001–100 里取，101–112（12 张）是备用素材，不分配。
+export {
+  AVATAR_KIND_BUILTIN,
+  AVATAR_MAX_INDEX,
+  AVATAR_MIN_INDEX,
+  AVATAR_REF_MAX_LEN,
+  avatarIndexFromRef,
+  avatarUrlByIndex,
+  buildBuiltinAvatarRef,
+  isValidAvatarIndex,
+  listAvatarUrls,
+  normalizeAvatarRef,
+  parseAvatarRef,
+} from './avatarRef';
+
+// 参与 hash 分配的头像张数：只在 001–100 里取，101–116（16 张）是备用素材，不参与分配。
 // 换素材时优先在这 100 张的槽位里替换，不要轻易改这个数 —— 改它会整体重排所有 Agent 的头像。
 const AVATAR_COUNT = 100;
 
-/** 素材编号下界（含）。镜像后端 `constants.AVATAR_INDEX_MIN`。 */
-export const AVATAR_MIN_INDEX = 1;
-
-/**
- * 素材编号上界（含）。镜像后端 `constants.AVATAR_INDEX_MAX`。
- *
- * 注意它**大于** `AVATAR_COUNT`：101–116 不参与哈希分配，但可以被显式选中。
- * 所以「校验范围」和「哈希取模范围」是两个数，不要合并。
- */
-export const AVATAR_MAX_INDEX = 116;
-
-/** `name`（含各语言 display_name）→ 显式设置的编号。不在表里 = 未设置。 */
-const avatarOverrides = reactive<Record<string, number>>({});
+/** `name`（含各语言 display_name）→ 显式设置的引用（`builtin:NNN`）。不在表里 = 未设置。 */
+const avatarOverrides = reactive<Record<string, string>>({});
 
 function hashString(value: string): number {
   let hash = 2166136261;
@@ -49,38 +57,6 @@ function hashString(value: string): number {
   }
 
   return hash >>> 0;
-}
-
-/**
- * 把任意输入收敛成合法的素材编号；非法（非整数 / 越界 / 空）返回 `null`。
- *
- * 后端的写入路径也做同一档校验（`agentController._assert_valid_avatar_index`），
- * 这里是**展示侧**的兜底：历史数据、手改库、或将来后端放宽时，前端不应该因为一个
- * 坏值渲染出 404 图片。
- */
-export function normalizeAvatarIndex(value: unknown): number | null {
-  if (value === null || value === undefined || value === '') {
-    return null;
-  }
-  const index = typeof value === 'number' ? value : Number(value);
-  if (!Number.isInteger(index) || index < AVATAR_MIN_INDEX || index > AVATAR_MAX_INDEX) {
-    return null;
-  }
-  return index;
-}
-
-/** `NNN.png` —— 编号补零到 3 位，与 `public/avatars/` 的文件名一致。 */
-export function avatarUrlByIndex(index: number): string {
-  return `/avatars/${String(index).padStart(3, '0')}.png`;
-}
-
-/** 全部可选头像（选择器用）。 */
-export function listAvatarUrls(): { index: number; url: string }[] {
-  const items: { index: number; url: string }[] = [];
-  for (let index = AVATAR_MIN_INDEX; index <= AVATAR_MAX_INDEX; index += 1) {
-    items.push({ index, url: avatarUrlByIndex(index) });
-  }
-  return items;
 }
 
 function collectAvatarKeys(agent: { name?: string | null; i18n?: Record<string, unknown> | null }): string[] {
@@ -104,22 +80,23 @@ function collectAvatarKeys(agent: { name?: string | null; i18n?: Record<string, 
  * 写入/清除一个 Agent 的头像设置（`null` = 清除，回到哈希）。
  *
  * `keys` 可显式给出（测试或特殊场景）；缺省由 `agent` 的 name + 各语言 display_name 推出。
+ * 值走 `normalizeAvatarRef`：非法或未实现的形态等同于「未设置」，不会被写进注册表。
  */
 export function setAgentAvatarOverride(
   agent: { name?: string | null; i18n?: Record<string, unknown> | null },
   value: unknown,
   keys?: readonly string[],
 ): void {
-  const index = normalizeAvatarIndex(value);
+  const ref = normalizeAvatarRef(value);
   const targets = keys ?? collectAvatarKeys(agent);
   for (const key of targets) {
     if (!key) {
       continue;
     }
-    if (index === null) {
+    if (ref === null) {
       delete avatarOverrides[key];
     } else {
-      avatarOverrides[key] = index;
+      avatarOverrides[key] = ref;
     }
   }
 }
@@ -130,13 +107,13 @@ export function setAgentAvatarOverride(
  * 只覆盖这一批里出现的 Agent：未出现的保留原值，避免「局部刷新把别人的头像抹掉」。
  */
 export function syncAgentAvatarOverrides(
-  agents: ReadonlyArray<{ name?: string | null; i18n?: Record<string, unknown> | null; avatar_index?: number | null }>,
+  agents: ReadonlyArray<{ name?: string | null; i18n?: Record<string, unknown> | null; avatar?: string | null }>,
 ): void {
   for (const agent of agents) {
     if (!agent || !agent.name) {
       continue;
     }
-    setAgentAvatarOverride(agent, agent.avatar_index ?? null);
+    setAgentAvatarOverride(agent, agent.avatar ?? null);
   }
 }
 
@@ -147,19 +124,34 @@ export function __resetAgentAvatarOverrides(): void {
   }
 }
 
+/**
+ * 默认（未设置）时的哈希编号。**纯函数，不看注册表** ——
+ * 「加字段前后同一批 Agent 的头像不变」这条性质就是靠它没被改动，测试用黄金值钉住。
+ */
 export function getAgentAvatarIndex(agentName: string): number {
   if (!agentName) {
     return 1;
   }
 
-  const override = avatarOverrides[agentName];
-  if (typeof override === 'number') {
-    return override;
-  }
-
   return (hashString(agentName) % AVATAR_COUNT) + 1;
 }
 
+/** 该 Agent 当前**实际生效**的编号：显式设置（builtin）优先，否则哈希默认。 */
+export function getEffectiveAvatarIndex(agentName: string): number {
+  if (agentName) {
+    const override = avatarOverrides[agentName];
+    if (typeof override === 'string') {
+      const index = avatarIndexFromRef(override);
+      if (index !== null && isValidAvatarIndex(index)) {
+        return index;
+      }
+      // 表里存了本版渲染不出来的形态（例如未来才实现的 `user:`）：回落哈希，
+      // 不让界面出现 404 图。写入侧已经挡住这类值，这里只防"手改库 / 未来降级"。
+    }
+  }
+  return getAgentAvatarIndex(agentName);
+}
+
 export function getAgentAvatarUrl(agentName: string): string {
-  return avatarUrlByIndex(getAgentAvatarIndex(agentName));
+  return avatarUrlByIndex(getEffectiveAvatarIndex(agentName));
 }
