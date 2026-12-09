@@ -117,7 +117,8 @@ describe('ConsoleSidebarPanel', () => {
     const wrapper = mountPanel(101);
 
     const filterButton = wrapper.find('.agent-chat-filter-button');
-    expect(filterButton.attributes('aria-pressed')).toBe('true');
+    // #513：按下 = 已隐藏（与手机端顶栏同一语义），默认显示中 → 未按下。
+    expect(filterButton.attributes('aria-pressed')).toBe('false');
     expect(filterButton.find('.contacts-status-dot.status-active').exists()).toBe(true);
 
     expect(wrapper.findAll('.room-card')).toHaveLength(3);
@@ -176,11 +177,11 @@ describe('ConsoleSidebarPanel', () => {
     expect(wrapper.findAll('.room-card')).toHaveLength(3);
 
     await filterButton.trigger('click');
-    expect(filterButton.attributes('aria-pressed')).toBe('false');
+    expect(filterButton.attributes('aria-pressed')).toBe('true');
     expect(wrapper.findAll('.room-card')).toHaveLength(2);
 
     await filterButton.trigger('click');
-    expect(filterButton.attributes('aria-pressed')).toBe('true');
+    expect(filterButton.attributes('aria-pressed')).toBe('false');
     expect(wrapper.findAll('.room-card')).toHaveLength(3);
   });
 

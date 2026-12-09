@@ -97,11 +97,13 @@ function toggleAgentChats(): void {
       </div>
 
       <div class="sidebar-toolbar-actions">
+        <!-- 隐藏 Agent 间对话：与手机端顶栏同一形态——**没被隐藏时是普通图标，隐藏时压一道
+             灰色斜杠**（不再是「显示中打勾」的反向表达）。斜杠先垫一道面板底色的挖槽，
+             否则同色的线压在实心人像上会像图标被切成两半。 -->
         <button
           type="button"
           class="sidebar-icon-button agent-chat-filter-button"
-          :class="{ active: showAgentChats }"
-          :aria-pressed="showAgentChats"
+          :aria-pressed="!showAgentChats"
           :aria-label="agentChatToggleTitle"
           :title="agentChatToggleTitle"
           @click="toggleAgentChats"
@@ -111,19 +113,11 @@ function toggleAgentChats(): void {
               fill="currentColor"
               d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3Zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3Zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5C15 14.17 10.33 13 8 13Zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5Z"
             />
+            <template v-if="!showAgentChats">
+              <path class="agent-chat-slash-halo" d="M5 21 19 3" fill="none" stroke-linecap="round" />
+              <path class="agent-chat-slash" d="M5 21 19 3" fill="none" stroke-linecap="round" />
+            </template>
           </svg>
-          <span v-if="showAgentChats" class="agent-chat-check" aria-hidden="true">
-            <svg viewBox="0 0 12 12">
-              <path
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-                d="M2.5 6.2 5 8.6 9.5 3.6"
-              />
-            </svg>
-          </span>
           <span
             v-if="activeAgentCount > 0"
             class="contacts-status-dot status-active"
@@ -282,25 +276,15 @@ function toggleAgentChats(): void {
   color: var(--text-primary);
 }
 
-.agent-chat-check {
-  position: absolute;
-  right: 0;
-  bottom: 2px;
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  background: #18181b;
-  color: #ffffff;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  box-shadow: 0 0 0 1px var(--surface-panel);
-  pointer-events: none;
+/* 「隐藏 Agent 间对话」的斜杠（与手机端顶栏同一画法，底色取按钮所在的面板底色）。 */
+.agent-chat-slash-halo {
+  stroke: var(--surface-panel);
+  stroke-width: 4.6px;
 }
 
-.agent-chat-check svg {
-  width: 5px;
-  height: 5px;
+.agent-chat-slash {
+  stroke: currentColor;
+  stroke-width: 2px;
 }
 
 .sidebar-icon-button:disabled {

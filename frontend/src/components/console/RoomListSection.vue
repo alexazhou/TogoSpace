@@ -6,6 +6,7 @@ import { useResizeObserver } from '../../composables/useResizeObserver';
 import { isPinnedRoom } from '../../realtime/roomOrdering';
 import type { AgentInfo, RoomState } from '../../types';
 import { displayName, formatRoomListTime, i18nText } from '../../utils';
+import RoomAvatarCollage from '../ui/RoomAvatarCollage.vue';
 
 const props = defineProps<{
   loading: boolean;
@@ -282,23 +283,10 @@ function handleMovePin(room: RoomState, delta: number): void {
                   />
                 </span>
 
-                <span
+                <RoomAvatarCollage
                   v-else-if="groupRoomAvatars(room).length > 0"
-                  class="room-avatar-wrap room-avatar-collage"
-                  :data-count="groupRoomAvatars(room).length"
-                >
-                  <span
-                    v-for="member in groupRoomAvatars(room)"
-                    :key="member.id ?? member.name"
-                    class="collage-cell"
-                  >
-                    <img
-                      class="collage-tile"
-                      :src="getAgentAvatarUrl(member.name)"
-                      :alt="displayName(member)"
-                    />
-                  </span>
-                </span>
+                  :members="groupRoomAvatars(room)"
+                />
 
                 <span
                   v-else
@@ -664,90 +652,6 @@ function handleMovePin(room: RoomState, delta: number): void {
     opacity: 0.65;
     transform: scale(0.86);
   }
-}
-
-.room-avatar-collage {
-  padding: 1px;
-  box-sizing: border-box;
-  display: grid;
-  gap: 2px;
-  overflow: hidden;
-}
-
-.room-avatar-collage[data-count='1'] {
-  grid-template-columns: 1fr;
-  grid-template-rows: 1fr;
-}
-
-.room-avatar-collage[data-count='2'] {
-  position: relative;
-  display: block;
-}
-
-.room-avatar-collage[data-count='2'] .collage-cell {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  display: block;
-}
-
-.room-avatar-collage[data-count='2'] .collage-cell:first-child {
-  clip-path: polygon(0 0, calc(100% - 1px) 0, 0 calc(100% - 1px));
-}
-
-.room-avatar-collage[data-count='2'] .collage-cell:first-child .collage-tile {
-  position: absolute;
-  top: 0;
-  left: 0;
-  width: 24px;
-  height: 24px;
-}
-
-.room-avatar-collage[data-count='2'] .collage-cell:last-child {
-  clip-path: polygon(100% 1px, 100% 100%, 1px 100%);
-}
-
-.room-avatar-collage[data-count='2'] .collage-cell:last-child .collage-tile {
-  position: absolute;
-  right: 0;
-  bottom: 0;
-  width: 24px;
-  height: 24px;
-}
-
-.room-avatar-collage[data-count='3'] {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-template-rows: repeat(2, minmax(0, 1fr));
-}
-
-.room-avatar-collage[data-count='3'] .collage-cell:first-child {
-  grid-row: 1 / -1;
-  align-self: center;
-}
-
-.room-avatar-collage[data-count='4'] {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-template-rows: repeat(2, minmax(0, 1fr));
-}
-
-.collage-cell {
-  width: 100%;
-  aspect-ratio: 1;
-  overflow: hidden;
-  display: flex;
-  align-items: flex-end;
-  justify-content: center;
-}
-
-.collage-tile {
-  width: 100%;
-  height: 100%;
-  border-radius: 0;
-  object-fit: contain;
-  object-position: center bottom;
-  display: block;
-  background: transparent;
 }
 
 .room-avatar-fallback {

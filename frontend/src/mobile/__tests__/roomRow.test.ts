@@ -88,7 +88,8 @@ describe('mobile 列表行', () => {
     const target = room({ room_id: 4, room_name: '核心开发组', room_type: 'group', agents: members });
     const wrapper = mountRow(target, members.map((id) => agent(id, `成员${id}`, 'idle')));
 
-    expect(wrapper.findAll('.mx-row__collage-img').length).toBe(4);
+    // 组合头像的每一格由共用组件 `RoomAvatarCollage` 渲染（与 PC 列表同一份拼图规则）。
+    expect(wrapper.findAll('.collage-tile').length).toBe(4);
     expect(wrapper.find('.mx-row__group-badge').text()).toBe('群组');
     // 群聊即使有活动回合也不画点（设计稿群聊行无点）
     const busy = mountRow(

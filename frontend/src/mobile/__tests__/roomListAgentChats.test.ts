@@ -130,8 +130,17 @@ function listRoomNames(wrapper: ReturnType<typeof mountPage>['wrapper']): string
   return wrapper.findAll('.mx-rooms > li').map((li) => li.text());
 }
 
+/**
+ * 顶栏上的切换图标（与 + / 主题同一排）：`aria-pressed` 表达状态、`aria-label` 承载文案。
+ * 图标是纯 SVG，没有可见文字，所以文案断言一律走 aria-label / title。
+ */
 function toggleButton(wrapper: ReturnType<typeof mountPage>['wrapper']) {
   return wrapper.get('[data-testid="agent-chat-toggle"]');
+}
+
+/** 图标的可读文案（aria-label 与 title 是同一个值）。 */
+function toggleLabel(wrapper: ReturnType<typeof mountPage>['wrapper']): string {
+  return toggleButton(wrapper).attributes('aria-label') ?? '';
 }
 
 beforeEach(() => {
@@ -168,9 +177,10 @@ describe('#513 隐藏 Agent 间对话：默认与 PC 一致', () => {
     const { wrapper } = mountPage();
 
     expect(listRoomNames(wrapper)).toHaveLength(4);
-    const button = toggleButton(wrapper);
-    expect(button.attributes('aria-pressed')).toBe('false');
-    expect(button.text()).toContain('隐藏 Agent 间对话');
+    // #513 追加：手机端是**切换图标**（`aria-pressed`），不是「点一下执行一次」的菜单行。
+    // 未隐藏：图标不按下，文案是「接下来做什么」——隐藏 Agent 间对话。
+    expect(toggleButton(wrapper).attributes('aria-pressed')).toBe('false');
+    expect(toggleLabel(wrapper)).toContain('隐藏 Agent 间对话');
   });
 
   it('PC 端存过 `false`（隐藏中）→ 手机端进入即按隐藏呈现，读到的是同一个键', () => {
@@ -181,7 +191,9 @@ describe('#513 隐藏 Agent 间对话：默认与 PC 一致', () => {
     expect(names).toHaveLength(2);
     expect(wrapper.text()).not.toContain('agent-x');
     expect(wrapper.text()).not.toContain('agent-y');
-    expect(toggleButton(wrapper).text()).toContain('已隐藏 2 个');
+    // 落盘值来自 PC 端，手机端进页面就应把图标画成「已隐藏」，并带上计数。
+    expect(toggleButton(wrapper).attributes('aria-pressed')).toBe('true');
+    expect(toggleLabel(wrapper)).toContain('已隐藏 2 个');
   });
 
   it('落盘值不可信时按「没存过」处理（与 PC 的 parse 一致，不让脏值把列表锁死）', () => {
@@ -204,9 +216,8 @@ describe('#513 开关行为：开启隐藏 / 关闭恢复', () => {
     expect(wrapper.text()).not.toContain('agent-x');
     expect(wrapper.text()).not.toContain('agent-y');
 
-    const button = toggleButton(wrapper);
-    expect(button.text()).toContain('已隐藏 2 个');
-    expect(button.attributes('aria-pressed')).toBe('true');
+    expect(toggleButton(wrapper).attributes('aria-pressed')).toBe('true');
+    expect(toggleLabel(wrapper)).toContain('已隐藏 2 个');
   });
 
   it('再点一次：立刻恢复全部房间（不需要刷新/重进页面）', async () => {
@@ -216,7 +227,8 @@ describe('#513 开关行为：开启隐藏 / 关闭恢复', () => {
 
     await toggleButton(wrapper).trigger('click');
     expect(listRoomNames(wrapper)).toHaveLength(4);
-    expect(toggleButton(wrapper).text()).toContain('隐藏 Agent 间对话');
+    expect(toggleButton(wrapper).attributes('aria-pressed')).toBe('false');
+    expect(toggleLabel(wrapper)).toContain('隐藏 Agent 间对话');
   });
 
   it('开关状态写回 PC 用的同一个 localStorage 键（另一端读到的一致）', async () => {

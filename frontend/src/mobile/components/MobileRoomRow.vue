@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { getAgentAvatarUrl } from '../../avatar';
+import RoomAvatarCollage from '../../components/ui/RoomAvatarCollage.vue';
 import { displayName, i18nText, formatRoomListTime } from '../../utils';
 import { ROOM_TAG, type AgentInfo, type RoomState } from '../../types';
 import { cleanRoomPreview } from '../utils/roomPreview';
@@ -113,20 +114,15 @@ function avatarUrl(agent: AgentInfo): string {
     :class="{ 'mx-row--active': active }"
     @click="emit('open', room)"
   >
-    <span
-      class="mx-row__avatar"
-      :class="{ 'mx-row__avatar--collage': isGroup && collageMembers.length > 0 }"
-      :data-count="isGroup ? collageMembers.length : 0"
-    >
-      <template v-if="isGroup && collageMembers.length > 0">
-        <img
-          v-for="member in collageMembers"
-          :key="member.id ?? member.name"
-          class="mx-row__collage-img"
-          :src="avatarUrl(member)"
-          :alt="avatarTitle(member)"
-        >
-      </template>
+    <span class="mx-row__avatar">
+      <!-- 组合头像与 PC 列表共用一份实现（`ui/RoomAvatarCollage.vue`），拼法不再两端各写一套；
+           这里只把规格覆盖成手机列表的 58px 圆形。 -->
+      <RoomAvatarCollage
+        v-if="isGroup && collageMembers.length > 0"
+        :members="collageMembers"
+        size="100%"
+        radius="50%"
+      />
       <img
         v-else-if="members.length === 1"
         class="mx-row__avatar-img"
@@ -162,9 +158,11 @@ function avatarUrl(agent: AgentInfo): string {
     <span class="mx-row__body">
       <span class="mx-row__head">
         <span class="mx-row__name">{{ title }}</span>
+        <!-- 置顶图标与 PC 列表（`RoomListSection` 的 `.room-pin-mark`）用同一枚图钉，
+             不再各画一套（之前的手机版是自绘的细针，形状对不上）。 -->
         <svg v-if="pinned" class="mx-row__pin" viewBox="0 0 24 24" aria-hidden="true">
           <path
-            d="M9.6 3h4.8l-.6 5.1 3.1 3.1v1.7h-4.3v7.4l-.9 1.2-.9-1.2v-7.4H6.5v-1.7l3.1-3.1z"
+            d="M16 9V4h1c.55 0 1-.45 1-1s-.45-1-1-1H7c-.55 0-1 .45-1 1s.45 1 1 1h1v5c0 1.66-1.34 3-3 3v2h5.97v7l1 1 1-1v-7H19v-2c-1.66 0-3-1.34-3-3Z"
             fill="currentColor"
           />
         </svg>
@@ -237,15 +235,15 @@ function avatarUrl(agent: AgentInfo): string {
   overflow: visible;
 }
 
+/* 单聊头像：头像图本身就是「底色 + 半身像」的方形图，直接铺满圆形头像位即可。
+   之前给它加了 `padding: 10px 5px 0` + `--surface-chip` 底色 + `contain`，
+   结果方块图缩小后在圆里露出一圈灰边，看着像「奇怪的填充」。 */
 .mx-row__avatar-img {
+  display: block;
   width: 100%;
   height: 100%;
-  box-sizing: border-box;
-  padding: 10px 5px 0;
   border-radius: 50%;
-  object-fit: contain;
-  object-position: center bottom;
-  background: var(--surface-chip);
+  object-fit: cover;
 }
 
 .mx-row__avatar-fallback {
@@ -256,36 +254,6 @@ function avatarUrl(agent: AgentInfo): string {
   border-radius: 50%;
   background: var(--surface-chip);
   color: var(--text-secondary);
-}
-
-/* 群聊组合头像：最多 4 个成员头像拼在圆形裁切里。
-   网格按人数自适应，避免 2 人时留下两个空格子（截图上会像一条灰底残条）：
-   2 人 → 一行两列；3 人 → 左一跨两行 + 右侧两个；4 人 → 2×2。 */
-.mx-row__avatar--collage {
-  display: grid;
-  gap: 2px;
-  padding: 0;
-  border-radius: 50%;
-  overflow: hidden;
-  /* 用页面底色填缝，避免圆形头像之间的间隔露出灰色底线 */
-  background: var(--mx-page-bg);
-  grid-template-columns: repeat(2, 1fr);
-  grid-auto-rows: 1fr;
-}
-
-.mx-row__avatar--collage[data-count='2'] {
-  grid-template-columns: repeat(2, 1fr);
-  grid-template-rows: 1fr;
-}
-
-.mx-row__avatar--collage[data-count='3'] .mx-row__collage-img:first-child {
-  grid-row: span 2;
-}
-
-.mx-row__collage-img {
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
 }
 
 /* 状态点：贴头像右下角，描边用**行底色**把点从头像上「抠」出来。

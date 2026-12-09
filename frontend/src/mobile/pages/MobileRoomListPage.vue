@@ -53,18 +53,6 @@ const showAgentChats = ref(showAgentChatsStorage.read() ?? true);
 /** 与 PC 同口径：成员里没有 `-1`（当前用户）的房间 = Agent 之间的对话。 */
 const hiddenAgentChatCount = computed(() => rooms.value.filter((room) => !room.agents.includes(-1)).length);
 
-/**
- * 开关文案直接复用 PC 的两个键，且语义与 PC 一致：
- * - 显示中（`showAgentChats=true`）→ 显示「隐藏 Agent 间对话」（下一步动作是隐藏）；
- * - 隐藏中（`false`）→ 显示「显示 Agent 间对话（已隐藏 N 个）」。
- * 手机端没有 hover title，所以这段文案是**可见**的——正好承担「已隐藏 N 个」的可读反馈。
- */
-const agentChatToggleLabel = computed(() =>
-  showAgentChats.value
-    ? t('console.hideAgentChats')
-    : t('console.showAgentChats', { count: hiddenAgentChatCount.value }),
-);
-
 function toggleAgentChats(): void {
   showAgentChats.value = !showAgentChats.value;
   showAgentChatsStorage.write(showAgentChats.value);
@@ -149,38 +137,15 @@ function rowActive(room: RoomState): boolean {
       :teams="teams"
       :team-id="teamId"
       :result-count="searching ? visibleRooms.length : null"
+      show-agent-chat-filter
+      :show-agent-chats="showAgentChats"
+      :hidden-agent-chat-count="hiddenAgentChatCount"
       @switch-team="onTeamSwitch"
       @new-room="sheetOpen = true"
+      @toggle-agent-chats="toggleAgentChats"
     />
 
     <div class="mx-page__body mx-page__body--flush">
-      <!-- #513「隐藏 Agent 间对话」：一条整行可点的开关，文案与 PC 的 title 同源
-           （显示中 = 「隐藏 Agent 间对话」；隐藏中 = 「显示 Agent 间对话（已隐藏 N 个）」）。 -->
-      <button
-        v-if="ready && !error"
-        type="button"
-        class="mx-agent-chat-toggle"
-        :class="{ 'mx-agent-chat-toggle--on': !showAgentChats }"
-        :aria-pressed="!showAgentChats"
-        :aria-label="agentChatToggleLabel"
-        data-testid="agent-chat-toggle"
-        @click="toggleAgentChats"
-      >
-        <span class="mx-agent-chat-toggle__icon" aria-hidden="true">
-          <svg viewBox="0 0 24 24" width="17" height="17">
-            <path
-              d="M4 5.5A2.5 2.5 0 0 1 6.5 3h11A2.5 2.5 0 0 1 20 5.5v8A2.5 2.5 0 0 1 17.5 16H9l-5 4v-4.2A2.5 2.5 0 0 1 4 13.5z"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="1.6"
-              stroke-linejoin="round"
-            />
-            <path v-if="!showAgentChats" d="M4 20 20 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
-          </svg>
-        </span>
-        <span class="mx-agent-chat-toggle__label">{{ agentChatToggleLabel }}</span>
-      </button>
-
       <p v-if="!ready && !error" class="mx-hint">{{ t('room.syncing') }}</p>
       <p v-else-if="error" class="mx-hint mx-hint--error">{{ error }}</p>
       <p v-else-if="visibleRooms.length === 0 && searching" class="mx-hint">{{ t('console.noMatchingRooms') }}</p>
@@ -223,43 +188,6 @@ function rowActive(room: RoomState): boolean {
   margin: 0;
   padding: 0;
   list-style: none;
-}
-
-/* #513 开关行：整行可点（触控区足够大），底色与列表区分但不抢眼。
- * 隐藏态（--on）用 info 色描边提示「列表被筛过」，避免用户以为房间消失了。 */
-.mx-agent-chat-toggle {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  gap: 8px;
-  margin: 0;
-  padding: 11px 16px;
-  border: 0;
-  border-bottom: 1px solid var(--mx-row-divider);
-  background: transparent;
-  color: var(--text-tertiary);
-  font-family: inherit;
-  font-size: 0.8rem;
-  text-align: left;
-  -webkit-tap-highlight-color: transparent;
-}
-
-.mx-agent-chat-toggle:active {
-  background: var(--surface-panel-muted);
-}
-
-.mx-agent-chat-toggle--on {
-  color: var(--state-info);
-}
-
-.mx-agent-chat-toggle__icon {
-  display: flex;
-  flex: 0 0 auto;
-}
-
-.mx-agent-chat-toggle__label {
-  flex: 1 1 auto;
-  min-width: 0;
 }
 
 /* 行间 1px 分割线（设计稿要点 1；色值见 `styles/mobile.css` 的 `--mx-row-divider`）。

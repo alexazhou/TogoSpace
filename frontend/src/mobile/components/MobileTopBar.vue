@@ -6,10 +6,10 @@ import type { TeamSummary } from '../../types';
 import { useMobileTheme } from '../composables/useMobileTheme';
 
 /**
- * 手机端紧凑顶栏（#492 标准 3）：团队切换下拉 + 搜索 + 新建对话 + 日/夜主题切换。
+ * 手机端紧凑顶栏（#492 标准 3）：团队切换下拉 + 搜索 + 隐藏 Agent 间对话 + 新建对话 + 日/夜主题切换。
  *
  * 设计取舍：
- * - 四个入口挤在一行里，宽度只够放「图标」；搜索展开时**整行让给输入框**（占位替换），
+ * - 入口挤在一行里，宽度只够放「图标」；搜索展开时**整行让给输入框**（占位替换），
  *   否则 393px 上输入框会被挤到只剩几个字。
  * - 团队切换用自绘下拉而不是原生 `<select>`：原生 select 在 iOS 上是全屏滚轮，
  *   与设计稿的紧凑弹出层差得远。
@@ -27,15 +27,28 @@ const props = withDefaults(defineProps<{
   showSearch?: boolean;
   /** 是否给「新建对话」入口（任务页置 false）。 */
   showNewRoom?: boolean;
+  /**
+   * #513「隐藏 Agent 间对话」的切换图标：只在会话列表页出现（任务页置 false）。
+   * 形态与 PC 顶栏一致——**隐藏中时图标压一道灰斜杠**，颜色不额外高亮。
+   */
+  showAgentChatFilter?: boolean;
+  /** 当前是否显示 Agent 间对话（false = 隐藏中，图标带斜杠）。 */
+  showAgentChats?: boolean;
+  /** 被隐藏的房间数，只用于图标的可读文案。 */
+  hiddenAgentChatCount?: number;
 }>(), {
   resultCount: null,
   showSearch: true,
   showNewRoom: true,
+  showAgentChatFilter: false,
+  showAgentChats: true,
+  hiddenAgentChatCount: 0,
 });
 
 const emit = defineEmits<{
   (event: 'switch-team', teamId: number): void;
   (event: 'new-room'): void;
+  (event: 'toggle-agent-chats'): void;
 }>();
 
 const query = defineModel<string>('query', { default: '' });
@@ -50,6 +63,13 @@ const activeTeam = computed(() => props.teams.find((team) => team.id === props.t
 const activeTeamName = computed(() => (activeTeam.value ? displayName(activeTeam.value) : ''));
 
 const themeLabel = computed(() => (isDark.value ? t('topbar.switchToLight') : t('topbar.switchToDark')));
+
+/** 与 PC 同一套文案：显示中 = 「隐藏 Agent 间对话」；隐藏中 = 「显示 Agent 间对话（已隐藏 N 个）」。 */
+const agentChatLabel = computed(() => (
+  props.showAgentChats
+    ? t('console.hideAgentChats')
+    : t('console.showAgentChats', { count: props.hiddenAgentChatCount })
+));
 
 function chooseTeam(teamId: number): void {
   menuOpen.value = false;
@@ -129,6 +149,31 @@ watch(menuOpen, (open) => {
           <svg viewBox="0 0 24 24" class="mx-topbar__icon" aria-hidden="true">
             <circle cx="11" cy="11" r="6.2" fill="none" stroke="currentColor" stroke-width="1.8" />
             <path d="M15.6 15.6 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" />
+          </svg>
+        </button>
+        <!-- #513「隐藏 Agent 间对话」：顶栏切换图标（与 + / 主题同一排），不再占列表上方一整行。
+             状态只靠那道斜杠表达，颜色保持与其他工具图标一致的灰色，不做高亮。 -->
+        <button
+          v-if="showAgentChatFilter"
+          type="button"
+          class="mx-topbar__icon-btn"
+          :aria-pressed="!showAgentChats"
+          :aria-label="agentChatLabel"
+          :title="agentChatLabel"
+          data-testid="agent-chat-toggle"
+          @click="emit('toggle-agent-chats')"
+        >
+          <svg viewBox="0 0 24 24" class="mx-topbar__icon" aria-hidden="true">
+            <path
+              fill="currentColor"
+              d="M16 11c1.66 0 2.99-1.34 2.99-3S17.66 5 16 5s-3 1.34-3 3 1.34 3 3 3Zm-8 0c1.66 0 2.99-1.34 2.99-3S9.66 5 8 5 5 6.34 5 8s1.34 3 3 3Zm0 2c-2.33 0-7 1.17-7 3.5V19h14v-2.5C15 14.17 10.33 13 8 13Zm8 0c-.29 0-.62.02-.97.05 1.16.84 1.97 1.97 1.97 3.45V19h6v-2.5c0-2.33-4.67-3.5-7-3.5Z"
+            />
+            <!-- 斜杠：先垫一道顶栏底色的「挖槽」，再画灰线——否则同色的线压在实心
+                 人像上没有对比，看着像图标被切成两半，而不是「被划掉」。 -->
+            <template v-if="!showAgentChats">
+              <path class="mx-topbar__slash-halo" d="M5 21 19 3" fill="none" stroke-linecap="round" />
+              <path class="mx-topbar__slash" d="M5 21 19 3" fill="none" stroke-linecap="round" />
+            </template>
           </svg>
         </button>
         <button
@@ -266,6 +311,17 @@ watch(menuOpen, (open) => {
 .mx-topbar__icon {
   width: 21px;
   height: 21px;
+}
+
+/* 「隐藏 Agent 间对话」的斜杠：底色挖槽 + 灰色斜线（见模板里的说明）。 */
+.mx-topbar__slash-halo {
+  stroke: var(--mx-page-bg);
+  stroke-width: 4.6px;
+}
+
+.mx-topbar__slash {
+  stroke: currentColor;
+  stroke-width: 2px;
 }
 
 .mx-topbar__search-field {
