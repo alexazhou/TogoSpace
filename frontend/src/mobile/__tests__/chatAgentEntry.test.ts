@@ -63,6 +63,34 @@ describe('消息气泡 → Agent 卡片入口', () => {
     }
   });
 
+  it('头像与名字同行，且位于气泡上方（与 PC 消息流的行结构一致）', () => {
+    const wrapper = mountItem({ sender_id: 42 });
+    const meta = wrapper.find('.mx-msg__meta');
+    expect(meta.exists()).toBe(true);
+    expect(meta.find('.mx-msg__avatar-btn').exists()).toBe(true);
+
+    // meta 在气泡之前：头像不该再被贴到气泡底边。
+    const html = wrapper.html();
+    expect(html.indexOf('mx-msg__meta')).toBeLessThan(html.indexOf('mx-msg__bubble'));
+    expect(wrapper.find('.mx-msg__main').exists()).toBe(false);
+  });
+
+  it('Operator 消息靠右，也显示发送者头像（只是不可点）', () => {
+    const wrapper = mountItem({ sender_id: -1, sender_display_name: 'OPERATOR' });
+    expect(wrapper.classes()).toContain('mx-msg--right');
+
+    const avatar = wrapper.find('.mx-msg__meta img.mx-msg__avatar');
+    expect(avatar.exists()).toBe(true);
+    expect(avatar.attributes('src')).toContain('/avatars/');
+    expect(avatar.attributes('alt')).toBe('OPERATOR');
+  });
+
+  it('系统消息居中，不显示头像', () => {
+    const wrapper = mountItem({ sender_id: -2, sender_display_name: 'SYSTEM' });
+    expect(wrapper.classes()).toContain('mx-msg--center');
+    expect(wrapper.find('.mx-msg__avatar').exists()).toBe(false);
+  });
+
   it('名字文案保持原样（入口不改渲染内容，只加点击）', () => {
     const wrapper = mountItem({ sender_id: 42 });
     expect(wrapper.find('.mx-msg__sender').text()).toBe('mock_dev');

@@ -215,8 +215,8 @@ watch(
         class="mx-chat__avatar"
         :src="headerAgent.avatarUrl"
         :alt="headerAgent.name"
-        width="34"
-        height="34"
+        width="44"
+        height="44"
       />
 
       <div class="mx-page__title-block">
@@ -249,16 +249,15 @@ watch(
 </template>
 
 <style scoped>
+/* 头像图本身就是「底色 + 半身像」的方形图，直接铺满圆角方块即可。
+   之前加了 `padding: 10px 5px 0` + `--surface-chip` 底色 + `contain`，
+   方块图缩小后在框里露出一圈灰边（同样的坑在会话行 `.mx-row__avatar-img` 也踩过）。 */
 .mx-chat__avatar {
   flex: 0 0 auto;
-  width: 34px;
-  height: 34px;
-  box-sizing: border-box;
-  padding: 10px 5px 0;
-  border-radius: 10px;
-  object-fit: contain;
-  object-position: center bottom;
-  background: var(--surface-chip);
+  width: 44px;
+  height: 44px;
+  border-radius: 13px;
+  object-fit: cover;
 }
 
 /* 键盘弹起时页面收到可见区域高度（--mx-vv-height），没有键盘时 100% 跟随应用壳。

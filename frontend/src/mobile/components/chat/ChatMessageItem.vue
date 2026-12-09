@@ -50,93 +50,111 @@ function openAgent(): void {
 
 <template>
   <article class="mx-msg" :class="`mx-msg--${side}`" :data-sender-id="message.sender_id" :data-db-id="message.db_id ?? ''">
-    <button
-      v-if="side === 'left' && showAvatar"
-      type="button"
-      class="mx-msg__avatar-btn"
-      :aria-label="senderName"
-      :disabled="!canOpenAgent"
-      @click="openAgent"
-    >
+    <!-- 头像与名字同行、压在气泡**上方**（与 PC 消息流行结构一致）：靠左是 Agent，靠右是 Operator。
+         连续发言合并时整行（含头像）不重复出现。 -->
+    <div v-if="side !== 'center' && showSender" class="mx-msg__meta">
+      <button
+        v-if="canOpenAgent"
+        type="button"
+        class="mx-msg__avatar-btn"
+        :aria-label="senderName"
+        @click="openAgent"
+      >
+        <img
+          class="mx-msg__avatar"
+          :src="avatarUrl"
+          :alt="senderName"
+          width="44"
+          height="44"
+          loading="lazy"
+        />
+      </button>
       <img
+        v-else-if="showAvatar"
         class="mx-msg__avatar"
         :src="avatarUrl"
         :alt="senderName"
-        width="28"
-        height="28"
+        width="44"
+        height="44"
         loading="lazy"
       />
-    </button>
-    <div v-else-if="side === 'left'" class="mx-msg__avatar mx-msg__avatar--ghost" aria-hidden="true" />
 
-    <div class="mx-msg__main">
-      <div v-if="side !== 'center' && showSender" class="mx-msg__meta">
-        <button
-          v-if="canOpenAgent"
-          type="button"
-          class="mx-msg__sender mx-msg__sender--link"
-          @click="openAgent"
-        >
-          {{ senderName }}
-        </button>
-        <span v-else class="mx-msg__sender">{{ senderName }}</span>
-        <time class="mx-msg__time" :datetime="message.time">{{ timeText }}</time>
-      </div>
-
-      <div class="mx-msg__bubble">
-        <MarkdownContent :content="message.content" />
-      </div>
-
-      <time v-if="side === 'center'" class="mx-msg__time mx-msg__time--center" :datetime="message.time">
-        {{ timeText }}
-      </time>
+      <button
+        v-if="canOpenAgent"
+        type="button"
+        class="mx-msg__sender mx-msg__sender--link"
+        @click="openAgent"
+      >
+        {{ senderName }}
+      </button>
+      <span v-else class="mx-msg__sender">{{ senderName }}</span>
+      <time class="mx-msg__time" :datetime="message.time">{{ timeText }}</time>
     </div>
+
+    <div class="mx-msg__bubble">
+      <MarkdownContent :content="message.content" />
+    </div>
+
+    <time v-if="side === 'center'" class="mx-msg__time mx-msg__time--center" :datetime="message.time">
+      {{ timeText }}
+    </time>
   </article>
 </template>
 
 <style scoped>
 .mx-msg {
   display: flex;
-  align-items: flex-end;
-  gap: 8px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
   margin-bottom: 12px;
 }
 
 .mx-msg--right {
-  flex-direction: row-reverse;
+  align-items: flex-end;
 }
 
 .mx-msg--center {
-  justify-content: center;
+  align-items: center;
 }
 
+/* 发送者行（名字/时间/头像）与气泡分列上下——头像压在这条消息的**上方**，
+   而不是原先贴着气泡底边的侧栏。 */
+.mx-msg__meta {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 2px;
+}
+
+/* 靠右（Operator）时整行反向：时间在左、名字居中、头像贴最右（与 PC 同序）。 */
+.mx-msg--right .mx-msg__meta {
+  flex-direction: row-reverse;
+}
+
+/* 头像图本身就是「底色 + 半身像」的方形图，直接裁圆铺满即可。
+   之前加了 `padding: 4px 2px 0` + 底色 + `contain`，方块图缩小后在圆里露出一圈灰边。 */
 .mx-msg__avatar {
   flex: 0 0 auto;
-  width: 28px;
-  height: 28px;
-  box-sizing: border-box;
-  padding: 4px 2px 0;
+  display: block;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
-  object-fit: contain;
-  object-position: center bottom;
-  background: var(--surface-panel-muted);
+  object-fit: cover;
 }
 
 /* 头像按钮（#514 入口）：只承担「点开 Agent 卡片」，所以把按钮外观完全抹平，
- * 视觉上仍是原来那个 28px 圆头像；`disabled` 时（Operator / 系统消息）不显示可点感。 */
+ * 视觉上仍是那个 28px 圆头像；不可点的 Operator 头像直接渲染 `<img>`，不包按钮。 */
 .mx-msg__avatar-btn {
   flex: 0 0 auto;
   display: block;
-  width: 28px;
-  height: 28px;
+  width: 44px;
+  height: 44px;
   padding: 0;
   border: 0;
+  border-radius: 50%;
   background: transparent;
   line-height: 0;
-}
-
-.mx-msg__avatar-btn:disabled {
-  cursor: default;
 }
 
 .mx-msg__sender--link {
@@ -151,34 +169,6 @@ function openAgent(): void {
 
 .mx-msg__sender--link:active {
   color: var(--accent);
-}
-
-.mx-msg__avatar--ghost {
-  background: transparent;
-}
-
-.mx-msg__main {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  max-width: 82%;
-}
-
-.mx-msg--center .mx-msg__main {
-  align-items: center;
-  max-width: 88%;
-}
-
-.mx-msg__meta {
-  display: flex;
-  align-items: baseline;
-  gap: 8px;
-  padding: 0 2px;
-}
-
-.mx-msg--right .mx-msg__meta {
-  flex-direction: row-reverse;
 }
 
 .mx-msg__sender {
@@ -197,6 +187,7 @@ function openAgent(): void {
 }
 
 .mx-msg__bubble {
+  max-width: 82%;
   padding: 9px 12px;
   border: 1px solid var(--border-subtle);
   border-radius: 14px;
@@ -217,6 +208,7 @@ function openAgent(): void {
 }
 
 .mx-msg--center .mx-msg__bubble {
+  max-width: 88%;
   border-style: dashed;
   background: transparent;
   color: var(--text-tertiary);
