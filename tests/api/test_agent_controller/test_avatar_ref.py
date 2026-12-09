@@ -178,6 +178,10 @@ class TestAgentAvatarRefApi(_AvatarApiCase):
 
         `user:123` 形态合法、未来会实现，现在写进去等于写坏数据（前端渲染不出来、
         会回落到哈希），所以必须拒。
+
+        ⚠️ **这一组不判别 kind 白名单**（#519 追加的说明）：三个值的载荷都不合法
+        （`123` 越界、`https://...`/`smile` 不是十进制数字），删掉白名单它们也会被载荷层挡住。
+        真正判别白名单的是紧跟着的 `test_rejects_unimplemented_kind_with_valid_payload`。
         """
         team_id = await self._get_team_id("e2e")
         agent_id = await self._get_agent_id(team_id, "alice")
@@ -190,6 +194,37 @@ class TestAgentAvatarRefApi(_AvatarApiCase):
                 assert status != 200, f"{bad} 应被拒：{body}"
                 assert body.get("error_code") == "invalid_avatar", body
 
+            assert (await self._detail(agent_id))["avatar"] == "builtin:057"
+        finally:
+            await self._reset_avatar(agent_id)
+
+    async def test_rejects_unimplemented_kind_with_valid_payload(self):
+        """**判别性用例（#519）**：载荷合法、kind 未实现 ⇒ 拒，且**库里的值不变**。
+
+        为什么必须单独一组：上面那组的载荷本身就非法，删掉 kind 白名单也不红 ——
+        判据被上游层「顺手挡住」，等于白名单没有测试承重。这一组的输入**只能**被白名单挡住：
+
+            user:044 / url:044 / builtin2:044
+
+        三者的载荷 `044` 都在 1..116 内、形态也符合 `<kind>:<payload>`，唯一的「错」是
+        kind 不在白名单里。删掉白名单 ⇒ 这些值会被接受并写进库 ⇒ 这里必须变红。
+
+        断言两件事：①被拒且 `error_code=invalid_avatar`；②**拒绝要写不进**（库里仍是原值）。
+        """
+        team_id = await self._get_team_id("e2e")
+        agent_id = await self._get_agent_id(team_id, "alice")
+
+        try:
+            assert (await self._modify(agent_id, {"avatar": "builtin:057"}))[0] == 200
+
+            for bad in ("user:044", "url:044", "builtin2:044"):
+                status, body = await self._modify(agent_id, {"avatar": bad})
+                assert status != 200, f"{bad} 的载荷合法、但 kind 未实现，必须拒：{body}"
+                assert body.get("error_code") == "invalid_avatar", body
+                # 拒绝必须是「没写进去」，不是「先写后报错」
+                assert (await self._detail(agent_id))["avatar"] == "builtin:057", bad
+
+            # 收尾再确认一次：三次非法写入之后，库里仍是那个合法值
             assert (await self._detail(agent_id))["avatar"] == "builtin:057"
         finally:
             await self._reset_avatar(agent_id)

@@ -86,6 +86,36 @@ def test_assert_valid_avatar_ref_rejects_unimplemented_kinds(value):
 
     存进一个前端渲染不出来的形态 = 写了坏数据（用户以为设置成功，界面却回落到哈希）。
     等该形态真的实现时，往 kind 白名单加一项即可。
+
+    ⚠️ **这一组不判别 kind 白名单**（#519 追加的说明，保留是为了记录踩过的坑）：
+    下面三个值的载荷都**不合法**（`123` 越界、`https://...`/`smile` 不是十进制数字），
+    所以就算把白名单整个删掉，它们也会被「载荷必须是 1..116 十进制」那一层挡住 ⇒ 仍然绿。
+    真正判别白名单的是紧跟着的 `test_..._rejects_unimplemented_kind_with_valid_payload`。
+    """
+    with pytest.raises(MakeSureException) as excinfo:
+        _assert_valid_avatar_ref(value)
+    assert excinfo.value.error_code == "invalid_avatar"
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        # 载荷本身完全合法（1..116 的十进制、形态也符合 `<kind>:<payload>`），
+        # **只有 kind 不认识** —— 这一组才真正压在 kind 白名单上：
+        # 删掉白名单 ⇒ 这些值会被放行 ⇒ 必须变红（#519 变异自证）。
+        "user:044",
+        "url:044",
+        "builtin2:044",
+        "user:1",          # 非补零写法，但载荷同样合法
+        "user:116",        # 上界也合法
+    ],
+)
+def test_assert_valid_avatar_ref_rejects_unimplemented_kind_with_valid_payload(value):
+    """**判别性用例（#519）**：载荷合法、kind 未实现 ⇒ 必须被拒。
+
+    与上一组的区别就是「载荷合法」：上一组的输入会先被载荷层挡住，删掉 kind 白名单也不红；
+    这一组的输入**只能**被白名单挡住 —— 白名单一旦被删（或改成放行任意 kind），
+    这里立刻变红。这就是「判据有没有用例承重」的判据本身。
     """
     with pytest.raises(MakeSureException) as excinfo:
         _assert_valid_avatar_ref(value)
