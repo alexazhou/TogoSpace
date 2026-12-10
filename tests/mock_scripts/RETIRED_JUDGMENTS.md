@@ -243,3 +243,49 @@ host 改完剧本文件后，容器内 bind mount 可能看到**旧内容**：�
 | 2 | 本房间请求**没走全局队列**（串味反向断言） | **仍无替代**：go 没有全局/房间队列的概念，语义无处落 |
 | 3 | `clear_mock_room()` + 队列反注册断言 | **仍无替代**：没有"房间注册表"，概念随组件退役 |
 | 4 | `set_mock_response()` 预置 4 条 finish 的**数量绑定** | **部分等价性提升**：A2 让回复变成有限上界（每房间 2 轮后只 `finish`），与 python「有限预置」同类；但**数量不同（2 vs 4）、且不能按用例定制**（没有 per-test 预置） |
+
+## 更新（2026-12-11 第四轮）：A3 —— 只看"最后一条消息是不是 Operator"，去掉数字上界
+
+### 0) 预测（改前写下，2026-12-11 04:0x）
+
+改法：`has_operator_message` 判据从 `request.body`（全量历史）换成
+`request.json_body` + `path: '$.messages[-1].content'`；**并且四个房间分支全部加上同一条门**
+（`when` 列表是 AND，已用独立探针证实：一真一假 → 落 fallback；两真 → 命中）。
+理由：房间分支原先只按"请求体里出现该房名"命中，agent 自己的回复会让它再命中一次 ⇒ 也会自我繁殖。
+
+预测：
+1. general / alice_private / public_group / 动态房名 都变成「一条 Operator 消息 ↔ 一条回复」，不再自我繁殖；
+2. 去掉 `range` 上界后，复用房间不会再出现"第 3 轮起永远不回复" ⇒ `test_room_convergence_504` 转绿；
+3. ws 文件红率显著下降（预测 40 跑 0 红）；
+4. `TestRoomWaitIdle` 里「拿到 idle 后仍产消息」那条应转绿（它本就是"永远有新回复"造成的）；
+   剩下两条依赖 `set_mock_response` 的 stuck 用例仍红（python 专属端点）。
+
+### 1) 探针（改前，独立目录 /tmp/ri、/tmp/and）
+
+- `request.json_body` + `path: '$.messages[-1].content'`：最后一条是 Operator → 命中；Operator 在历史、
+  最后一条是 assistant → 落 fallback；新的 Operator 进来 → 又命中。
+- `request.round_input` 上写 `op: regex` **不生效**（不是字符串），只能走 `json_body` 的 path。
+- `when` 列表语义 = **AND**（两条一真一假 → fallback；两真 → 命中）。
+
+### 2) A3 实跑（容器 ta446b，go 驱动）
+
+- `tests/api/test_ws_controller/test.py`：**5 passed**（8.99s）
+- `tests/api/test_room_convergence_504/test.py`：**4 passed**（8.60s，A2 时是 1 failed / 3 passed）
+- `tests/api/test_room_controller/test.py`：**2 failed / 17 passed**（48.98s；A2 时 3 failed / 16 passed）
+  剩的 2 条：`test_wait_idle_does_not_return_idle_with_unfinished_job`、`test_stuck_room_reports_timeout_honestly`，
+  都栽在 `urllib.error.HTTPError: 404` —— 即 `set_mock_response()` / `clear_mock_room()` 打的
+  python mock 专属端点（`/set_response`、`/room_queues`），Go server 没有。
+
+### 3) stuck 场景为什么表达不了（结论：记判据退役）
+
+要表达的语义是「agent 握着 turn 不结束，且测试结束后能解除」。python mock 靠的是
+**per-room 可变队列**（预置 20 条 send-only + `clear_mock_room` 丢弃残留）。声明式剧本没有 per-room 可变状态：
+
+- **不加上界**：剧本只能靠"最后一条消息含卡住标记"自持循环（agent 自己的回复也带标记）⇒ 循环永不结束；
+  想解除就得再投一条释放消息，但房间卡在同一个 turn 里，释放消息排不进来 ⇒ **死锁**，后续用例全被污染。
+- **加 `range` 上界**：上界按 `output_count` 计，而 `output_count` 是该房间**累计**模型输出数 ⇒
+  同一类里第二次使用卡住态时，房间早已越过上界，卡不住（A2 的 `room_convergence_504` 红就是同一机制的实证）。
+- 中间没有第三种表达：剧本没有 per-room 计数器/开关，也没有"丢弃排队响应"的动作。
+
+⇒ 这两条判据（"卡住时如实超时"、"有未完成 job 时不得返回 idle"）**随 python mock 的队列一起退役**，
+交付说明里按「判据退役」显式记账（失去的保护：无法再用可控手段制造"在飞回合"来验证 wait_idle 不虚报 idle）。

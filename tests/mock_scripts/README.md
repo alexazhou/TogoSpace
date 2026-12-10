@@ -25,7 +25,12 @@
    `input.capture` 抓回（正则 `(turn_status_[0-9a-f]{8})`），动态房名分支回**它自己**的房间。
    真实用例跑的诊断里可核对：`vars={"room": "turn_status_230b540a"}`。
    注意变量是**原文替换**进 `arguments` 的字符串：值里含 `"` 会把 JSON 打断，正则须排除引号。
-3. ~~**`general` 可能无界自我繁殖**~~ **已解决（2026-12-11，A2）**：`when: regex 'sender: (OPERATOR|操作者)'`
+3. **回复判定（A3，2026-12-11）**：所有回复分支都要求 `request.json_body` 的
+   `$.messages[-1].content` 命中 `sender: (OPERATOR|操作者)`，即**只看最后一条消息**；
+   房间分支也带同一条门（`when` 列表是 AND 语义）。历史上出现过 Operator 消息不再触发回复
+   ⇒ 不会自我繁殖，也不需要数字上界。stuck（只发不收尾）场景无法表达，见 RBIRED 清单。
+   ~~（A2 曾用 `range: '0-1'` 上界，已废弃）~~
+3b. ~~**`general` 可能无界自我繁殖**~~ **已解决（2026-12-11，A2）**：`when: regex 'sender: (OPERATOR|操作者)'`
    会永久命中历史里的 Operator 消息，单一 `default` 轮会让 general 一直回复到 `max_rounds`，把调度占满。
    改为两轮：`range: '0-1'` 按房间回复 + `default: true` 只 `finish_action`（复刻 python「有限预置、耗尽即停」）。
    实测：单跑 mock 请求数 37–39 → 3–9（中位 6），红率 11.5%（9/78）→ **0/40**。

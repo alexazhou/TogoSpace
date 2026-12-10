@@ -1,22 +1,24 @@
 # #446 原型：api / integration 用例共用的 go 驱动剧本
 #
-# 轮次（A2，2026-12-11）：**给回复设上界**，复刻 python mock「有限预置、耗尽即停」的语义。
-#   - `range: '0-1'`（output_count=0/1）：按房间分支回复（含动态房名 capture）；
-#   - `default: true`：只 `finish_action`，**不再回复**。
-#   原因：`when: regex 'sender: (OPERATOR|操作者)'` 会永久命中历史里的 Operator 消息，
-#   单一 default 轮会让 general 一直回复到 max_rounds，把调度占满、其它房间的用例等不到自己的帧
-#   （A0 78 跑 9 红，全部落在第 3 个用例；见 RETIRED_JUDGMENTS.md）。
+# 判定形态（A3，2026-12-11）：**每条回复分支都要求"最后一条消息是 Operator"**（`when` 列表是 AND）。
+#   - 只看本轮新进来的那条，历史里的 Operator 消息不参与判定 ⇒ agent 回完一条后，
+#     下一轮的最后一条是它自己的回复 ⇒ 落 fallback（只结束、不再回复），不会自我繁殖；
+#   - 房间名分支（alice_private / public_group / 动态房名 / general）原先只按"请求体里出现该房名"
+#     命中，那样 agent 的回复又会让它自己再命中一次 ⇒ 也必须加同一条"最后一条是 Operator"的门。
 #
-# 房间分支：固定房名 alice_private / public_group 各一条；动态房名（turn_status_<8hex>）
-# 用 `input.capture` 抓回来回**它自己**的房间（A1）。
+# 历史：A0（单一 default、只按房名命中）在 general 里无界自我繁殖，把调度占满（78 跑 9 红）；
+# A2 用 `range: '0-1'` 限流压住了红，但代价是复用房间的第 3 轮起永远不回复
+# （`test_room_convergence_504` 因此红）⇒ 上界是把判据压成限流，已废弃。
+#
+# 房间名：固定房名走固定分支；动态房名（turn_status_<8hex>）用 `input.capture` 抓回来回它自己房间（A1）。
 # 时序：每个 output 显式 `wait 50ms` 再发送——对齐 python mock 的 `MOCK_LLM_RESPONSE_DELAY_SEC = 0.05`。
 version: 1
 id: api
 config:
   stream: auto
 rounds:
-  # 上界轮：output_count 0-1 时按房间回复
-  - range: '0-1'
+  # 单一兜底轮：所有 output_count 都命中它（诊断里 matched_by=default）
+  - default: true
     # 从请求体里抓本次动态房名（`turn_status_<8hex>`）：go 不再只能"枚举"房名。
     # 抓取在 input.assert 之后、每次命中都执行；`{var: room}` 只能整体替换某个字段的值。
     # 正则只认 `turn_status_[0-9a-f]{8}`，不含引号（值里带 `"` 会打断 arguments 的 JSON）。
@@ -31,6 +33,11 @@ rounds:
             key: request.body
             op: regex
             expected: 'alice_private'
+          - name: last_message_from_operator
+            key: request.json_body
+            path: '$.messages[-1].content'
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
         tool_calls:
           - name: send_chat_msg
             arguments:
@@ -49,6 +56,11 @@ rounds:
             key: request.body
             op: regex
             expected: 'public_group'
+          - name: last_message_from_operator
+            key: request.json_body
+            path: '$.messages[-1].content'
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
         tool_calls:
           - name: send_chat_msg
             arguments:
@@ -68,6 +80,11 @@ rounds:
             key: request.body
             op: regex
             expected: 'turn_status_[0-9a-f]{8}'
+          - name: last_message_from_operator
+            key: request.json_body
+            path: '$.messages[-1].content'
+            op: regex
+            expected: 'sender: (OPERATOR|操作者)'
         tool_calls:
           - name: send_chat_msg
             arguments:
@@ -82,8 +99,9 @@ rounds:
           - op: send
           - op: end
       - when:
-          - name: has_operator_message
-            key: request.body
+          - name: last_message_from_operator
+            key: request.json_body
+            path: '$.messages[-1].content'
             op: regex
             expected: 'sender: (OPERATOR|操作者)'
         tool_calls:
@@ -99,18 +117,7 @@ rounds:
             duration: 50ms
           - op: send
           - op: end
-      - tool_calls:
-          - name: finish_action
-            arguments:
-              confirm_no_need_talk: true
-        steps:
-          - op: wait
-            duration: 50ms
-          - op: send
-          - op: end
-  # 上界之后（output_count >= 2）：只结束行动，不再回复 ⇒ 不会自我繁殖
-  - default: true
-    outputs:
+      # 其余（开场 / 无新 Operator 消息 / agent 自己的回复触发的新一轮）：只结束，不再回复
       - tool_calls:
           - name: finish_action
             arguments:
