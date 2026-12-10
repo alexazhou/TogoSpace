@@ -1,26 +1,22 @@
 # #446 原型：api / integration 用例共用的 go 驱动剧本
 #
-# 房间分支：固定房名 alice_private / public_group / general 各一条 when 分支；
-# 动态房名（turn_status_<8hex> 等）无法枚举 ⇒ 命中时**只结束、不发送**
-# （避免为"投错房间"制造假回复，也不污染 general）。
-# 时序：每个 output 显式 `wait 50ms` 再发送——对齐 python mock 的 `MOCK_LLM_RESPONSE_DELAY_SEC = 0.05`。
+# 轮次（A2，2026-12-11）：**给回复设上界**，复刻 python mock「有限预置、耗尽即停」的语义。
+#   - `range: '0-1'`（output_count=0/1）：按房间分支回复（含动态房名 capture）；
+#   - `default: true`：只 `finish_action`，**不再回复**。
+#   原因：`when: regex 'sender: (OPERATOR|操作者)'` 会永久命中历史里的 Operator 消息，
+#   单一 default 轮会让 general 一直回复到 max_rounds，把调度占满、其它房间的用例等不到自己的帧
+#   （A0 78 跑 9 红，全部落在第 3 个用例；见 RETIRED_JUDGMENTS.md）。
 #
-# 轮次：**只有一条 `default: true` 兜底轮，覆盖所有 output_count（含 0 与任意大）**。
-# 早期版本因服务端「未定位到 round 即 422」且不支持 YAML anchor，必须把同一份 round 字面
-# 复制 25 份，超出 25 轮就 `422 mock_round_not_found`。服务端现已支持 `range` / `default`
-# （llm_mock_server 分支 feat/script-range-capture），25 份副本因此删除。
-# 若将来需要「前 N 轮用专门剧本、之后兜底」，写法是：
-#   - range: 0-(N-1)   # 明确区间（也可写 3 / 3-5 / '>5'）
-#     outputs: ...
-#   - default: true    # 其余全部；必须最后一条，且不能与 range 同写
-#     outputs: ...
+# 房间分支：固定房名 alice_private / public_group 各一条；动态房名（turn_status_<8hex>）
+# 用 `input.capture` 抓回来回**它自己**的房间（A1）。
+# 时序：每个 output 显式 `wait 50ms` 再发送——对齐 python mock 的 `MOCK_LLM_RESPONSE_DELAY_SEC = 0.05`。
 version: 1
 id: api
 config:
   stream: auto
 rounds:
-  # 兜底轮：所有 output_count 都命中它（诊断里 matched_by=default）。
-  - default: true
+  # 上界轮：output_count 0-1 时按房间回复
+  - range: '0-1'
     # 从请求体里抓本次动态房名（`turn_status_<8hex>`）：go 不再只能"枚举"房名。
     # 抓取在 input.assert 之后、每次命中都执行；`{var: room}` 只能整体替换某个字段的值。
     # 正则只认 `turn_status_[0-9a-f]{8}`，不含引号（值里带 `"` 会打断 arguments 的 JSON）。
@@ -66,7 +62,7 @@ rounds:
             duration: 50ms
           - op: send
           - op: end
-      # 动态房名（每次唯一）：用 input.capture 抓回来，回**它自己**的房间（不再"只结束不发送"）
+      # 动态房名（每次唯一）：用 input.capture 抓回来，回**它自己**的房间
       - when:
           - name: dynamic_room
             key: request.body
@@ -103,6 +99,18 @@ rounds:
             duration: 50ms
           - op: send
           - op: end
+      - tool_calls:
+          - name: finish_action
+            arguments:
+              confirm_no_need_talk: true
+        steps:
+          - op: wait
+            duration: 50ms
+          - op: send
+          - op: end
+  # 上界之后（output_count >= 2）：只结束行动，不再回复 ⇒ 不会自我繁殖
+  - default: true
+    outputs:
       - tool_calls:
           - name: finish_action
             arguments:

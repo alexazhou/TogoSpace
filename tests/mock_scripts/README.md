@@ -25,10 +25,10 @@
    `input.capture` 抓回（正则 `(turn_status_[0-9a-f]{8})`），动态房名分支回**它自己**的房间。
    真实用例跑的诊断里可核对：`vars={"room": "turn_status_230b540a"}`。
    注意变量是**原文替换**进 `arguments` 的字符串：值里含 `"` 会把 JSON 打断，正则须排除引号。
-3. **`general` 可能无界自我繁殖（未解决）**：`when: regex 'sender: (OPERATOR|操作者)'` 会永久命中
-   历史里的 Operator 消息，于是 general 里的回复会一轮接一轮（最多到 `max_rounds`），
-   调度被占满时其它房间的用例会等不到自己的帧。python mock 的"有限预置、耗尽即停"没有这个问题。
-   候选改法：用 `range` 给回复设上界（`range: '0-1'` 回复 + `default: true` 只 `finish_action`）。
+3. ~~**`general` 可能无界自我繁殖**~~ **已解决（2026-12-11，A2）**：`when: regex 'sender: (OPERATOR|操作者)'`
+   会永久命中历史里的 Operator 消息，单一 `default` 轮会让 general 一直回复到 `max_rounds`，把调度占满。
+   改为两轮：`range: '0-1'` 按房间回复 + `default: true` 只 `finish_action`（复刻 python「有限预置、耗尽即停」）。
+   实测：单跑 mock 请求数 37–39 → 3–9（中位 6），红率 11.5%（9/78）→ **0/40**。
 
 ## 剧本维护
 
