@@ -75,7 +75,9 @@ body {
     'Microsoft YaHei', sans-serif;
   /* 手机端不做整页滚动：滚动只发生在 .mx-page__body / .mx-chat__stream 内部 */
   overflow: hidden;
-  overscroll-behavior: none;
+  /* #523：这里原来写 `overscroll-behavior: none`，把 iOS 的页面级回弹一并 kill 了。
+     滚动本来就被锁在内部容器里，页面级回弹是**手感**而不是穿透风险，所以交回给系统；
+     真正需要防穿透的地方（列表滚动容器、弹层面板、消息流）各自 `contain`，见下。 */
   -webkit-text-size-adjust: 100%;
   -webkit-tap-highlight-color: transparent;
 }
@@ -201,4 +203,55 @@ body {
 
 .mx-back:active {
   background: var(--surface-panel-muted);
+}
+
+/* ── #523：iOS HIG 44×44pt 最小命中区 ────────────────────────────────────────
+   只在「命中层」扩大，视觉尺寸不变：伪元素属于按钮自身，点它等于点按钮，
+   不新增 DOM、不改变读屏语义、不推动排版（顶栏高度仍是 52px）。
+   使用前提：相邻控件之间要留得下 44px，否则两个命中区会重叠——顶栏
+   `.mx-topbar__actions` 的 gap 因此从 2px 调到 6px（38+6=44），正好不叠。
+
+   覆盖的是本单列的 5 处，外加两处同类（同一缺陷、同一修法）：
+   - `.mx-back` 40×40：注释自称「44px 触摸目标」但实现是 40，名实不符；
+   - `.mx-eye-btn` 同款 eye 在 `ProviderForm.vue` 里也有一份。
+   视觉尺寸一律不改：`.mx-toggle`（31px 高）符合 UISwitch 51×31pt 规格，不在此列。 */
+.mx-topbar__icon-btn,
+.mx-back,
+.mx-theme-btn,
+.mx-chat__members-btn,
+.mx-sheet__close,
+.mx-eye-btn {
+  position: relative;
+}
+
+.mx-topbar__icon-btn::after,
+.mx-back::after,
+.mx-theme-btn::after,
+.mx-chat__members-btn::after,
+.mx-sheet__close::after,
+.mx-eye-btn::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 44px;
+  height: 44px;
+  transform: translate(-50%, -50%);
+}
+
+/* ── #523：prefers-reduced-motion ──────────────────────────────────────────
+   手机端此前只有 2 处单独降级（SettingsTeamCard 的连接点脉冲、style.css 的一处过渡），
+   弹层/面板/行高亮这些高频过渡仍在跑。这里对手机端整棵树统一降级：
+   时长压到 0.01ms（保留 transitionend/animationend 事件，不改变交互时序），
+   并关掉骨架屏那种无限循环动画。 */
+@media (prefers-reduced-motion: reduce) {
+  #app *,
+  #app *::before,
+  #app *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
 }

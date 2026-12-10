@@ -3,9 +3,11 @@ import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
 import MobileNewRoomSheet from '../components/MobileNewRoomSheet.vue';
+import MobilePullRefresh from '../components/MobilePullRefresh.vue';
 import MobileRoomRow from '../components/MobileRoomRow.vue';
 import MobileTopBar from '../components/MobileTopBar.vue';
 import { useLastOpenedRoom } from '../composables/useLastOpenedRoom';
+import { usePullToRefresh } from '../composables/usePullToRefresh';
 import { useMobileRuntime } from '../composables/useMobileRuntime';
 import { useLocalStorageState } from '../../composables/useLocalStorageState';
 import { useTeamAgents, useTeamRooms } from '../../realtime/selectors';
@@ -98,6 +100,22 @@ const { lastOpenedRoomId, markRoomOpened, clearLastOpenedRoom } = useLastOpenedR
 
 const sheetOpen = ref(false);
 
+/**
+ * 下拉刷新（#523）：复用既有的 `loadTeamRooms`，不新造接口，也不删任何既有刷新入口。
+ * 阈值 64px / 封顶 96px 是在 393×852 下捏出来的手感值（跟手位移做 0.5 阻尼）。
+ */
+const refreshRooms = async (): Promise<void> => {
+  if (teamId.value === null) {
+    return;
+  }
+  await loadTeamRooms(teamId.value);
+};
+const { containerRef, distance, armed, refreshing, threshold } = usePullToRefresh({
+  onRefresh: refreshRooms,
+  threshold: 64,
+  maxPull: 96,
+});
+
 const teamAgents = computed(() => agents.value.filter((agent) => typeof agent.id === 'number' && agent.id > 0));
 
 function openRoom(room: RoomState): void {
@@ -145,7 +163,13 @@ function rowActive(room: RoomState): boolean {
       @toggle-agent-chats="toggleAgentChats"
     />
 
-    <div class="mx-page__body mx-page__body--flush">
+    <div ref="containerRef" class="mx-page__body mx-page__body--flush">
+      <MobilePullRefresh
+        :distance="distance"
+        :armed="armed"
+        :refreshing="refreshing"
+        :threshold="threshold"
+      />
       <p v-if="!ready && !error" class="mx-hint">{{ t('room.syncing') }}</p>
       <p v-else-if="error" class="mx-hint mx-hint--error">{{ error }}</p>
       <p v-else-if="visibleRooms.length === 0 && searching" class="mx-hint">{{ t('console.noMatchingRooms') }}</p>

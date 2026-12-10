@@ -2,6 +2,7 @@
 import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { createTeamRoom } from '../../api';
+import { useMobileSheet } from '../composables/useMobileSheet';
 import { displayName } from '../../utils';
 import type { AgentInfo } from '../../types';
 
@@ -26,6 +27,14 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+
+const panelRef = ref<HTMLElement | null>(null);
+
+/**
+ * iOS sheet 范式（#523）：下滑关闭 / Escape / 焦点陷阱 / 关闭后焦点归还。
+ * 三个原有关闭路径（关闭按钮、scrim、建完自动关）都不受影响。
+ */
+const { dragOffset, dragging } = useMobileSheet(panelRef, { onClose: () => emit('close') });
 
 const name = ref('');
 const selectedIds = ref<number[]>([]);
@@ -66,10 +75,17 @@ async function submit(): Promise<void> {
 </script>
 
 <template>
-  <div class="mx-sheet" role="dialog" :aria-label="t('createRoom.title')">
+  <div class="mx-sheet" role="dialog" aria-modal="true" :aria-label="t('createRoom.title')">
     <button type="button" class="mx-sheet__scrim" :aria-label="t('common.close')" @click="emit('close')"></button>
 
-    <div class="mx-sheet__panel">
+    <div
+      ref="panelRef"
+      class="mx-sheet__panel"
+      tabindex="-1"
+      :class="{ 'mx-sheet__panel--dragging': dragging }"
+      :style="dragOffset ? { transform: `translateY(${dragOffset}px)` } : undefined"
+    >
+      <div class="mx-sheet__grabber" aria-hidden="true"></div>
       <header class="mx-sheet__head">
         <h2 class="mx-sheet__title">{{ t('createRoom.title') }}</h2>
         <button type="button" class="mx-sheet__close" :aria-label="t('common.close')" @click="emit('close')">
@@ -158,6 +174,24 @@ async function submit(): Promise<void> {
   background: var(--surface-elevated);
   box-shadow: var(--shadow-panel);
   overflow-y: auto;
+  /* #523：滚到底后不要把滚动链传给背后的页面（弹层打开时底层不得跟着滚）。 */
+  overscroll-behavior: contain;
+}
+
+/* 跟手时不能有过渡，松手才回弹——否则面板会在手指下「粘住」。 */
+.mx-sheet__panel--dragging {
+  transition: none;
+}
+
+/* iOS sheet 的拖拽条：纯视觉提示（aria-hidden），告诉用户「这块可以往下拉」。 */
+.mx-sheet__grabber {
+  flex: 0 0 auto;
+  align-self: center;
+  width: 36px;
+  height: 5px;
+  margin: -8px 0 6px;
+  border-radius: 999px;
+  background: var(--border-default);
 }
 
 .mx-sheet__head {

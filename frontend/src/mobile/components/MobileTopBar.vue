@@ -264,7 +264,9 @@ watch(menuOpen, (open) => {
   display: flex;
   flex: 0 0 auto;
   align-items: center;
-  gap: 2px;
+  /* #523：2px 会让相邻两个 44×44 命中区重叠 4px（38 视觉 + 2 间距）。
+     调到 6px 后中心距正好 44，命中区相切不重叠。 */
+  gap: 6px;
 }
 
 .mx-topbar__icon-btn {

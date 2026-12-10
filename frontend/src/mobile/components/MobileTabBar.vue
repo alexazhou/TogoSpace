@@ -112,7 +112,9 @@ function go(name: string): void {
   border-radius: 12px;
   background: transparent;
   color: var(--text-tertiary);
-  font-size: 0.7rem;
+  /* #523：0.7rem≈11.2px 低于 HIG 的 tab 标签 10pt（≈13.3px）。0.8rem≈12.8px，
+     既贴近 HIG 又不至于挤爆 393px 下的四等分宽度。 */
+  font-size: 0.8rem;
   font-family: inherit;
   -webkit-tap-highlight-color: transparent;
   transition: color 0.15s ease, background 0.15s ease;
@@ -136,12 +138,13 @@ function go(name: string): void {
   position: absolute;
   top: -5px;
   left: 13px;
-  min-width: 17px;
+  min-width: 18px;
   padding: 0 4px;
   border-radius: 9px;
   background: var(--state-danger);
   color: #fff;
-  font-size: 0.62rem;
+  /* #523：0.62rem≈9.9px 太小，与标签同步放大到 0.68rem≈10.9px */
+  font-size: 0.68rem;
   font-weight: 700;
   line-height: 16px;
   text-align: center;
