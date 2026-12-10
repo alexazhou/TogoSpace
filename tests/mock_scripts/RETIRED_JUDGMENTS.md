@@ -135,5 +135,12 @@ docker exec ta446 bash -lc 'cd /work && TEAMAGENT_LLM_MOCK_BIN=/usr/local/bin/mo
 - 紧接着复跑整文件 6 次 → **6/6 绿**：红不是每次都出现。当前样本 **16 跑 2 红**，量不足以定率，
   但足以定性：**红出现在"整文件按序跑"，单跑不红** ⇒ 类内序列/时序依赖，
   不是该用例本身不稳（对应第 4 条"按房间预置 4 条 finish"被移除后，前序用例烘热状态不再被预置量钉住）。
+- **补样本（同日再跑 12 次整文件）**：11 绿 / 1 红（时间与红的用例同上：`test_ws_room_status...`，
+  15.97s）。累计 **28 跑 3 红 ≈ 10.7%**。
+- 红轮的 mock 侧证据（`/tmp/runs/run12.log`，38 次请求）：
+  - `mock_round_not_found` = **0**，HTTP 4xx/5xx = **0**，38 次全部 `matched_by=default`；
+  - 最后一次请求 `result=client_cancel / end_reason=client_disconnect`（用例 8s 窗口到点、关 WS 所致，不是 mock 主动断）；
+  - 红点是被测断言等的那个 8s 窗口：`async_timeout.timeout(8)` 到期抛 `TimeoutError`（b2「`agent_read_index >= POST seq` 的 status 帧」没等到）。
+  ⇒ 红是**产品侧时序**（窗口内没产出合格 status 帧），不是 mock 报错。
 - 基线口径说明：基线是**原文件 + python 驱动**（原文件取自 `44d5e5fb`，用一个 pytest 小插件把
   类属性 `mock_llm_driver` 强制回 `python`），不是"本分支文件 + python 驱动"——后者已删掉预置调用，不是同一对象。
