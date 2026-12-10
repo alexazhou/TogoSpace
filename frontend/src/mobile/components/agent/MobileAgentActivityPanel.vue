@@ -1,37 +1,70 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { getAgentActivitiesPage } from '../../../api';
+import { escalateMessageToImmediate, getAgentActivitiesPage, superviseAgent } from '../../../api';
 import AgentActivityItem from '../../../components/agent/AgentActivityItem.vue';
+import PendingMessageDock from '../../../components/chat/pending/PendingMessageDock.vue';
+import { useAgentPendingMessages } from '../../../composables/useAgentPendingMessages';
+import { useStickToBottom } from '../../../composables/useStickToBottom';
 import { useAgentActivities } from '../../../realtime/selectors';
 import type { AgentActivity } from '../../../types';
+import MobileChatComposer from '../chat/MobileChatComposer.vue';
 import SettingsSection from '../settings/SettingsSection.vue';
 import { hasMoreActivities } from './agentCardView';
 
 /**
  * 手机端「运行活动」面板（#514）。
  *
- * 数据走 PC 同一个接口 `GET /agents/<id>/activities.json`（`getAgentActivitiesPage`，
- * `exclude=AGENT_STATE` 由 api 层固定），展示直接复用 PC 的 `AgentActivityItem`，
- * 滚动到底部哨兵时自动加载更早一页（`before_id` 游标分页）。
+ * 与 PC `AgentActivityPanel` + `AgentActivityDialog` 对齐同一套模型：
+ * - 列表按 `id` 升序排列（旧在上、新在下），自动贴底跟随；
+ * - 向上滚动到顶部时自动加载更早一页（`before_id` 游标），并保持滚动位置不跳；
+ * - 实时活动通过 `useAgentActivities` 合并更新；
+ * - 底部提供待读督导区（`PendingMessageDock`）与指令输入框（`superviseAgent`）。
  */
-const props = defineProps<{ agentId: number }>();
+const props = withDefaults(defineProps<{
+  agentId: number;
+  teamId?: number | null;
+}>(), {
+  teamId: null,
+});
 
 const { t } = useI18n();
 
-/** 与 PC `AgentActivityPanel` 的 ACTIVITY_PAGE_SIZE 同量级：一屏 20 条，翻页用 before_id。 */
 const PAGE_SIZE = 20;
 
+const listRef = ref<HTMLElement | null>(null);
+const contentRef = ref<HTMLElement | null>(null);
 const activities = ref<AgentActivity[]>([]);
 const realtimeActivities = useAgentActivities(() => props.agentId);
 const loading = ref(false);
 const loadingMore = ref(false);
 const failed = ref(false);
 const hasMore = ref(false);
-const sentinelRef = ref<HTMLElement | null>(null);
-let observer: IntersectionObserver | null = null;
+let lastScrollTop = 0;
 
-/** 合并首屏/翻页拉取的 HTTP 快照与 WS 实时推送，后写入的实时数据覆盖同 id 旧快照；按 id 降序排列。 */
+const superviseDraft = ref('');
+const supervising = ref(false);
+const superviseError = ref('');
+
+const stickToBottom = useStickToBottom();
+
+const pendingState = useAgentPendingMessages({
+  agentId: () => props.agentId,
+  teamId: () => props.teamId ?? null,
+  open: () => true,
+});
+const pendingItems = pendingState.pendingItems;
+const escalatingPendingIds = ref<number[]>([]);
+
+watch(
+  () => pendingItems.value.length,
+  () => {
+    stickToBottom.notifyContentChanged();
+  },
+  { flush: 'post' },
+);
+
+/** 合并 HTTP 快照与 WS 实时推送，后写入的实时数据覆盖同 id 旧快照；按 id 升序排列（与 PC 一致）。 */
 const visibleActivities = computed(() => {
   const merged = new Map<number, AgentActivity>();
   for (const activity of activities.value) {
@@ -42,7 +75,7 @@ const visibleActivities = computed(() => {
   }
   return [...merged.values()]
     .filter((activity) => activity.activity_type !== 'agent_state')
-    .sort((left, right) => right.id - left.id);
+    .sort((left, right) => left.id - right.id);
 });
 
 const canLoadMore = computed(() => hasMoreActivities(hasMore.value, activities.value.length));
@@ -52,10 +85,13 @@ async function load(): Promise<void> {
   failed.value = false;
   activities.value = [];
   hasMore.value = false;
+  lastScrollTop = 0;
   try {
     const page = await getAgentActivitiesPage(props.agentId, { limit: PAGE_SIZE });
-    activities.value = page.activities;
+    activities.value = [...page.activities].sort((left, right) => left.id - right.id);
     hasMore.value = page.hasMore;
+    await nextTick();
+    stickToBottom.scrollToLatest();
   } catch (error) {
     failed.value = true;
     console.error('[mobile][agent-card] activities load failed', error);
@@ -65,19 +101,29 @@ async function load(): Promise<void> {
 }
 
 async function loadMore(): Promise<void> {
-  const last = activities.value[activities.value.length - 1];
-  if (!last || loadingMore.value || !canLoadMore.value) {
+  const oldest = activities.value[0];
+  const listEl = listRef.value;
+  if (!oldest || loadingMore.value || !canLoadMore.value) {
     return;
   }
+  const prevHeight = listEl?.scrollHeight ?? 0;
+  const prevScrollTop = listEl?.scrollTop ?? 0;
   loadingMore.value = true;
   try {
     const page = await getAgentActivitiesPage(props.agentId, {
       limit: PAGE_SIZE,
-      beforeId: last.id,
+      beforeId: oldest.id,
     });
-    // 按 id 去重后再追加：翻页边界上后端可能重发同一条，重复渲染比少一条更难解释。
     const seen = new Set(activities.value.map((item) => item.id));
-    activities.value = [...activities.value, ...page.activities.filter((item) => !seen.has(item.id))];
+    const older = page.activities.filter((item) => !seen.has(item.id));
+    if (older.length > 0) {
+      activities.value = [...older, ...activities.value].sort((left, right) => left.id - right.id);
+      await nextTick();
+      if (listEl && listRef.value === listEl) {
+        listEl.scrollTop = listEl.scrollHeight - prevHeight + prevScrollTop;
+        lastScrollTop = listEl.scrollTop;
+      }
+    }
     hasMore.value = page.hasMore;
   } catch (error) {
     console.error('[mobile][agent-card] activities load more failed', error);
@@ -86,77 +132,138 @@ async function loadMore(): Promise<void> {
   }
 }
 
-function teardownObserver(): void {
-  observer?.disconnect();
-  observer = null;
+function handleScroll(): void {
+  const listEl = listRef.value;
+  if (!listEl) {
+    return;
+  }
+  const currentScrollTop = listEl.scrollTop;
+  const scrollingUp = currentScrollTop < lastScrollTop;
+  lastScrollTop = currentScrollTop;
+  if (scrollingUp && currentScrollTop <= 24) {
+    void loadMore();
+  }
+}
+
+async function handlePendingEscalate(dbId: number): Promise<void> {
+  const roomId = pendingState.controlRoomId.value;
+  if (roomId === null || escalatingPendingIds.value.includes(dbId)) {
+    return;
+  }
+  escalatingPendingIds.value = [...escalatingPendingIds.value, dbId];
+  try {
+    await escalateMessageToImmediate(roomId, dbId);
+  } catch (error) {
+    console.error(error);
+  } finally {
+    escalatingPendingIds.value = escalatingPendingIds.value.filter((id) => id !== dbId);
+  }
+}
+
+async function sendSupervise(): Promise<void> {
+  const text = superviseDraft.value.trim();
+  if (!text || supervising.value) {
+    return;
+  }
+  supervising.value = true;
+  superviseError.value = '';
+  try {
+    const result = await superviseAgent(props.agentId, text);
+    superviseDraft.value = '';
+    if (result && typeof result.room_id === 'number') {
+      pendingState.notifyControlRoom(result.room_id);
+    }
+    await nextTick();
+    stickToBottom.scrollToLatest();
+  } catch (error) {
+    superviseError.value = error instanceof Error ? error.message : String(error);
+  } finally {
+    supervising.value = false;
+  }
 }
 
 watch(
-  [sentinelRef, canLoadMore],
-  ([el, more]) => {
-    teardownObserver();
-    if (!el || !more || typeof IntersectionObserver === 'undefined') {
-      return;
-    }
-    observer = new IntersectionObserver(
-      (entries) => {
-        if (entries.some((entry) => entry.isIntersecting)) {
-          void loadMore();
-        }
-      },
-      { rootMargin: '120px 0px' },
-    );
-    observer.observe(el);
+  () => [listRef.value, contentRef.value] as const,
+  ([listEl, contentEl]) => {
+    stickToBottom.bind(listEl ?? null, contentEl ?? null);
   },
-  { flush: 'post' },
+  { flush: 'post', immediate: true },
 );
 
-onBeforeUnmount(teardownObserver);
 onMounted(load);
 watch(() => props.agentId, () => void load());
 </script>
 
 <template>
-  <div class="mx-agent-panel">
-    <p v-if="loading" class="mx-hint">{{ t('agent.loadingActivities') }}</p>
-    <SettingsSection v-else-if="failed">
-      <p class="mx-hint mx-hint--error">{{ t('agent.loadFailed') }}</p>
-      <button type="button" class="mx-cell-action mx-cell-action--primary mx-agent-panel__retry" @click="load">
-        {{ t('common.refresh') }}
-      </button>
-    </SettingsSection>
-    <p v-else-if="visibleActivities.length === 0" class="mx-hint">{{ t('agent.noActivities') }}</p>
+  <div class="mx-activity-pane">
+    <div ref="listRef" class="mx-activity-scroll" @scroll="handleScroll">
+      <div class="mx-agent-panel">
+        <p v-if="loading" class="mx-hint">{{ t('agent.loadingActivities') }}</p>
+        <SettingsSection v-else-if="failed">
+          <p class="mx-hint mx-hint--error">{{ t('agent.loadFailed') }}</p>
+          <button type="button" class="mx-cell-action mx-cell-action--primary mx-agent-panel__retry" @click="load">
+            {{ t('common.refresh') }}
+          </button>
+        </SettingsSection>
+        <p v-else-if="visibleActivities.length === 0 && !pendingItems.length" class="mx-hint">
+          {{ t('agent.noActivities') }}
+        </p>
 
-    <div v-else class="mx-section">
-      <ul class="mx-agent-panel__list mx-activity-list">
-        <li
-          v-for="activity in visibleActivities"
-          :key="activity.id"
-          class="mx-activity"
-          :data-status="activity.status"
-          :data-type="activity.activity_type"
-        >
-          <AgentActivityItem :activity="activity" />
-        </li>
-      </ul>
-
-      <div v-if="canLoadMore" ref="sentinelRef" class="mx-activity-sentinel" aria-hidden="true">
-        <p v-if="loadingMore" class="mx-hint">{{ t('agent.loadingEarlierActivities') }}</p>
+        <div v-else ref="contentRef" class="mx-section">
+          <p v-if="loadingMore" class="mx-hint">{{ t('agent.loadingEarlierActivities') }}</p>
+          <ul class="mx-agent-panel__list mx-activity-list">
+            <li
+              v-for="activity in visibleActivities"
+              :key="activity.id"
+              class="mx-activity"
+              :data-status="activity.status"
+              :data-type="activity.activity_type"
+            >
+              <AgentActivityItem :activity="activity" />
+            </li>
+          </ul>
+        </div>
       </div>
     </div>
+
+    <PendingMessageDock
+      v-if="pendingItems.length > 0"
+      :items="pendingItems"
+      :escalating-ids="escalatingPendingIds"
+      @escalate="handlePendingEscalate"
+    />
+
+    <MobileChatComposer
+      v-model="superviseDraft"
+      :sending="supervising"
+      :send-error="superviseError"
+      :placeholder="t('agent.supervise.placeholder')"
+      :send-label="t('agent.supervise.send')"
+      @submit="sendSupervise"
+    />
   </div>
 </template>
 
 <style scoped>
+.mx-activity-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.mx-activity-scroll {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  padding: 10px 14px 12px;
+}
+
 .mx-activity-list {
   display: flex;
   flex-direction: column;
   gap: 8px;
-}
-
-.mx-activity-sentinel {
-  min-height: 1px;
-  padding: 6px 0;
 }
 
 .mx-activity :deep(.agent-activity-item) {

@@ -20,11 +20,15 @@ const props = withDefaults(defineProps<{
   notice?: string;
   /** 可被 @ 提及的成员列表 */
   mentionCandidates?: { id: number; name: string; avatarUrl: string }[];
+  placeholder?: string;
+  sendLabel?: string;
 }>(), {
   sending: false,
   sendError: '',
   notice: '',
   mentionCandidates: () => [],
+  placeholder: '',
+  sendLabel: '',
 });
 
 const emit = defineEmits<{ submit: [] }>();
@@ -122,7 +126,7 @@ defineExpose({ focus: () => textareaRef.value?.focus() });
           rows="1"
           enterkeyhint="send"
           autocapitalize="sentences"
-          :placeholder="t('chat.inputPlaceholder')"
+          :placeholder="placeholder || t('chat.inputPlaceholder')"
           :disabled="sending"
           @input="onInput"
           @keydown="onKeydown"
@@ -131,10 +135,10 @@ defineExpose({ focus: () => textareaRef.value?.focus() });
           type="button"
           class="mx-composer__send"
           :disabled="!canSend"
-          :aria-label="t('chat.send')"
+          :aria-label="sendLabel || t('chat.send')"
           @click="submit"
         >
-          {{ sending ? t('common.saving') : t('chat.send') }}
+          {{ sending ? t('common.saving') : (sendLabel || t('chat.send')) }}
         </button>
       </div>
     </template>

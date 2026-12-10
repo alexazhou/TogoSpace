@@ -149,13 +149,13 @@ watch(
       </button>
     </nav>
 
-    <div class="mx-page__body mx-agent-card__body">
+    <div class="mx-page__body mx-agent-card__body" :class="{ 'mx-agent-card__body--activities': activeTab === 'activities' }">
       <p v-if="failed" class="mx-hint mx-hint--error">{{ t('agent.infoLoadFailed') }}</p>
       <p v-else-if="loading" class="mx-hint">{{ t('agent.loadingInfo') }}</p>
 
       <template v-else>
-        <div v-show="activeTab === 'activities'" role="tabpanel">
-          <MobileAgentActivityPanel :agent-id="agentId" />
+        <div v-show="activeTab === 'activities'" class="mx-agent-card__activity-pane" role="tabpanel">
+          <MobileAgentActivityPanel :agent-id="agentId" :team-id="agent?.team_id ?? null" />
         </div>
         <div v-if="visitedTabs.includes('tasks')" v-show="activeTab === 'tasks'" role="tabpanel">
           <MobileAgentTaskPanel :agent-id="agentId" />
@@ -222,5 +222,19 @@ watch(
 
 .mx-agent-card__body {
   padding-top: 10px;
+}
+
+.mx-agent-card__body--activities {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+}
+
+.mx-agent-card__activity-pane {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
 }
 </style>
