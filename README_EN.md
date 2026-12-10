@@ -10,13 +10,13 @@ They split up work, hold discussions, assign tasks, review each other's output �
 
 [English](README_EN.md) | [中文](README.md)
 
-[![Release](https://img.shields.io/github/v/release/alexazhou/TogoSpace)](https://github.com/alexazhou/TogoSpace/releases)
-[![Docker](https://img.shields.io/badge/docker-ghcr.io-2496ED.svg?logo=docker&logoColor=white)](https://github.com/alexazhou/TogoSpace/pkgs/container/togospace)
+[![Release](https://img.shields.io/github/v/release/alexazhou/togobot)](https://github.com/alexazhou/togobot/releases)
+[![Docker](https://img.shields.io/badge/docker-ghcr.io-2496ED.svg?logo=docker&logoColor=white)](https://github.com/alexazhou/togobot/pkgs/container/togospace)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg)](#-quick-start)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-[📦 Download Desktop App](https://github.com/alexazhou/TogoSpace/releases) · [🐳 Docker Deployment](docs/manual/DOCKER.md) · [💬 Community](#-community)
+[📦 Download Desktop App](https://github.com/alexazhou/togobot/releases) · [🐳 Docker Deployment](docs/manual/DOCKER.md) · [💬 Community](#-community)
 
 </div>
 
@@ -113,7 +113,7 @@ Different agents can use different models: let the expensive model be the manage
 
 ### Option 1: Download the desktop app (recommended for macOS)
 
-Grab the `.dmg` from the [Releases page](https://github.com/alexazhou/TogoSpace/releases) and open it after installing. On first launch you'll be guided through model setup, after which the default "Software R&D Team" gets to work.
+Grab the `.dmg` from the [Releases page](https://github.com/alexazhou/togobot/releases) and open it after installing. On first launch you'll be guided through model setup, after which the default "Software R&D Team" gets to work.
 
 > ⚠️ **Upgrading from TogoSpace? Delete the old app before installing.**
 > The app is now named `Togobot`, but it **keeps the same bundle identifier `com.togospace.desktop`** (same system identity — permissions, preferences and data directory carry over).
@@ -145,8 +145,8 @@ docker run -d \
 ### Option 3: Run from source
 
 ```bash
-git clone https://github.com/alexazhou/TogoSpace.git
-cd TogoSpace
+git clone https://github.com/alexazhou/togobot.git
+cd togobot
 
 # Create a virtual environment and install dependencies
 python3 -m venv .venv

@@ -10,13 +10,13 @@
 
 [English](README_EN.md) | [中文](README.md)
 
-[![Release](https://img.shields.io/github/v/release/alexazhou/TogoSpace)](https://github.com/alexazhou/TogoSpace/releases)
-[![Docker](https://img.shields.io/badge/docker-ghcr.io-2496ED.svg?logo=docker&logoColor=white)](https://github.com/alexazhou/TogoSpace/pkgs/container/togospace)
+[![Release](https://img.shields.io/github/v/release/alexazhou/togobot)](https://github.com/alexazhou/togobot/releases)
+[![Docker](https://img.shields.io/badge/docker-ghcr.io-2496ED.svg?logo=docker&logoColor=white)](https://github.com/alexazhou/togobot/pkgs/container/togospace)
 [![Python](https://img.shields.io/badge/python-3.10%2B-blue.svg)](https://www.python.org/)
 [![Platform](https://img.shields.io/badge/platform-macOS%20%7C%20Linux%20%7C%20Windows-lightgrey.svg)](#-快速开始)
 [![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 
-[📦 下载桌面版](https://github.com/alexazhou/TogoSpace/releases) · [🐳 Docker 部署](docs/manual/DOCKER.md) · [💬 加入交流群](#-交流群)
+[📦 下载桌面版](https://github.com/alexazhou/togobot/releases) · [🐳 Docker 部署](docs/manual/DOCKER.md) · [💬 加入交流群](#-交流群)
 
 </div>
 
@@ -113,7 +113,7 @@ OpenAI · Anthropic Claude · Google Gemini · DeepSeek · 阿里云通义千问
 
 ### 方式一：下载桌面版（推荐 macOS 用户）
 
-前往 [Releases 页面](https://github.com/alexazhou/TogoSpace/releases) 下载 `.dmg`，安装后打开即可。首次启动会引导你配置模型，配置完成后默认的「软件研发团队」就会开始工作。
+前往 [Releases 页面](https://github.com/alexazhou/togobot/releases) 下载 `.dmg`，安装后打开即可。首次启动会引导你配置模型，配置完成后默认的「软件研发团队」就会开始工作。
 
 > ⚠️ **从 TogoSpace 升级过来？先删旧 app 再装新包。**
 > 新版应用名是 `Togobot`，但 **bundle identifier 沿用 `com.togospace.desktop`**（系统身份不变，权限/偏好/数据目录全部延续）。
@@ -146,8 +146,8 @@ docker run -d \
 ### 方式三：源码运行
 
 ```bash
-git clone https://github.com/alexazhou/TogoSpace.git
-cd TogoSpace
+git clone https://github.com/alexazhou/togobot.git
+cd togobot
 
 # 创建虚拟环境并安装依赖
 python3 -m venv .venv

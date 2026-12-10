@@ -100,7 +100,7 @@ gh release edit v0.1.12 --notes-file /tmp/v0.1.12-release-notes.md
 - Fixed issue A.
 - Improved behavior B.
 
-**Full Changelog**: https://github.com/alexazhou/TogoSpace/compare/v0.1.11...v0.1.12
+**Full Changelog**: https://github.com/alexazhou/togobot/compare/v0.1.11...v0.1.12
 ```
 
 Release Note 注意事项：

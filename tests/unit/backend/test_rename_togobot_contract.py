@@ -4,8 +4,15 @@
 
 - ``TestRenameMustBeRed``：**改名前必须红**。它们断言改名目标已达成。
 - ``TestCompatibilityGuard``：**改名前就是绿的，改名后必须仍然绿**。
-  它们守的是「不该被顺手改掉」的兼容面（存储根 / 容器 label / session namespace /
-  GitHub 仓库名）。若它们变红，说明改名越界了。
+  它们守的是「不该被顺手改掉」的兼容面（存储根 / 容器 label / session namespace）。
+  若它们变红，说明改名越界了。
+
+**2026-12-11 补充（仓库名真改了）**：本单原先把「GitHub 仓库名」也列为不改项，
+理由是「仓库名不变、更新检查才不会 404」。Operator 2026-12-11 02:09 决定把 GitHub
+仓库名由 `TogoSpace` 改为 `togobot`（应用名仍是 `Togobot`，两者靠大小写区分），
+于是仓库名从「不改项」移到「改项」：权威源 `src/service/updateService.py` 已改为
+`api.github.com/repos/alexazhou/togobot/`，README 的 clone 段与徽章同步。
+旧名靠 GitHub 的 301 重定向仍可访问，但**不把重定向当作可用性保证**。
 
 反向安全性：全部断言都用「提取名字的集合相等」，不绑行号、不绑上下文，
 正确实现不会被误判红。
@@ -22,6 +29,9 @@ REPO_ROOT = Path(__file__).resolve().parents[3]
 # 品牌名只有一个出口：大小写若要改（Togobot ↔ TogoBot），只改这一行。
 EXPECTED_NAME = "Togobot"
 OLD_NAME = "TogoSpace"
+# GitHub 仓库名（2026-12-11 由 TogoSpace 改为 togobot）：与**应用名** `Togobot`
+# 只差大小写，GitHub 仓库名大小写不敏感但对外展示按此拼写。
+REPO_NAME = "togobot"
 
 BACKEND_BASE = f"{EXPECTED_NAME}-backend"
 OLD_BACKEND_BASE = f"{OLD_NAME}-backend"
@@ -176,9 +186,18 @@ class TestCompatibilityGuard:
         session = _read("src/util/sessionUtil.py")
         assert '"togospace/agent-session"' in session, "session namespace 被改了——已有 session 指纹变化"
 
-    def test_github_repo_name_unchanged(self) -> None:
+    def test_github_repo_name_is_togobot(self) -> None:
+        """仓库名的权威定义 = 更新检查真正请求的地址（2026-12-11 改名后应为 `togobot`）。
+
+        历史：本判据原名 `test_github_repo_name_unchanged`，断言仓库名必须保持
+        `TogoSpace`——那是「仓库名不改」时期的写法。Operator 2026-12-11 决定改名后，
+        这条判据的目标从「保持不变」变成「与真实仓库名一致」，故改名并改断言。
+        改错的后果是可指认的：更新检查打到不存在的仓库 ⇒ 自动更新静默失效。
+        """
         update = _read("src/service/updateService.py")
-        assert "api.github.com/repos/alexazhou/TogoSpace/" in update, "GitHub 仓库名被改了——更新检查会 404"
+        assert f"api.github.com/repos/alexazhou/{REPO_NAME}/" in update, (
+            f"更新检查的仓库名不是 {REPO_NAME!r} —— 自动更新会打到不存在的仓库（或只能靠 301 重定向）"
+        )
 
     def test_docker_image_name_still_togospace(self) -> None:
         """本轮决定 Docker 镜像名**不改**：Docker Hub 的 alexazhou/togobot 尚不存在（404），
@@ -251,6 +270,10 @@ class TestCompatibilityGuard:
         本单把两者分在「改」与「不改」两侧 ⇒ clone 出来的目录仍叫 `TogoSpace`，
         照抄 README 必然 `cd: Togobot: No such file or directory`。
 
+        **2026-12-11 更新**：仓库名已由 `TogoSpace` 改为 `togobot`（应用名仍是 `Togobot`，
+        两者现在只差大小写）。判据逻辑不变——**仓库名一律以权威源为准**，只是期望值从
+        `TogoSpace` 变成 `togobot`；README 的 clone 段与徽章已同步。
+
         **为什么不能用「clone URL 末段 == cd 目标」这种自证式判据**（我第一版就是这么写的）：
         两处一起被改错时它会绿。所以这里改用**权威源**：
         `src/service/updateService.py` 的 `api.github.com/repos/<owner>/<repo>/`
@@ -265,8 +288,9 @@ class TestCompatibilityGuard:
         match = re.search(r"api\.github\.com/repos/([\w.-]+)/([\w.-]+)/", update)
         assert match, "无法从 updateService.py 提取权威仓库名，锚点口径失效"
         owner, repo = match.group(1), match.group(2)
-        assert repo == OLD_NAME, (
-            f"权威源里的仓库名变成了 {repo!r}，但本单决定 GitHub 仓库名不改（更新检查会 404）"
+        assert repo == REPO_NAME, (
+            f"权威源里的仓库名是 {repo!r}，与约定的仓库名 {REPO_NAME!r} 不一致 "
+            "（README 的 clone 段 / 徽章都跟着它走）"
         )
 
         clone_pattern = re.compile(r"git clone\s+(\S+?)(?:\.git)?\s*\n\s*cd\s+(\S+)")
