@@ -20,7 +20,7 @@ jobs:
       # 全都不可用时脚本给出可执行修法并让本 job 失败（不跳过 real 测试）。
       MOCK_SERVER_REPO: alexazhou/llm_mock_server
       MOCK_SERVER_ARTIFACT: mock-server-linux-amd64
-      MOCK_SERVER_RUN_ID: '46288104703'
+      MOCK_SERVER_RUN_ID: '47619767488'
 
     steps:
     - uses: actions/checkout@v6
