@@ -47,6 +47,7 @@ import {
   MAX_RESOURCE_SIZE_MB,
   validateSelectedFiles,
 } from '../../../../components/settings/resourceUploadRules';
+import SettingsCheckPicker, { type CheckPickerOption } from '../SettingsCheckPicker.vue';
 import SettingsSection from '../SettingsSection.vue';
 
 const emit = defineEmits<{
@@ -121,6 +122,32 @@ const agentNamesById = computed(() => {
 });
 
 const teamSelectValue = computed(() => (selectedTeamId.value === null ? '' : String(selectedTeamId.value)));
+
+const teamPickerOptions = computed<CheckPickerOption[]>(() => (
+  teams.value.map((team) => ({
+    value: String(team.id),
+    label: team.name,
+    dataTest: `team-option-${team.id}`,
+  }))
+));
+
+const mimePickerOptions = computed<CheckPickerOption[]>(() => (
+  MIME_FILTERS.value.map((option) => ({
+    value: option.value,
+    label: option.label,
+    dataTest: `mime-option-${option.value || 'all'}`,
+  }))
+));
+
+const creatorPickerOptions = computed<CheckPickerOption[]>(() => [
+  { value: '', label: t('settings.resources.creatorAll'), dataTest: 'creator-option-all' },
+  { value: '-1', label: t('settings.resources.creatorOperator'), dataTest: 'creator-option--1' },
+  ...agents.value.map((agent) => ({
+    value: String(agent.id),
+    label: agent.name,
+    dataTest: `creator-option-${agent.id}`,
+  })),
+]);
 
 const hasFilters = computed(
   () => Boolean(prefixFilter.value || mimeFilter.value || creatorFilter.value || keywordFilter.value),
@@ -536,94 +563,35 @@ const selectedCreatorLabel = computed(() => {
 
 <template>
   <!-- iOS 二级选择页：团队 / 类型 / 创建者 -->
-  <div v-if="picker === 'team'" class="mx-stack">
-    <SettingsSection :title="t('settings.resources.teamLabel')">
-      <button
-        v-for="team in teams"
-        :key="team.id"
-        type="button"
-        class="mx-menu-row mx-res-pick-row"
-        :data-test="`team-option-${team.id}`"
-        @click="selectTeam(String(team.id)); picker = null"
-      >
-        <span class="mx-menu-row__main">
-          <span class="mx-menu-row__label">{{ team.name }}</span>
-        </span>
-        <span class="mx-menu-row__right">
-          <span v-if="teamSelectValue === String(team.id)" class="mx-check-mark">✓</span>
-        </span>
-      </button>
-      <button type="button" class="mx-cell-action" @click="picker = null">{{ t('common.cancel') }}</button>
-    </SettingsSection>
-  </div>
+  <SettingsCheckPicker
+    v-if="picker === 'team'"
+    :title="t('settings.resources.teamLabel')"
+    :options="teamPickerOptions"
+    :model-value="teamSelectValue"
+    row-class="mx-res-pick-row"
+    @select="selectTeam($event); picker = null"
+    @cancel="picker = null"
+  />
 
-  <div v-else-if="picker === 'mime'" class="mx-stack">
-    <SettingsSection :title="t('settings.resources.filterMime')">
-      <button
-        v-for="option in MIME_FILTERS"
-        :key="option.value"
-        type="button"
-        class="mx-menu-row mx-res-pick-row"
-        :data-test="`mime-option-${option.value || 'all'}`"
-        @click="mimeFilter = option.value; picker = null; loadResources()"
-      >
-        <span class="mx-menu-row__main">
-          <span class="mx-menu-row__label">{{ option.label }}</span>
-        </span>
-        <span class="mx-menu-row__right">
-          <span v-if="mimeFilter === option.value" class="mx-check-mark">✓</span>
-        </span>
-      </button>
-      <button type="button" class="mx-cell-action" @click="picker = null">{{ t('common.cancel') }}</button>
-    </SettingsSection>
-  </div>
+  <SettingsCheckPicker
+    v-else-if="picker === 'mime'"
+    :title="t('settings.resources.filterMime')"
+    :options="mimePickerOptions"
+    :model-value="mimeFilter"
+    row-class="mx-res-pick-row"
+    @select="mimeFilter = $event; picker = null; loadResources()"
+    @cancel="picker = null"
+  />
 
-  <div v-else-if="picker === 'creator'" class="mx-stack">
-    <SettingsSection :title="t('settings.resources.filterCreator')">
-      <button
-        type="button"
-        class="mx-menu-row mx-res-pick-row"
-        data-test="creator-option-all"
-        @click="creatorFilter = ''; picker = null; loadResources()"
-      >
-        <span class="mx-menu-row__main">
-          <span class="mx-menu-row__label">{{ t('settings.resources.creatorAll') }}</span>
-        </span>
-        <span class="mx-menu-row__right">
-          <span v-if="creatorFilter === ''" class="mx-check-mark">✓</span>
-        </span>
-      </button>
-      <button
-        type="button"
-        class="mx-menu-row mx-res-pick-row"
-        data-test="creator-option--1"
-        @click="creatorFilter = '-1'; picker = null; loadResources()"
-      >
-        <span class="mx-menu-row__main">
-          <span class="mx-menu-row__label">{{ t('settings.resources.creatorOperator') }}</span>
-        </span>
-        <span class="mx-menu-row__right">
-          <span v-if="creatorFilter === '-1'" class="mx-check-mark">✓</span>
-        </span>
-      </button>
-      <button
-        v-for="agent in agents"
-        :key="agent.id ?? agent.name"
-        type="button"
-        class="mx-menu-row mx-res-pick-row"
-        :data-test="`creator-option-${agent.id}`"
-        @click="creatorFilter = String(agent.id); picker = null; loadResources()"
-      >
-        <span class="mx-menu-row__main">
-          <span class="mx-menu-row__label">{{ agent.name }}</span>
-        </span>
-        <span class="mx-menu-row__right">
-          <span v-if="creatorFilter === String(agent.id)" class="mx-check-mark">✓</span>
-        </span>
-      </button>
-      <button type="button" class="mx-cell-action" @click="picker = null">{{ t('common.cancel') }}</button>
-    </SettingsSection>
-  </div>
+  <SettingsCheckPicker
+    v-else-if="picker === 'creator'"
+    :title="t('settings.resources.filterCreator')"
+    :options="creatorPickerOptions"
+    :model-value="creatorFilter"
+    row-class="mx-res-pick-row"
+    @select="creatorFilter = $event; picker = null; loadResources()"
+    @cancel="picker = null"
+  />
 
   <div v-else class="mx-stack">
     <SettingsSection :title="t('settings.resources.title')">

@@ -473,72 +473,10 @@ onMounted(() => {
 </template>
 
 <style scoped>
-.mx-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 18px;
-}
-
-.mx-secret {
-  display: flex;
-  gap: 8px;
-  align-items: center;
-}
-
-.mx-secret .mx-input {
-  flex: 1 1 auto;
-  min-width: 0;
-}
-
 .mx-picker-check {
   color: var(--state-info);
   font-size: 1rem;
   font-weight: 700;
-}
-
-.mx-kv-row {
-  width: 100%;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  min-height: 48px;
-  padding: 12px 14px;
-  border: 0;
-  border-top: 1px solid var(--border-subtle);
-  background: transparent;
-  color: var(--text-primary);
-  font-family: inherit;
-  font-size: 0.94rem;
-  box-sizing: border-box;
-}
-
-.mx-kv-row:first-child {
-  border-top: 0;
-}
-
-.mx-kv-row__label {
-  flex: 0 0 auto;
-  color: var(--text-primary);
-  font-size: 0.94rem;
-}
-
-.mx-kv-row__input {
-  flex: 1 1 auto;
-  min-width: 0;
-  border: 0;
-  outline: none;
-  background: transparent;
-  color: var(--text-secondary);
-  font-family: inherit;
-  /* 1rem = 16px：iOS Safari 在输入框字号 < 16px 时聚焦会整页放大（与基类 .mx-input 同一口径） */
-  font-size: 1rem;
-  text-align: right;
-  padding: 0;
-}
-
-.mx-kv-row__input:focus {
-  color: var(--text-primary);
 }
 
 .mx-eye-btn {

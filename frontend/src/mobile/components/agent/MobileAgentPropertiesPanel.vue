@@ -94,12 +94,6 @@ const skillEntries = computed(() => configEntries(props.agent?.allow_skills));
 </template>
 
 <style scoped>
-.mx-agent-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
 .mx-props__value--mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 0.86rem;

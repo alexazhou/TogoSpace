@@ -168,17 +168,17 @@ describe('#522 ①输入框字号 ≥ 16px（iOS 聚焦不会整页放大）', (
     expect(violations).toEqual([]);
   });
 
-  it('#522 点名的 5 处选择器都还在，且字号都是 1rem（防「把规则整条删掉」当修复）', () => {
+  it('#522 点名的输入框选择器都在，且字号都是 1rem（防「把规则整条删掉」当修复）', () => {
     const expected: Array<[string, string]> = [
       ['components/chat/MobileChatComposer.vue', '.mx-composer__input'],
-      ['components/settings/panels/models/ModelForm.vue', '.mx-kv-row__input'],
-      ['components/settings/panels/ThirdPartyPanel.vue', '.mx-kv-row__input'],
-      ['components/settings/panels/teams/TeamOrgTree.vue', '.mx-kv-row__select'],
+      ['styles/panels.css', '.mx-kv-row__input'],
       ['components/settings/panels/teams/TeamOrgTree.vue', '.mx-org-textarea'],
     ];
     for (const [relative, selector] of expected) {
       const file = join(MOBILE_DIR, relative);
-      const rule = parseRules(file, styleBlocks(readFileSync(file, 'utf8'))).find(
+      const raw = readFileSync(file, 'utf8');
+      const css = file.endsWith('.css') ? raw : styleBlocks(raw);
+      const rule = parseRules(file, css).find(
         (item) => item.selector === selector,
       );
       expect(rule, `${relative} 里找不到 ${selector}`).toBeDefined();

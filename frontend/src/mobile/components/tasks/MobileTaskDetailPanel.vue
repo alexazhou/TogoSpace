@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n';
 import MarkdownContent from '../../../components/ui/MarkdownContent.vue';
 import AgentTaskWorkflowGraph from '../../../components/agent/AgentTaskWorkflowGraph.vue';
 import SettingsSection from '../settings/SettingsSection.vue';
+import MobileBackButton from '../MobileBackButton.vue';
 import type { AgentTask, AgentTaskDependencySummary } from '../../../types';
 import { formatBackendDateTime } from '../../../utils';
 import { resolveAgentName, taskOwnerName, taskReviewerName } from './taskView';
@@ -70,18 +71,7 @@ function dependencyLabel(dep: AgentTaskDependencySummary): string {
 <template>
   <section class="mx-page mx-page--detail">
     <header class="mx-page__header mx-page__header--detail">
-      <button type="button" class="mx-back" :aria-label="t('common.back')" @click="emit('back')">
-        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-          <path
-            d="M14.5 5.5 8 12l6.5 6.5"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.9"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
-      </button>
+      <MobileBackButton @click="emit('back')" />
 
       <div class="mx-page__title-block">
         <h1 class="mx-page__title mx-page__title--detail">{{ title || t('agent.taskDetail') }}</h1>

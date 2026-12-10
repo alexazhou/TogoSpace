@@ -387,18 +387,6 @@ watch(() => props.agentId, () => void load());
 </template>
 
 <style scoped>
-.mx-agent-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.mx-agent-panel__list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
 .mx-activity {
   border-top: 1px solid var(--border-subtle);
 }
@@ -546,14 +534,4 @@ watch(() => props.agentId, () => void load());
   overflow: hidden;
 }
 
-.mx-agent-panel__more,
-.mx-agent-panel__retry {
-  align-self: center;
-  padding: 8px 14px;
-  border-radius: 10px;
-  border: 1px solid var(--panel-border, var(--border-subtle));
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 0.8rem;
-}
 </style>

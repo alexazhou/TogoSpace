@@ -19,6 +19,7 @@
 import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { LlmProviderConfig } from '../../../../../types';
+import SettingsCheckPicker from '../../SettingsCheckPicker.vue';
 import SettingsToggle from '../../SettingsToggle.vue';
 
 const props = defineProps<{
@@ -118,42 +119,22 @@ function handleSave(): void {
 
 <template>
   <!-- 子菜单：服务类型选择 -->
-  <div v-if="subView === 'type'" class="mx-panel-block">
-    <button
-      v-for="opt in typeOptions"
-      :key="opt.value"
-      type="button"
-      class="mx-menu-row mx-provider-pick-row"
-      @click="form.type = opt.value; subView = 'main'"
-    >
-      <span class="mx-menu-row__main">
-        <span class="mx-menu-row__label">{{ opt.label }}</span>
-      </span>
-      <span class="mx-menu-row__right">
-        <span v-if="form.type === opt.value" class="mx-provider-check">✓</span>
-      </span>
-    </button>
-    <button type="button" class="mx-cell-action" @click="subView = 'main'">{{ t('common.cancel') }}</button>
-  </div>
+  <SettingsCheckPicker
+    v-if="subView === 'type'"
+    :options="typeOptions"
+    :model-value="form.type"
+    @select="form.type = $event; subView = 'main'"
+    @cancel="subView = 'main'"
+  />
 
   <!-- 子菜单：Base URL 协议选择 -->
-  <div v-else-if="typeof subView === 'object' && subView.kind === 'urlProto'" class="mx-panel-block">
-    <button
-      v-for="proto in URL_PROTOCOLS"
-      :key="proto"
-      type="button"
-      class="mx-menu-row mx-provider-pick-row"
-      @click="urlsForm[subView.index].type = proto; subView = 'main'"
-    >
-      <span class="mx-menu-row__main">
-        <span class="mx-menu-row__label">{{ proto }}</span>
-      </span>
-      <span class="mx-menu-row__right">
-        <span v-if="urlsForm[subView.index]?.type === proto" class="mx-provider-check">✓</span>
-      </span>
-    </button>
-    <button type="button" class="mx-cell-action" @click="subView = 'main'">{{ t('common.cancel') }}</button>
-  </div>
+  <SettingsCheckPicker
+    v-else-if="typeof subView === 'object' && subView.kind === 'urlProto'"
+    :options="URL_PROTOCOLS.map((proto) => ({ value: proto, label: proto }))"
+    :model-value="urlsForm[subView.index]?.type"
+    @select="urlsForm[subView.index].type = $event; subView = 'main'"
+    @cancel="subView = 'main'"
+  />
 
   <!-- 主表单：iOS Key-Value 列表 -->
   <div v-else class="mx-panel-block">
@@ -255,16 +236,6 @@ function handleSave(): void {
 </template>
 
 <style scoped>
-.mx-provider-pick-row {
-  padding-right: 14px;
-}
-
-.mx-provider-check {
-  color: var(--state-info);
-  font-size: 1rem;
-  font-weight: 600;
-}
-
 .mx-secret-kv {
   flex: 1 1 auto;
   min-width: 0;
@@ -297,54 +268,5 @@ function handleSave(): void {
 
 .mx-url-entry {
   border-top: 1px solid var(--border-subtle);
-}
-
-.mx-kv-row__input--left {
-  text-align: left;
-}
-
-.mx-inline-link--danger {
-  flex: 0 0 auto;
-  border: 0;
-  background: transparent;
-  color: var(--state-danger);
-  font-family: inherit;
-  font-size: 0.86rem;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.mx-cell-action {
-  width: 100%;
-  min-height: 48px;
-  padding: 12px 14px;
-  border: 0;
-  border-top: 1px solid var(--border-subtle);
-  background: transparent;
-  color: var(--text-secondary);
-  font-family: inherit;
-  font-size: 0.94rem;
-  font-weight: 500;
-  text-align: center;
-  cursor: pointer;
-  -webkit-tap-highlight-color: transparent;
-}
-
-.mx-cell-action:first-child {
-  border-top: 0;
-}
-
-.mx-cell-action:active:not(:disabled) {
-  background: var(--surface-panel-muted);
-}
-
-.mx-cell-action--primary {
-  color: var(--state-info);
-  font-weight: 600;
-}
-
-.mx-cell-action:disabled {
-  opacity: 0.45;
-  cursor: default;
 }
 </style>

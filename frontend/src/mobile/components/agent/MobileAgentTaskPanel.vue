@@ -104,18 +104,6 @@ watch(() => props.agentId, () => void load());
 </template>
 
 <style scoped>
-.mx-agent-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.mx-agent-panel__list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-
 .mx-agent-task {
   display: flex;
   align-items: flex-start;

@@ -81,12 +81,6 @@ const containerCount = computed(() => {
 </template>
 
 <style scoped>
-.mx-agent-panel {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
 .mx-env__value--mono,
 .mx-container__mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;

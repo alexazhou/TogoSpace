@@ -16,6 +16,7 @@
 import { computed, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { getSkills } from '../../../../api';
+import MobileBackButton from '../../MobileBackButton.vue';
 import type { SkillInfo } from '../../../../types';
 
 const emit = defineEmits<{
@@ -92,19 +93,9 @@ onMounted(() => {
 <template>
   <!-- ── 详情视图（面板内的第二层，返回回到列表）── -->
   <template v-if="selected">
-    <button type="button" class="mx-subback" @click="closeDetail">
-      <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true">
-        <path
-          d="M14.5 5.5 8 12l6.5 6.5"
-          fill="none"
-          stroke="currentColor"
-          stroke-width="1.9"
-          stroke-linecap="round"
-          stroke-linejoin="round"
-        />
-      </svg>
+    <MobileBackButton class="mx-subback" :size="18" @click="closeDetail">
       {{ t('settings.skills.title') }}
-    </button>
+    </MobileBackButton>
 
     <section class="mx-detail">
       <h3 class="mx-detail__title">{{ selected.name }}</h3>

@@ -592,7 +592,7 @@
   background: transparent;
   color: var(--text-secondary);
   font-family: inherit;
-  font-size: 0.94rem;
+  font-size: 1rem;
   text-align: right;
   padding: 0;
 }
@@ -675,4 +675,38 @@
   color: var(--state-info);
   font-size: 1rem;
   font-weight: 600;
+}
+
+.mx-inline-link {
+  flex: 0 0 auto;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--state-info);
+  font-family: inherit;
+  font-size: 0.86rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.mx-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mx-pick-row {
+  padding-right: 14px;
+}
+
+.mx-agent-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.mx-agent-panel__list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }

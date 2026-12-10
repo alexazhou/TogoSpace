@@ -7,6 +7,7 @@ import { getAgentAvatarUrl } from '../../avatar';
 import { useTeamAgents } from '../../realtime/selectors';
 import { displayName } from '../../utils';
 import type { AgentTask } from '../../types';
+import { useMobileBack } from '../composables/useMobileBack';
 import { useMobileRuntime } from '../composables/useMobileRuntime';
 import { usePullToRefresh } from '../composables/usePullToRefresh';
 import MobilePullRefresh from '../components/MobilePullRefresh.vue';
@@ -203,17 +204,10 @@ watch(activeFilter, () => {
   resetPaging();
 });
 
+const closeDetail = useMobileBack({ name: 'mobile-tasks' });
+
 function openTask(task: AgentTask): void {
   void router.push({ name: 'mobile-task-detail', params: { taskId: String(task.id) } });
-}
-
-function closeDetail(): void {
-  // 深链直接进详情时没有上一页，回退会离开应用，这时改为回列表。
-  if (window.history.length > 1) {
-    router.back();
-    return;
-  }
-  void router.replace({ name: 'mobile-tasks' });
 }
 
 function showMoreOpen(): void {

@@ -28,6 +28,7 @@ import { useI18n } from 'vue-i18n';
 import { setTeamEnabled } from '../../../../../api';
 import { useTeamOrgTree } from '../../../../../composables/useTeamOrgTree';
 import type { TeamGraphNode } from '../../../../../components/team/teamGraphTypes';
+import SettingsCheckPicker from '../../SettingsCheckPicker.vue';
 import SettingsSection from '../../SettingsSection.vue';
 
 const props = defineProps<{
@@ -321,7 +322,7 @@ defineExpose({ handleBack });
             <span class="mx-menu-row__label">{{ t('common.notConfigured') }}</span>
           </span>
           <span class="mx-menu-row__right">
-            <span v-if="memberEditorTemplateId === null" class="mx-org-check">✓</span>
+            <span v-if="memberEditorTemplateId === null" class="mx-check-mark">✓</span>
           </span>
         </button>
         <button
@@ -336,45 +337,31 @@ defineExpose({ handleBack });
             <span v-if="opt.soul" class="mx-menu-row__sub">{{ opt.soul.slice(0, 48) }}</span>
           </span>
           <span class="mx-menu-row__right">
-            <span v-if="memberEditorTemplateId === opt.id" class="mx-org-check">✓</span>
+            <span v-if="memberEditorTemplateId === opt.id" class="mx-check-mark">✓</span>
           </span>
         </button>
       </SettingsSection>
     </template>
 
-    <SettingsSection v-else-if="memberPicker === 'model'" :title="t('member.model')">
-      <button
-        v-for="opt in memberModelOptions"
-        :key="opt.value"
-        type="button"
-        class="mx-menu-row mx-org-row"
-        @click="memberEditorModel = opt.value; memberPicker = null"
-      >
-        <span class="mx-menu-row__main">
-          <span class="mx-menu-row__label">{{ opt.label }}</span>
-        </span>
-        <span class="mx-menu-row__right">
-          <span v-if="memberEditorModel === opt.value" class="mx-org-check">✓</span>
-        </span>
-      </button>
-    </SettingsSection>
+    <SettingsCheckPicker
+      v-else-if="memberPicker === 'model'"
+      :title="t('member.model')"
+      :options="memberModelOptions"
+      :model-value="memberEditorModel"
+      :show-cancel="false"
+      row-class="mx-org-row"
+      @select="memberEditorModel = $event; memberPicker = null"
+    />
 
-    <SettingsSection v-else :title="t('member.driver')">
-      <button
-        v-for="opt in memberDriverOptions"
-        :key="opt.value"
-        type="button"
-        class="mx-menu-row mx-org-row"
-        @click="memberEditorDriver = opt.value; memberPicker = null"
-      >
-        <span class="mx-menu-row__main">
-          <span class="mx-menu-row__label">{{ opt.label }}</span>
-        </span>
-        <span class="mx-menu-row__right">
-          <span v-if="memberEditorDriver === opt.value" class="mx-org-check">✓</span>
-        </span>
-      </button>
-    </SettingsSection>
+    <SettingsCheckPicker
+      v-else
+      :title="t('member.driver')"
+      :options="memberDriverOptions"
+      :model-value="memberEditorDriver"
+      :show-cancel="false"
+      row-class="mx-org-row"
+      @select="memberEditorDriver = $event; memberPicker = null"
+    />
   </div>
 
   <!-- 成员编辑器（三级：iOS Key-Value 列表） -->
@@ -802,31 +789,10 @@ defineExpose({ handleBack });
   gap: 14px;
 }
 
-.mx-inline-link {
-  padding: 2px 0;
-  border: 0;
-  background: transparent;
-  color: var(--state-info);
-  font-family: inherit;
-  font-size: 0.84rem;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.mx-inline-link--danger {
-  color: var(--state-danger);
-}
-
 .mx-org-subpage {
   display: flex;
   flex-direction: column;
   gap: 14px;
-}
-
-.mx-org-check {
-  color: var(--state-info);
-  font-size: 1rem;
-  font-weight: 600;
 }
 
 .mx-org-soul {
@@ -855,21 +821,6 @@ defineExpose({ handleBack });
   padding: 2px 14px 8px;
   color: var(--text-secondary);
   font-size: 0.78rem;
-}
-
-.mx-kv-row__select {
-  flex: 1 1 auto;
-  min-width: 0;
-  border: 0;
-  outline: none;
-  background: transparent;
-  color: var(--text-secondary);
-  font-family: inherit;
-  /* 1rem = 16px：iOS Safari 在输入框字号 < 16px 时聚焦会整页放大（与基类 .mx-input 同一口径） */
-  font-size: 1rem;
-  text-align: right;
-  text-align-last: right;
-  padding: 0;
 }
 
 .mx-org-textarea-row {

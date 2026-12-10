@@ -3,7 +3,9 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, wa
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
 import MobileChatComposer from '../components/chat/MobileChatComposer.vue';
+import MobileBackButton from '../components/MobileBackButton.vue';
 import MobileMessageList from '../components/chat/MobileMessageList.vue';
+import { useMobileBack } from '../composables/useMobileBack';
 import { useMobileRuntime } from '../composables/useMobileRuntime';
 import { useRoomMessageHistory, useRoomMessages, useTeamAgents, useTeamRooms } from '../../realtime/selectors';
 import { loadOlderRoomMessagesState, loadRoomMessagesState } from '../../realtime/runtimeActions';
@@ -156,16 +158,7 @@ async function handleSubmit(): Promise<void> {
   }
 }
 
-function goBack(): void {
-  // 只有上一条历史明确是消息列表时才用 router.back()；其余场景（深链、刷新、从设置/任务切入等）
-  // 必须显式回到消息列表，避免退回无关页面或退不出当前页。
-  const backPath = typeof window !== 'undefined' ? (window.history.state as { back?: unknown } | null)?.back : null;
-  if (backPath === '/rooms' || backPath === '/') {
-    router.back();
-    return;
-  }
-  void router.replace({ name: 'mobile-rooms' });
-}
+const goBack = useMobileBack({ name: 'mobile-rooms' }, { allowedBackPaths: ['/rooms', '/'] });
 
 /**
  * 点消息里的 Agent 头像/名字 → 开该 Agent 的活动卡片（#514）。
@@ -229,18 +222,7 @@ watch(
 <template>
   <section ref="pageRef" class="mx-page mx-page--detail mx-chat-page">
     <header class="mx-page__header mx-page__header--detail">
-      <button type="button" class="mx-back" :aria-label="t('common.back')" @click="goBack">
-        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-          <path
-            d="M14.5 5.5 8 12l6.5 6.5"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.9"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
-      </button>
+      <MobileBackButton @click="goBack" />
 
       <img
         v-if="headerAgent"

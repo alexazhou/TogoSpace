@@ -28,6 +28,7 @@ import SettingsSection from '../components/settings/SettingsSection.vue';
 import SettingsRow from '../components/settings/SettingsRow.vue';
 import SettingsTeamCard from '../components/settings/SettingsTeamCard.vue';
 import SettingsThemeShortcut from '../components/settings/SettingsThemeShortcut.vue';
+import MobileBackButton from '../components/MobileBackButton.vue';
 import SettingsOptionGroup, { type SettingsOption } from '../components/settings/SettingsOptionGroup.vue';
 import SettingsTeamList from '../components/settings/SettingsTeamList.vue';
 import SettingsAccountCard from '../components/settings/SettingsAccountCard.vue';
@@ -476,11 +477,7 @@ onMounted(async () => {
   <section class="mx-page" :class="{ 'mx-page--detail': panel !== 'root' }">
     <!-- 二级层：返回按钮 + 该面板标题 -->
     <header v-if="panel !== 'root'" class="mx-page__header mx-page__header--detail">
-      <button type="button" class="mx-back" :aria-label="t('common.back')" @click="handleTopBack">
-        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-          <path d="M14.5 5.5 8 12l6.5 6.5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
-        </svg>
-      </button>
+      <MobileBackButton @click="handleTopBack" />
       <h1 class="mx-page__title mx-page__title--detail">{{ effectivePanelTitle }}</h1>
     </header>
 

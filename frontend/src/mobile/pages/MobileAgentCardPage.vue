@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
-import { useRouter } from 'vue-router';
 import { getAgentDetail } from '../../api';
 import { getAgentAvatarUrl } from '../../avatar';
 import { displayName } from '../../utils';
@@ -11,6 +10,8 @@ import MobileAgentContainerPanel from '../components/agent/MobileAgentContainerP
 import MobileAgentMemoryPanel from '../components/agent/MobileAgentMemoryPanel.vue';
 import MobileAgentPropertiesPanel from '../components/agent/MobileAgentPropertiesPanel.vue';
 import MobileAgentTaskPanel from '../components/agent/MobileAgentTaskPanel.vue';
+import MobileBackButton from '../components/MobileBackButton.vue';
+import { useMobileBack } from '../composables/useMobileBack';
 import {
   AGENT_CARD_TABS,
   agentCardTabLabelKey,
@@ -34,7 +35,7 @@ import {
 const props = defineProps<{ agentId: number }>();
 
 const { t } = useI18n();
-const router = useRouter();
+const navigateBack = useMobileBack({ name: 'mobile-rooms' });
 
 const agent = ref<AgentDetail | null>(null);
 const loading = ref(false);
@@ -96,12 +97,7 @@ function goBack(): void {
   if (activeTab.value === 'memories' && memoryPanelRef.value?.handleBack?.()) {
     return;
   }
-  // 深链直接进卡片时没有上一页，回退会离开应用，这时改为回列表页。
-  if (window.history.length > 1) {
-    router.back();
-    return;
-  }
-  void router.replace({ name: 'mobile-rooms' });
+  navigateBack();
 }
 
 watch(
@@ -118,18 +114,7 @@ watch(
 <template>
   <section class="mx-page mx-page--detail">
     <header class="mx-page__header mx-page__header--detail">
-      <button type="button" class="mx-back" :aria-label="t('common.back')" @click="goBack">
-        <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true">
-          <path
-            d="M14.5 5.5 8 12l6.5 6.5"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.9"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-          />
-        </svg>
-      </button>
+      <MobileBackButton @click="goBack" />
 
       <img v-if="avatarUrl && !subpageActive" class="mx-agent-card__avatar" :src="avatarUrl" :alt="displayAgentName" width="36" height="36" />
       <div class="mx-page__title-block">

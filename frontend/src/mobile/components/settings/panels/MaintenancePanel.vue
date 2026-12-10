@@ -21,6 +21,7 @@ import { teams } from '../../../../teamStore';
 import type { TeamSummary } from '../../../../types';
 import { displayName } from '../../../../utils';
 import { saveTextFile } from '../../../../utils/platform';
+import SettingsCheckPicker from '../SettingsCheckPicker.vue';
 import SettingsSection from '../SettingsSection.vue';
 
 const { t } = useI18n();
@@ -176,22 +177,14 @@ function onTeamChange(event: Event): void {
           </span>
         </button>
 
-        <template v-if="teamPickerOpen && teams.length">
-          <button
-            v-for="team in teams"
-            :key="team.id"
-            type="button"
-            class="mx-menu-row mx-maint-pick-row"
-            @click="selectedTeamId = team.id; teamPickerOpen = false"
-          >
-            <span class="mx-menu-row__main">
-              <span class="mx-menu-row__label">{{ teamLabel(team) }}</span>
-            </span>
-            <span class="mx-menu-row__right">
-              <span v-if="selectedTeamId === team.id" class="mx-check-mark">✓</span>
-            </span>
-          </button>
-        </template>
+        <SettingsCheckPicker
+          v-if="teamPickerOpen && teams.length"
+          :options="teams.map((team) => ({ value: String(team.id), label: teamLabel(team) }))"
+          :model-value="selectedTeamId !== null ? String(selectedTeamId) : ''"
+          :show-cancel="false"
+          row-class="mx-maint-pick-row"
+          @select="selectedTeamId = Number($event); teamPickerOpen = false"
+        />
 
         <button type="button" class="mx-cell-action mx-cell-action--primary" :disabled="!canExport" @click="exportTeam">
           {{ exporting ? t('settings.maintenance.exporting') : t('settings.maintenance.exportButton') }}
