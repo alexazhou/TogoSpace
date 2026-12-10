@@ -428,7 +428,8 @@ function handleSave(): void {
   background: transparent;
   color: var(--text-secondary);
   font-family: inherit;
-  font-size: 0.94rem;
+  /* 1rem = 16px：iOS Safari 在输入框字号 < 16px 时聚焦会整页放大（与基类 .mx-input 同一口径） */
+  font-size: 1rem;
   text-align: right;
   padding: 0;
 }

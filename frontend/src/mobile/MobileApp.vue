@@ -89,6 +89,12 @@ onBeforeUnmount(() => {
   flex-direction: column;
   height: 100%;
   min-height: 0;
+  /* 横屏左右安全区：在**壳**上内缩一次就覆盖顶栏 / 页面 / 底栏 / 聊天输入区
+     （它们都在正常流里，逐个组件写一遍既容易漏、也会出现「有的地方让了、有的地方没让」）。
+     无刘海设备上 --mx-safe-left/right = 0px ⇒ 与改动前逐像素一致，不多出空白。
+     铺满视口的固定层（sheet / drawer）不在这个盒子里，各自单独处理。 */
+  padding-left: var(--mx-safe-left);
+  padding-right: var(--mx-safe-right);
 }
 
 .mx-boot {
