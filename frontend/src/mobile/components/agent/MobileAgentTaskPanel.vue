@@ -4,6 +4,7 @@ import { useI18n } from 'vue-i18n';
 import { getAgentTasks } from '../../../api';
 import { formatBackendDateTime } from '../../../utils';
 import type { AgentTask } from '../../../types';
+import SettingsSection from '../settings/SettingsSection.vue';
 import { isClosedTask, taskPriorityLabelKey, taskStatusLabelKey } from './agentCardView';
 
 /**
@@ -60,44 +61,44 @@ watch(() => props.agentId, () => void load());
 <template>
   <div class="mx-agent-panel">
     <p v-if="loading" class="mx-hint">{{ t('agent.loadingTasks') }}</p>
-    <template v-else-if="failed">
+    <SettingsSection v-else-if="failed">
       <p class="mx-hint mx-hint--error">{{ t('agent.tasksLoadFailed') }}</p>
-      <button type="button" class="mx-agent-panel__retry" @click="load">{{ t('common.refresh') }}</button>
-    </template>
+      <button type="button" class="mx-cell-action mx-cell-action--primary mx-agent-panel__retry" @click="load">
+        {{ t('common.refresh') }}
+      </button>
+    </SettingsSection>
     <p v-else-if="tasks.length === 0" class="mx-hint">{{ t('agent.taskFilterNoTasksAll') }}</p>
 
     <template v-else>
-      <section class="mx-agent-group">
-        <h2 class="mx-agent-group__title">{{ t('agent.taskFilterUndone') }} ({{ openTasks.length }})</h2>
-        <p v-if="openTasks.length === 0" class="mx-hint">{{ t('agent.noTasks') }}</p>
+      <SettingsSection :title="`${t('agent.taskFilterUndone')} (${openTasks.length})`">
+        <p v-if="openTasks.length === 0" class="mx-empty">{{ t('agent.noTasks') }}</p>
         <ul v-else class="mx-agent-panel__list">
           <li v-for="task in openTasks" :key="task.id" class="mx-agent-task" :data-status="task.status">
-            <div class="mx-agent-task__head">
-              <span class="mx-agent-task__id">#{{ task.id }}</span>
-              <span class="mx-agent-task__status" :data-status="task.status">{{ statusLabel(task) }}</span>
-              <span class="mx-agent-task__priority">{{ priorityLabel(task) }}</span>
+            <div class="mx-agent-task__main">
+              <p class="mx-agent-task__title">{{ task.title }}</p>
+              <p class="mx-agent-task__meta">
+                #{{ task.id }} · {{ priorityLabel(task) }}<template v-if="updatedLabel(task)"> · {{ updatedLabel(task) }}</template>
+              </p>
             </div>
-            <p class="mx-agent-task__title">{{ task.title }}</p>
-            <p v-if="updatedLabel(task)" class="mx-agent-task__meta">{{ updatedLabel(task) }}</p>
+            <span class="mx-agent-task__status" :data-status="task.status">{{ statusLabel(task) }}</span>
           </li>
         </ul>
-      </section>
+      </SettingsSection>
 
-      <section class="mx-agent-group">
-        <h2 class="mx-agent-group__title">{{ t('agent.taskFilterDone') }} ({{ closedTasks.length }})</h2>
-        <p v-if="closedTasks.length === 0" class="mx-hint">{{ t('agent.taskFilterNoTasksDone') }}</p>
+      <SettingsSection :title="`${t('agent.taskFilterDone')} (${closedTasks.length})`">
+        <p v-if="closedTasks.length === 0" class="mx-empty">{{ t('agent.taskFilterNoTasksDone') }}</p>
         <ul v-else class="mx-agent-panel__list">
           <li v-for="task in closedTasks" :key="task.id" class="mx-agent-task" :data-status="task.status">
-            <div class="mx-agent-task__head">
-              <span class="mx-agent-task__id">#{{ task.id }}</span>
-              <span class="mx-agent-task__status" :data-status="task.status">{{ statusLabel(task) }}</span>
-              <span class="mx-agent-task__priority">{{ priorityLabel(task) }}</span>
+            <div class="mx-agent-task__main">
+              <p class="mx-agent-task__title">{{ task.title }}</p>
+              <p class="mx-agent-task__meta">
+                #{{ task.id }} · {{ priorityLabel(task) }}<template v-if="updatedLabel(task)"> · {{ updatedLabel(task) }}</template>
+              </p>
             </div>
-            <p class="mx-agent-task__title">{{ task.title }}</p>
-            <p v-if="updatedLabel(task)" class="mx-agent-task__meta">{{ updatedLabel(task) }}</p>
+            <span class="mx-agent-task__status" :data-status="task.status">{{ statusLabel(task) }}</span>
           </li>
         </ul>
-      </section>
+      </SettingsSection>
     </template>
   </div>
 </template>
@@ -109,52 +110,39 @@ watch(() => props.agentId, () => void load());
   gap: 14px;
 }
 
-.mx-agent-group {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.mx-agent-group__title {
-  margin: 0;
-  font-size: 0.78rem;
-  font-weight: 600;
-  color: var(--text-secondary);
-}
-
 .mx-agent-panel__list {
   margin: 0;
   padding: 0;
   list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 
 .mx-agent-task {
   display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 10px;
-  border-radius: 12px;
-  background: var(--surface-panel, var(--surface-soft));
-  border: 1px solid var(--panel-border, var(--border-subtle));
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--border-subtle);
 }
 
-.mx-agent-task__head {
+.mx-agent-task:first-child {
+  border-top: 0;
+}
+
+.mx-agent-task__main {
+  flex: 1 1 auto;
+  min-width: 0;
   display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-  font-size: 0.7rem;
-  color: var(--text-tertiary, var(--muted));
+  flex-direction: column;
+  gap: 3px;
 }
 
 .mx-agent-task__status {
-  padding: 1px 6px;
-  border-radius: 6px;
-  background: color-mix(in srgb, var(--surface-pill, var(--surface-soft)) 86%, transparent);
+  flex: 0 0 auto;
+  font-size: 0.82rem;
+  font-weight: 500;
   color: var(--text-secondary);
+  white-space: nowrap;
 }
 
 .mx-agent-task__status[data-status='IN_PROGRESS'],
@@ -173,24 +161,14 @@ watch(() => props.agentId, () => void load());
 
 .mx-agent-task__title {
   margin: 0;
-  font-size: 0.88rem;
+  font-size: 0.92rem;
   color: var(--text-primary);
   word-break: break-word;
 }
 
 .mx-agent-task__meta {
   margin: 0;
-  font-size: 0.7rem;
+  font-size: 0.78rem;
   color: var(--text-tertiary, var(--muted));
-}
-
-.mx-agent-panel__retry {
-  align-self: center;
-  padding: 8px 14px;
-  border-radius: 10px;
-  border: 1px solid var(--panel-border, var(--border-subtle));
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 0.8rem;
 }
 </style>

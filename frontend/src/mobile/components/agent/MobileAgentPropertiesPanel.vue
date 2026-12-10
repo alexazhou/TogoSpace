@@ -2,7 +2,8 @@
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { AgentDetail } from '../../../types';
-import { configEntries, configModeLabelKey, configModeOf } from './agentCardView';
+import SettingsSection from '../settings/SettingsSection.vue';
+import { agentCardTabLabelKey, configEntries, configModeLabelKey, configModeOf } from './agentCardView';
 
 /**
  * 手机端「属性」面板（#514）—— **只读快照**。
@@ -52,42 +53,42 @@ const skillEntries = computed(() => configEntries(props.agent?.allow_skills));
     <p v-if="!agent" class="mx-hint">{{ t('agent.loadingInfo') }}</p>
 
     <template v-else>
-      <section class="mx-props">
-        <div class="mx-props__row">
-          <span class="mx-props__label">{{ t('agent.template.label') }}</span>
-          <span class="mx-props__value">{{ templateLabel }}</span>
+      <SettingsSection :title="t(agentCardTabLabelKey('properties'))">
+        <div class="mx-kv-row">
+          <span class="mx-kv-row__label">{{ t('agent.template.label') }}</span>
+          <span class="mx-kv-row__value">{{ templateLabel }}</span>
         </div>
-        <div class="mx-props__row">
-          <span class="mx-props__label">{{ t('member.model') }}</span>
-          <span class="mx-props__value mx-props__value--mono">{{ modelLabel }}</span>
+        <div class="mx-kv-row">
+          <span class="mx-kv-row__label">{{ t('member.model') }}</span>
+          <span class="mx-kv-row__value mx-props__value--mono">{{ modelLabel }}</span>
         </div>
-        <div class="mx-props__row">
-          <span class="mx-props__label">{{ t('common.configMode') }}</span>
-          <span class="mx-props__value">{{ toolsModeLabel }} / {{ skillsModeLabel }}</span>
+        <div class="mx-kv-row">
+          <span class="mx-kv-row__label">{{ t('common.configMode') }}</span>
+          <span class="mx-kv-row__value">{{ toolsModeLabel }} / {{ skillsModeLabel }}</span>
         </div>
-      </section>
+      </SettingsSection>
 
-      <section class="mx-props__section">
-        <h2 class="mx-props__section-title">
-          {{ t('agent.allowTools') }}
-          <span v-if="toolsMode === 'manual'" class="mx-props__count">{{ toolEntries.length }}</span>
-        </h2>
-        <p v-if="toolEntries.length > 0" class="mx-props__chips">
-          <span v-for="tool in toolEntries" :key="tool" class="mx-props__chip">{{ tool }}</span>
-        </p>
-        <p v-else-if="toolsMode === 'auto'" class="mx-props__mode">{{ toolsModeLabel }}</p>
-      </section>
+      <SettingsSection :title="t('agent.allowTools')">
+        <div class="mx-kv-row">
+          <span class="mx-kv-row__label">{{ t('common.configMode') }}</span>
+          <span v-if="toolsMode === 'manual'" class="mx-kv-row__value mx-props__count">{{ toolEntries.length }}</span>
+          <span v-else class="mx-kv-row__value mx-props__mode">{{ toolsModeLabel }}</span>
+        </div>
+        <div v-for="tool in toolEntries" :key="tool" class="mx-kv-row">
+          <span class="mx-kv-row__label mx-props__chip">{{ tool }}</span>
+        </div>
+      </SettingsSection>
 
-      <section class="mx-props__section">
-        <h2 class="mx-props__section-title">
-          {{ t('agent.skills') }}
-          <span v-if="skillsMode === 'manual'" class="mx-props__count">{{ skillEntries.length }}</span>
-        </h2>
-        <p v-if="skillEntries.length > 0" class="mx-props__chips">
-          <span v-for="skill in skillEntries" :key="skill" class="mx-props__chip">{{ skill }}</span>
-        </p>
-        <p v-else-if="skillsMode === 'auto'" class="mx-props__mode">{{ skillsModeLabel }}</p>
-      </section>
+      <SettingsSection :title="t('agent.skills')">
+        <div class="mx-kv-row">
+          <span class="mx-kv-row__label">{{ t('common.configMode') }}</span>
+          <span v-if="skillsMode === 'manual'" class="mx-kv-row__value mx-props__count">{{ skillEntries.length }}</span>
+          <span v-else class="mx-kv-row__value mx-props__mode">{{ skillsModeLabel }}</span>
+        </div>
+        <div v-for="skill in skillEntries" :key="skill" class="mx-kv-row">
+          <span class="mx-kv-row__label mx-props__chip">{{ skill }}</span>
+        </div>
+      </SettingsSection>
     </template>
   </div>
 </template>
@@ -96,90 +97,15 @@ const skillEntries = computed(() => configEntries(props.agent?.allow_skills));
 .mx-agent-panel {
   display: flex;
   flex-direction: column;
-  gap: 14px;
-}
-
-.mx-props {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding: 10px;
-  border-radius: 12px;
-  background: var(--surface-panel, var(--surface-soft));
-  border: 1px solid var(--panel-border, var(--border-subtle));
-}
-
-.mx-props__row {
-  display: flex;
-  gap: 10px;
-  align-items: baseline;
-  font-size: 0.8rem;
-}
-
-.mx-props__label {
-  flex: 0 0 72px;
-  color: var(--text-tertiary, var(--muted));
-}
-
-.mx-props__value {
-  flex: 1 1 auto;
-  min-width: 0;
-  color: var(--text-primary);
-  word-break: break-word;
+  gap: 16px;
 }
 
 .mx-props__value--mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.76rem;
-}
-
-.mx-props__section {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.mx-props__section-title {
-  margin: 0;
-  font-size: 0.78rem;
-  font-weight: 600;
-  color: var(--text-secondary);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.mx-props__count {
-  padding: 0 6px;
-  border-radius: 6px;
-  font-size: 0.66rem;
-  font-weight: 500;
-  color: var(--text-tertiary, var(--muted));
-  background: color-mix(in srgb, var(--surface-pill, var(--surface-soft)) 86%, transparent);
-}
-
-/* 取值行内左对齐：**不要**用全局空态 `.mx-hint`（`margin:24px 0` + 居中），
-   那会把「自动」渲染成标题下 30px 空白里孤立的两个字，看着像布局坏了。 */
-.mx-props__mode {
-  margin: 0;
-  font-size: 0.78rem;
-  color: var(--text-secondary);
-  text-align: left;
-}
-
-.mx-props__chips {
-  margin: 0;
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px;
+  font-size: 0.86rem;
 }
 
 .mx-props__chip {
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 0.7rem;
-  color: var(--text-secondary);
-  background: color-mix(in srgb, var(--surface-pill, var(--surface-soft)) 84%, transparent);
   word-break: break-all;
 }
 </style>

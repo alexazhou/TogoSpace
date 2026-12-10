@@ -43,6 +43,8 @@ const failed = ref(false);
 const activeTab = ref<AgentCardTab>('activities');
 /** 已经打开过的面板（懒挂载 + 保活），用数组而不是 Set，模板里判断更直观。 */
 const visitedTabs = ref<AgentCardTab[]>(['activities']);
+const memoryPanelRef = ref<{ handleBack?: () => boolean } | null>(null);
+const memoryDetailOpen = ref(false);
 
 const displayAgentName = computed(() => (agent.value ? displayName(agent.value) : ''));
 const avatarUrl = computed(() => (agent.value?.name ? getAgentAvatarUrl(agent.value.name) : ''));
@@ -84,6 +86,9 @@ async function load(): Promise<void> {
 }
 
 function goBack(): void {
+  if (activeTab.value === 'memories' && memoryPanelRef.value?.handleBack?.()) {
+    return;
+  }
   // 深链直接进卡片时没有上一页，回退会离开应用，这时改为回列表页。
   if (window.history.length > 1) {
     router.back();
@@ -119,12 +124,12 @@ watch(
         </svg>
       </button>
 
-      <img v-if="avatarUrl" class="mx-agent-card__avatar" :src="avatarUrl" :alt="displayAgentName" width="36" height="36" />
+      <img v-if="avatarUrl && !memoryDetailOpen" class="mx-agent-card__avatar" :src="avatarUrl" :alt="displayAgentName" width="36" height="36" />
       <div class="mx-page__title-block">
         <h1 class="mx-page__title mx-page__title--detail">
-          {{ displayAgentName || t('agent.loadingInfo') }}
+          {{ memoryDetailOpen ? t('agent.memoryDetail') : (displayAgentName || t('agent.loadingInfo')) }}
         </h1>
-        <p class="mx-page__subtitle">
+        <p v-if="!memoryDetailOpen" class="mx-page__subtitle">
           <span v-for="(part, index) in subtitleParts" :key="part">
             <span v-if="index > 0"> · </span>{{ part }}
           </span>
@@ -132,7 +137,7 @@ watch(
       </div>
     </header>
 
-    <nav class="mx-agent-tabs" role="tablist" :aria-label="t('agent.panelTabs')">
+    <nav v-show="!memoryDetailOpen" class="mx-agent-tabs" role="tablist" :aria-label="t('agent.panelTabs')">
       <button
         v-for="tab in AGENT_CARD_TABS"
         :key="tab"
@@ -160,7 +165,7 @@ watch(
           <MobileAgentTaskPanel :agent-id="agentId" />
         </div>
         <div v-if="visitedTabs.includes('memories')" v-show="activeTab === 'memories'" role="tabpanel">
-          <MobileAgentMemoryPanel :agent-id="agentId" />
+          <MobileAgentMemoryPanel ref="memoryPanelRef" :agent-id="agentId" @detail-change="memoryDetailOpen = $event" />
         </div>
         <div v-if="visitedTabs.includes('properties')" v-show="activeTab === 'properties'" role="tabpanel">
           <MobileAgentPropertiesPanel :agent="agent" />

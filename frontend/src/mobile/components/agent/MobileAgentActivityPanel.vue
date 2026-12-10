@@ -11,7 +11,8 @@ import {
   formatDuration,
   shouldShowToolName,
 } from '../../../components/agent/activity/activityViewModel';
-import { activityErrorText, activityStateLabelKey, hasMoreActivities } from './agentCardView';
+import SettingsSection from '../settings/SettingsSection.vue';
+import { activityErrorText, activityStateLabelKey, agentCardTabLabelKey, hasMoreActivities } from './agentCardView';
 
 /**
  * 手机端「运行活动」面板（#514）。
@@ -107,13 +108,15 @@ watch(() => props.agentId, () => void load());
 <template>
   <div class="mx-agent-panel">
     <p v-if="loading" class="mx-hint">{{ t('agent.loadingActivities') }}</p>
-    <template v-else-if="failed">
+    <SettingsSection v-else-if="failed">
       <p class="mx-hint mx-hint--error">{{ t('agent.loadFailed') }}</p>
-      <button type="button" class="mx-agent-panel__retry" @click="load">{{ t('common.refresh') }}</button>
-    </template>
+      <button type="button" class="mx-cell-action mx-cell-action--primary mx-agent-panel__retry" @click="load">
+        {{ t('common.refresh') }}
+      </button>
+    </SettingsSection>
     <p v-else-if="activities.length === 0" class="mx-hint">{{ t('agent.noActivities') }}</p>
 
-    <template v-else>
+    <SettingsSection v-else :title="t(agentCardTabLabelKey('activities'))">
       <ul class="mx-agent-panel__list">
         <li
           v-for="activity in activities"
@@ -122,9 +125,6 @@ watch(() => props.agentId, () => void load());
           :data-status="activity.status"
           :data-type="activity.activity_type"
         >
-          <span class="mx-activity__state" :data-status="activity.status">
-            {{ t(activityStateLabelKey(activity.status)) }}
-          </span>
           <div class="mx-activity__main">
             <p class="mx-activity__title">{{ titleOf(activity) }}</p>
             <p v-if="toolNameOf(activity)" class="mx-activity__tool">{{ toolNameOf(activity) }}</p>
@@ -136,19 +136,22 @@ watch(() => props.agentId, () => void load());
               <span v-if="durationOf(activity)" class="mx-activity__duration">{{ durationOf(activity) }}</span>
             </p>
           </div>
+          <span class="mx-activity__state" :data-status="activity.status">
+            {{ t(activityStateLabelKey(activity.status)) }}
+          </span>
         </li>
       </ul>
 
       <button
         v-if="canLoadMore"
         type="button"
-        class="mx-agent-panel__more"
+        class="mx-cell-action mx-cell-action--primary mx-agent-panel__more"
         :disabled="loadingMore"
         @click="loadMore"
       >
         {{ loadingMore ? t('agent.loadingEarlierActivities') : t('agent.taskEventsLoadMore') }}
       </button>
-    </template>
+    </SettingsSection>
   </div>
 </template>
 
@@ -156,36 +159,33 @@ watch(() => props.agentId, () => void load());
 .mx-agent-panel {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 14px;
 }
 
 .mx-agent-panel__list {
   margin: 0;
   padding: 0;
   list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 
 .mx-activity {
   display: flex;
-  gap: 8px;
-  padding: 10px;
-  border-radius: 12px;
-  background: var(--surface-panel, var(--surface-soft));
-  border: 1px solid var(--panel-border, var(--border-subtle));
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 14px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.mx-activity:first-child {
+  border-top: 0;
 }
 
 .mx-activity__state {
   flex: 0 0 auto;
-  align-self: flex-start;
-  padding: 2px 6px;
-  border-radius: 6px;
-  font-size: 0.68rem;
-  line-height: 1.4;
+  font-size: 0.82rem;
+  font-weight: 500;
   color: var(--text-secondary);
-  background: color-mix(in srgb, var(--surface-pill, var(--surface-soft)) 86%, transparent);
   white-space: nowrap;
 }
 

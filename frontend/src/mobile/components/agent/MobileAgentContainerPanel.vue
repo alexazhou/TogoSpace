@@ -2,6 +2,7 @@
 import { computed } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { AgentDetail, ContainerRuntimeInfo } from '../../../types';
+import SettingsSection from '../settings/SettingsSection.vue';
 
 /**
  * 手机端「容器」面板（#514）。
@@ -40,48 +41,41 @@ const containerCount = computed(() => {
     <p v-if="!agent" class="mx-hint">{{ t('agent.loadingInfo') }}</p>
 
     <template v-else>
-      <section class="mx-env">
-        <div class="mx-env__row">
-          <span class="mx-env__label">{{ t('agent.execEnv.label') }}</span>
-          <span class="mx-env__value">{{ execEnvLabel }}</span>
+      <SettingsSection :title="t('agent.execEnv.label')">
+        <div class="mx-kv-row">
+          <span class="mx-kv-row__label">{{ t('agent.execEnv.label') }}</span>
+          <span class="mx-kv-row__value mx-env__value">{{ execEnvLabel }}</span>
         </div>
-        <div v-if="currentContainerId" class="mx-env__row">
-          <span class="mx-env__label">{{ t('agent.execEnv.currentContainer') }}</span>
-          <span class="mx-env__value mx-env__value--mono">{{ currentContainerId }}</span>
+        <div v-if="currentContainerId" class="mx-kv-row">
+          <span class="mx-kv-row__label">{{ t('agent.execEnv.currentContainer') }}</span>
+          <span class="mx-kv-row__value mx-env__value--mono">{{ currentContainerId }}</span>
         </div>
-      </section>
+      </SettingsSection>
 
-      <section class="mx-agent-group">
-        <h2 class="mx-agent-group__title">
-          {{ t('agent.containers.label') }}
-          <span v-if="containerCount > 0" class="mx-agent-group__count">{{ containerCount }}</span>
-        </h2>
-
-        <p v-if="containers.length === 0" class="mx-hint">{{ t('agent.containers.empty') }}</p>
+      <SettingsSection :title="containerCount > 0 ? `${t('agent.containers.label')} · ${containerCount}` : t('agent.containers.label')">
+        <p v-if="containers.length === 0" class="mx-empty">{{ t('agent.containers.empty') }}</p>
 
         <ul v-else class="mx-container-list">
           <li v-for="item in containers" :key="item.record_id" class="mx-container">
-            <div class="mx-container__head">
-              <span class="mx-container__name">{{ item.container_name }}</span>
-              <span v-if="item.is_entered" class="mx-container__entered">{{ t('agent.containers.entered') }}</span>
+            <div class="mx-kv-row">
+              <span class="mx-kv-row__label mx-container__name">{{ item.container_name }}</span>
+              <span v-if="item.is_entered" class="mx-kv-row__value mx-container__entered">{{ t('agent.containers.entered') }}</span>
             </div>
-            <dl class="mx-container__fields">
-              <div class="mx-container__field">
-                <dt>{{ t('agent.containers.containerId') }}</dt>
-                <dd class="mx-container__mono">{{ item.container_id || t('agent.containers.pending') }}</dd>
-              </div>
-              <div class="mx-container__field">
-                <dt>{{ t('agent.containers.image') }}</dt>
-                <dd class="mx-container__mono">{{ item.image }}</dd>
-              </div>
-              <div class="mx-container__field">
-                <dt>{{ t('agent.containers.state') }}</dt>
-                <dd class="mx-container__mono">{{ item.state }}</dd>
-              </div>
-            </dl>
+            <div class="mx-kv-row">
+              <span class="mx-kv-row__label">{{ t('agent.containers.containerId') }}</span>
+              <span class="mx-kv-row__value mx-container__mono">{{ item.container_id || t('agent.containers.pending') }}</span>
+            </div>
+            <div class="mx-kv-row">
+              <span class="mx-kv-row__label">{{ t('agent.containers.image') }}</span>
+              <span class="mx-kv-row__value mx-container__mono">{{ item.image }}</span>
+            </div>
+            <div class="mx-kv-row">
+              <span class="mx-kv-row__label">{{ t('agent.containers.state') }}</span>
+              <span class="mx-kv-row__value mx-container__mono">{{ item.state }}</span>
+            </div>
           </li>
         </ul>
-      </section>
+      </SettingsSection>
     </template>
   </div>
 </template>
@@ -93,133 +87,33 @@ const containerCount = computed(() => {
   gap: 14px;
 }
 
-.mx-env {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px;
-  border-radius: 12px;
-  background: var(--surface-panel, var(--surface-soft));
-  border: 1px solid var(--panel-border, var(--border-subtle));
-}
-
-.mx-env__row {
-  display: flex;
-  gap: 10px;
-  align-items: baseline;
-  font-size: 0.8rem;
-}
-
-.mx-env__label {
-  flex: 0 0 72px;
-  color: var(--text-tertiary, var(--muted));
-}
-
-.mx-env__value {
-  color: var(--text-primary);
-  word-break: break-word;
-}
-
-.mx-env__value--mono {
+.mx-env__value--mono,
+.mx-container__mono {
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  font-size: 0.76rem;
-}
-
-.mx-agent-group {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.mx-agent-group__title {
-  margin: 0;
-  font-size: 0.78rem;
-  font-weight: 600;
-  color: var(--text-secondary);
-  display: flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.mx-agent-group__count {
-  padding: 0 6px;
-  border-radius: 6px;
-  font-size: 0.66rem;
-  font-weight: 500;
-  color: var(--text-tertiary, var(--muted));
-  background: color-mix(in srgb, var(--surface-pill, var(--surface-soft)) 86%, transparent);
+  font-size: 0.84rem;
 }
 
 .mx-container-list {
   margin: 0;
   padding: 0;
   list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
 }
 
 .mx-container {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 10px;
-  border-radius: 12px;
-  background: var(--surface-panel, var(--surface-soft));
-  border: 1px solid var(--panel-border, var(--border-subtle));
+  border-top: 1px solid var(--border-subtle);
 }
 
-.mx-container__head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
+.mx-container:first-child {
+  border-top: 0;
 }
 
 .mx-container__name {
-  font-size: 0.86rem;
   font-weight: 600;
-  color: var(--text-primary);
   word-break: break-all;
 }
 
 .mx-container__entered {
-  padding: 1px 6px;
-  border-radius: 6px;
-  font-size: 0.66rem;
   color: var(--state-success, var(--good));
-  background: color-mix(in srgb, var(--state-success, var(--good)) 14%, transparent);
-}
-
-.mx-container__fields {
-  margin: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.mx-container__field {
-  display: flex;
-  gap: 8px;
-  align-items: baseline;
-}
-
-.mx-container__field dt {
-  flex: 0 0 64px;
-  font-size: 0.7rem;
-  color: var(--text-tertiary, var(--muted));
-}
-
-.mx-container__field dd {
-  margin: 0;
-  flex: 1 1 auto;
-  min-width: 0;
-  font-size: 0.72rem;
-  color: var(--text-secondary);
-  word-break: break-all;
-}
-
-.mx-container__mono {
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-weight: 500;
 }
 </style>
