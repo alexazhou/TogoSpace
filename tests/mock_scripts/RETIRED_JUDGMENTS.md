@@ -289,3 +289,33 @@ host 改完剧本文件后，容器内 bind mount 可能看到**旧内容**：�
 
 ⇒ 这两条判据（"卡住时如实超时"、"有未完成 job 时不得返回 idle"）**随 python mock 的队列一起退役**，
 交付说明里按「判据退役」显式记账（失去的保护：无法再用可控手段制造"在飞回合"来验证 wait_idle 不虚报 idle）。
+
+### 4) A3 定稿读数（容器 ta446b，同口径）
+
+**13 个文件逐个单跑（每个文件独立 STORAGE_ROOT，跑前清孤儿进程）**
+
+| # | 文件 | 读数 |
+|---|---|---|
+| 1 | `test_agent_controller/test_avatar_ref.py` | 11 passed (7.05s) |
+| 2 | `test_agent_controller/test.py` | 16 passed (14.91s) |
+| 3 | `test_config_api.py` | 5 passed (7.52s) |
+| 4 | `test_config_controller/test.py` | 1 passed (4.53s) |
+| 5 | `test_dept_controller/test.py` | 2 passed (5.04s) |
+| 6 | `test_role_template_controller/test.py` | 4 passed (4.60s) |
+| 7 | `test_room_controller/test_pin.py` | 7 passed (5.90s) |
+| 8 | `test_room_controller/test.py` | **2 failed / 17 passed** (50.16s) —— 仅剩 stuck 两条（404，见 §3） |
+| 9 | `test_room_convergence_504/test.py` | 4 passed (8.68s) |
+| 10 | `test_task_controller/test.py` | 8 passed (5.33s) |
+| 11 | `test_team_controller/test.py` | 10 passed (5.76s) |
+| 12 | `test_ws_controller/test.py` | 5 passed (8.47s) |
+| 13 | `tests/real/simple_chat/test_simple_chat.py` | 1 passed (3.21s) |
+
+合计 **91 passed / 2 failed**（19 个 `requires_mock_llm` 类全部有单文件读数；2 红即待退役的 stuck 两条）。
+
+**稳定性 40 跑（`tests/api/test_ws_controller/test.py`，整文件串行）**：**40/40 绿**。
+
+- mock 请求数 min/median/max = **3 / 7 / 9**（A0 是 37–39）；`matched_by` 全部 `default`（单一兜底轮，无 range 上界）；
+- 耗时 min/median/max = 7.91 / 8.62 / 13.68s（13.68s 是唯一一次慢轮，仍绿）；
+- `client_cancel` 32 次，均为用例结束关 WS 时在途请求被客户端取消，不是红。
+- 与 A2 的 40/40 的差别：A2 靠 `range: '0-1'` 限流（代价：复用房间第 3 轮起不回复，`room_convergence_504` 红），
+  A3 是语义修正（只看最后一条消息），同口径 40 跑仍 0 红，且收敛文件转绿。
