@@ -257,17 +257,17 @@ watch(() => props.agentId, () => void load());
   min-height: 0;
   overflow-y: auto;
   -webkit-overflow-scrolling: touch;
-  padding: 10px 14px 12px;
+  padding: 8px 12px 10px;
 }
 
 .mx-activity-list {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
 }
 
 .mx-activity :deep(.agent-activity-item) {
-  padding: 10px 12px;
+  padding: 8px 10px;
 }
 
 .mx-activity :deep(.agent-activity-item__row) {
