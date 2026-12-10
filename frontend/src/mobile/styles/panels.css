@@ -19,6 +19,7 @@
   --accent: var(--text-secondary);
   --accent-soft: rgba(127, 145, 164, 0.14);
   --muted: var(--text-secondary);
+  --text: var(--text-primary);
   --text-strong: var(--text-primary);
   --divider: var(--border-subtle);
   --panel-bg: var(--surface-panel);

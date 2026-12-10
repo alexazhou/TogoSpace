@@ -148,8 +148,8 @@ describe('Agent 活动卡片页', () => {
 
     expect(getAgentDetailMock).toHaveBeenCalledWith(AGENT_ID);
     expect(getAgentActivitiesPageMock).toHaveBeenCalledWith(AGENT_ID, { limit: 20 });
-    expect(wrapper.find('.mx-activity__title').text()).toBe('模型推理');
-    expect(wrapper.find('.mx-activity__state').text()).toBe('完成');
+    expect(wrapper.find('.agent-activity-item__title').text()).toBe('模型推理');
+    expect(wrapper.find('.agent-activity-item__state').attributes('data-status')).toBe('succeeded');
   });
 
   it('未点开的面板不发请求；点开后切回来不重复请求（懒挂载 + 保活）', async () => {

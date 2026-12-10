@@ -44,12 +44,10 @@ const failed = ref(false);
 const activeTab = ref<AgentCardTab>('activities');
 /** 已经打开过的面板（懒挂载 + 保活），用数组而不是 Set，模板里判断更直观。 */
 const visitedTabs = ref<AgentCardTab[]>(['activities']);
-const activityPanelRef = ref<{ handleBack?: () => boolean } | null>(null);
-const activityDetailTitle = ref('');
 const memoryPanelRef = ref<{ handleBack?: () => boolean } | null>(null);
 const memoryDetailOpen = ref(false);
 
-const subpageActive = computed(() => Boolean(activityDetailTitle.value) || memoryDetailOpen.value);
+const subpageActive = computed(() => memoryDetailOpen.value);
 
 const displayAgentName = computed(() => (agent.value ? displayName(agent.value) : ''));
 const avatarUrl = computed(() => (agent.value?.name ? getAgentAvatarUrl(agent.value.name) : ''));
@@ -91,9 +89,6 @@ async function load(): Promise<void> {
 }
 
 function goBack(): void {
-  if (activeTab.value === 'activities' && activityPanelRef.value?.handleBack?.()) {
-    return;
-  }
   if (activeTab.value === 'memories' && memoryPanelRef.value?.handleBack?.()) {
     return;
   }
@@ -119,11 +114,7 @@ watch(
       <img v-if="avatarUrl && !subpageActive" class="mx-agent-card__avatar" :src="avatarUrl" :alt="displayAgentName" width="36" height="36" />
       <div class="mx-page__title-block">
         <h1 class="mx-page__title mx-page__title--detail">
-          {{
-            activityDetailTitle
-              ? activityDetailTitle
-              : (memoryDetailOpen ? t('agent.memoryDetail') : (displayAgentName || t('agent.loadingInfo')))
-          }}
+          {{ memoryDetailOpen ? t('agent.memoryDetail') : (displayAgentName || t('agent.loadingInfo')) }}
         </h1>
         <p v-if="!subpageActive" class="mx-page__subtitle">
           <span v-for="(part, index) in subtitleParts" :key="part">
@@ -155,7 +146,7 @@ watch(
 
       <template v-else>
         <div v-show="activeTab === 'activities'" role="tabpanel">
-          <MobileAgentActivityPanel ref="activityPanelRef" :agent-id="agentId" @detail-change="activityDetailTitle = $event" />
+          <MobileAgentActivityPanel :agent-id="agentId" />
         </div>
         <div v-if="visitedTabs.includes('tasks')" v-show="activeTab === 'tasks'" role="tabpanel">
           <MobileAgentTaskPanel :agent-id="agentId" />

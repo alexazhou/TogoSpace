@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { ref } from 'vue';
 import { flushPromises, mount } from '@vue/test-utils';
 import MobileAgentActivityPanel from '../components/agent/MobileAgentActivityPanel.vue';
 import i18n from '../../i18n';
@@ -14,10 +15,16 @@ import type { AgentActivity } from '../../types';
 const AGENT_ID = 7;
 
 const getAgentActivitiesPageMock = vi.fn();
+const realtimeActivitiesRef = ref<AgentActivity[]>([]);
 
 vi.mock('../../api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api')>()),
   getAgentActivitiesPage: (...args: unknown[]) => getAgentActivitiesPageMock(...args),
+}));
+
+vi.mock('../../realtime/selectors', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../realtime/selectors')>()),
+  useAgentActivities: () => realtimeActivitiesRef,
 }));
 
 function activity(id: number): AgentActivity {
@@ -37,10 +44,21 @@ function activity(id: number): AgentActivity {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  realtimeActivitiesRef.value = [];
 });
 
 describe('运行活动面板', () => {
-  it('首屏取一页；has_more 为真时点「加载更多」带上 beforeId，并去重后追加', async () => {
+  it('首屏取一页；has_more 为真时滚动到哨兵自动带上 beforeId 加载，并去重后追加', async () => {
+    const callbacks: Array<(entries: Array<{ isIntersecting: boolean }>) => void> = [];
+    const disconnectMock = vi.fn();
+    vi.stubGlobal(
+      'IntersectionObserver',
+      vi.fn((cb: (entries: Array<{ isIntersecting: boolean }>) => void) => {
+        callbacks.push(cb);
+        return { observe: vi.fn(), disconnect: disconnectMock };
+      }),
+    );
+
     const first = Array.from({ length: 20 }, (_, index) => activity(100 + index));
     // 第二页故意把第一页最后一条（119）再发一次，模拟翻页边界重发
     const second = [activity(119), activity(80), activity(79)];
@@ -56,16 +74,18 @@ describe('运行活动面板', () => {
 
     expect(getAgentActivitiesPageMock).toHaveBeenNthCalledWith(1, AGENT_ID, { limit: 20 });
     expect(wrapper.findAll('.mx-activity')).toHaveLength(20);
+    expect(wrapper.find('.mx-activity-sentinel').exists()).toBe(true);
 
-    await wrapper.find('.mx-agent-panel__more').trigger('click');
+    callbacks[0]?.([{ isIntersecting: true }]);
     await flushPromises();
 
     // before_id 用的是「当前最后一条」的 id，不是第一页第一条
     expect(getAgentActivitiesPageMock).toHaveBeenNthCalledWith(2, AGENT_ID, { limit: 20, beforeId: 119 });
     // 20 + 2（去重掉重发的 119）
     expect(wrapper.findAll('.mx-activity')).toHaveLength(22);
-    // 没有更多了 ⇒ 按钮消失
-    expect(wrapper.find('.mx-agent-panel__more').exists()).toBe(false);
+    // 没有更多了 ⇒ 哨兵消失
+    expect(wrapper.find('.mx-activity-sentinel').exists()).toBe(false);
+    vi.unstubAllGlobals();
   });
 
   it('加载失败显示可读错误与重试按钮，重试会重新请求', async () => {
@@ -98,5 +118,31 @@ describe('运行活动面板', () => {
 
     expect(wrapper.text()).toContain('暂无活动记录。');
     expect(wrapper.find('.mx-agent-panel__retry').exists()).toBe(false);
+  });
+
+  it('实时推送的新活动与状态更新自动合并到列表顶部，且过滤 agent_state', async () => {
+    getAgentActivitiesPageMock.mockResolvedValue({
+      activities: [{ ...activity(10), status: 'started' }],
+      hasMore: false,
+    });
+
+    const wrapper = mount(MobileAgentActivityPanel, {
+      props: { agentId: AGENT_ID },
+      global: { plugins: [i18n] },
+    });
+    await flushPromises();
+    expect(wrapper.find('.mx-activity').attributes('data-status')).toBe('started');
+
+    realtimeActivitiesRef.value = [
+      { ...activity(10), status: 'succeeded' },
+      { ...activity(11), activity_type: 'llm_infer', status: 'started' },
+      { ...activity(12), activity_type: 'agent_state', status: 'succeeded' },
+    ];
+    await flushPromises();
+
+    const rows = wrapper.findAll('.mx-activity');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].attributes('data-type')).toBe('llm_infer');
+    expect(rows[1].attributes('data-status')).toBe('succeeded');
   });
 });
