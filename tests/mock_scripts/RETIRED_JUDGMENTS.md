@@ -144,3 +144,55 @@ docker exec ta446 bash -lc 'cd /work && TEAMAGENT_LLM_MOCK_BIN=/usr/local/bin/mo
   ⇒ 红是**产品侧时序**（窗口内没产出合格 status 帧），不是 mock 报错。
 - 基线口径说明：基线是**原文件 + python 驱动**（原文件取自 `44d5e5fb`，用一个 pytest 小插件把
   类属性 `mock_llm_driver` 强制回 `python`），不是"本分支文件 + python 驱动"——后者已删掉预置调用，不是同一对象。
+
+## 更新（2026-12-11 第二轮）：样本做厚、换序实验、A1 改用 capture
+
+### 1) B 步：样本做厚（默认序，整文件串行，同容器同命令）
+
+| 组合 | 样本 | 红 |
+|---|---|---|
+| 基线：`44d5e5fb` 原文件 + python 驱动 | **35 跑** | **0** |
+| 本分支 + go（原剧本 A0） | **78 跑** | **9**（≈11.5%） |
+
+红的用例恒为 `test_ws_room_status_contains_current_turn_agent_id`（该文件第 3 个用例），形态恒为 8s 窗口 `TimeoutError`。
+
+### 2) 换序实验：「序列依赖」假设成立
+
+把上面那条用例移到文件最前（20 跑）：
+
+- **15 绿 / 5 红**，5 次红**全部**是当时位于第 3 位的 `test_ws_agent_status_contains_real_team_id`；
+- 原"必红"的用例挪到第 1 位后 **0/20 红**。
+
+⇒ 红**跟着序位走，不跟用例走**。A0 的 78 跑里 9 次红也全部落在第 3 位，与换序结果一致。
+
+### 3) 红轮证据（WS 全帧 + mock 日志，`/tmp/b2/go`、`/tmp/b3/order`）
+
+- **A0 默认序红轮**：8.2s 窗口内 341–365 帧，`general`（room 1）**自我繁殖**——`sender=1` 每 ~0.23s
+  插一条 `Mock LLM 在 general 的回复`，seq 从 4 涨到 36 不停；被测房间 **0 条** `room_status`；
+  mock 侧 37–39 次请求全部 `matched_by=default`、**0 个 4xx、0 个 `round_not_found`**。
+- **换序红轮（第 3 位是 agent_status）**：窗口内只有 1 帧（自己的 POST），`agent_activity=0`，
+  整跑 mock 只有 4–6 次请求 ⇒ 那一轮 agent 根本没被调度。
+- **根因（可指认）**：剧本 `when: regex 'sender: (OPERATOR|操作者)'` 会**永久命中历史里的 Operator 消息**，
+  于是 general 的回复一轮接一轮（直到 `max_rounds`），调度被占满时其它房间排不上；
+  python mock 是"有限条预置、耗尽即停"，故无此现象。
+  ⇒ 红的性质是**剧本语义 + 驱动表达力**，不是产品侧报错（更正第一轮"产品侧时序"的说法）。
+
+### 4) A1：动态房名改用 `input.capture`（按 PM 口径，只改这一个变量）
+
+- 兜底轮加 `input.capture`：`regex: '(turn_status_[0-9a-f]{8})'` → `name: room`；
+  动态房名分支从"只结束不发送"改为 `send_chat_msg(room_name: {var: room, default: general})` + `finish_action`。
+- 真实用例实跑核对：诊断里 `vars={"room": "turn_status_230b540a"}`（正是该用例的房名）⇒ capture 抓对人。
+- 同口径 **25 跑 → 23 绿 / 2 红**（A0 为 22/25）。两次红仍在第 3 位、形态与 A0 相同
+  （general 34–36 条自我繁殖、本房间 0 条 `room_status`）。
+- ⇒ **A1 对该红无可辨识改善**（2/25 vs 3/25 属噪音），与根因一致：抢占调度的是 general 的无界循环，
+  不是"动态房名回不了家"。A1 保留（能力确有进步、红率未变差）。
+
+### 5) 待办（未做，等 PM 拍）
+
+**A2 候选**：用 `range` 给回复设上界（`range: '0-1'` 回复 + `default: true` 只 `finish_action`），
+复刻 python"有限预置"语义，再同口径 25 跑。这是唯一与已定位根因直接对应的改法。
+
+### 6) 踩坑记录
+
+host 改完剧本文件后，容器内 bind mount 可能看到**旧内容**：第一次 `validate` 报了假的
+`expected must not be null`，用 md5 复核两份文件一致后重跑即通过。⇒ **每次跑前先核 md5**。

@@ -21,6 +21,14 @@ config:
 rounds:
   # 兜底轮：所有 output_count 都命中它（诊断里 matched_by=default）。
   - default: true
+    # 从请求体里抓本次动态房名（`turn_status_<8hex>`）：go 不再只能"枚举"房名。
+    # 抓取在 input.assert 之后、每次命中都执行；`{var: room}` 只能整体替换某个字段的值。
+    # 正则只认 `turn_status_[0-9a-f]{8}`，不含引号（值里带 `"` 会打断 arguments 的 JSON）。
+    input:
+      capture:
+        - name: room
+          key: request.body
+          regex: '(turn_status_[0-9a-f]{8})'
     outputs:
       - when:
           - name: room_alice_private
@@ -58,16 +66,20 @@ rounds:
             duration: 50ms
           - op: send
           - op: end
-      # 动态房名（每次唯一，go 无法抽子串）⇒ 只结束行动，**不制造"投错房间"的假回复**
+      # 动态房名（每次唯一）：用 input.capture 抓回来，回**它自己**的房间（不再"只结束不发送"）
       - when:
-          - name: dynamic_room_unsupported
+          - name: dynamic_room
             key: request.body
             op: regex
             expected: 'turn_status_[0-9a-f]{8}'
         tool_calls:
+          - name: send_chat_msg
+            arguments:
+              room_name: {var: room, default: general}
+              msg: "Mock LLM 在动态房间的回复"
           - name: finish_action
             arguments:
-              confirm_no_need_talk: true
+              confirm_no_need_talk: false
         steps:
           - op: wait
             duration: 50ms

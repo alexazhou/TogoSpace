@@ -21,11 +21,14 @@
    422 `mock_round_not_found`」不再出现。仍**不支持 YAML anchor**（`scripts must be self-contained`）。
    - 原来的 25 份副本是同一份 round 的字面复制（去重后只有 1 种块），语义完全等价；
    - 需要「前 N 轮专门剧本、之后兜底」时用 `range: 0-(N-1)` + `default: true`（二者不能同写一条）。
-2. **房间名固定 `general` / 固定三个房名**：动态房名（`turn_status_<uuid>`、`new_room_<ts>`）
-   在本原型里仍只"结束不发送"。服务端的 `input.capture` + `{var: …}` 已经**实测可用**
-   （2026-12-11，宿主 darwin-arm64 与容器 linux-arm64 两个产物各验一遍：动态房名能被抓回并回填到
-   `tool_calls[].arguments.room_name`），只是 `api.yaml` 尚未改用它——属下一步改造。
-   注意变量是**原文替换**进 `arguments` 的字符串：值里含 `"` 会把 JSON 打断，正则要排除引号。
+2. ~~**房间名固定 `general` / 固定三个房名**~~ **已解决（2026-12-11）**：动态房名改用
+   `input.capture` 抓回（正则 `(turn_status_[0-9a-f]{8})`），动态房名分支回**它自己**的房间。
+   真实用例跑的诊断里可核对：`vars={"room": "turn_status_230b540a"}`。
+   注意变量是**原文替换**进 `arguments` 的字符串：值里含 `"` 会把 JSON 打断，正则须排除引号。
+3. **`general` 可能无界自我繁殖（未解决）**：`when: regex 'sender: (OPERATOR|操作者)'` 会永久命中
+   历史里的 Operator 消息，于是 general 里的回复会一轮接一轮（最多到 `max_rounds`），
+   调度被占满时其它房间的用例会等不到自己的帧。python mock 的"有限预置、耗尽即停"没有这个问题。
+   候选改法：用 `range` 给回复设上界（`range: '0-1'` 回复 + `default: true` 只 `finish_action`）。
 
 ## 剧本维护
 
