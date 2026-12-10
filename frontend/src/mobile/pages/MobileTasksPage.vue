@@ -8,6 +8,8 @@ import { useTeamAgents } from '../../realtime/selectors';
 import { displayName } from '../../utils';
 import type { AgentTask } from '../../types';
 import { useMobileRuntime } from '../composables/useMobileRuntime';
+import { usePullToRefresh } from '../composables/usePullToRefresh';
+import MobilePullRefresh from '../components/MobilePullRefresh.vue';
 import MobileThemeButton from '../components/MobileThemeButton.vue';
 import MobileTaskDetailPanel from '../components/tasks/MobileTaskDetailPanel.vue';
 import MobileTaskRow from '../components/tasks/MobileTaskRow.vue';
@@ -168,6 +170,16 @@ async function loadDetail(id: number): Promise<void> {
   }
 }
 
+/**
+ * 下拉刷新（#523）：触发的是页面既有的 `load`（同一份 `getTeamTasks` + 重置分批游标），
+ * 不新造接口；失败重试按钮与筛选 chip 一条都不动。
+ */
+const { containerRef, distance, armed, refreshing, threshold } = usePullToRefresh({
+  onRefresh: load,
+  threshold: 64,
+  maxPull: 96,
+});
+
 onMounted(load);
 
 watch(teamId, () => {
@@ -302,7 +314,13 @@ function selectFilter(filter: TaskFilter): void {
       </div>
     </header>
 
-    <div class="mx-page__body">
+    <div ref="containerRef" class="mx-page__body">
+      <MobilePullRefresh
+        :distance="distance"
+        :armed="armed"
+        :refreshing="refreshing"
+        :threshold="threshold"
+      />
       <p v-if="loading" class="mx-hint">{{ t('console.loadingTasks') }}</p>
       <template v-else-if="failed">
         <p class="mx-hint mx-hint--error">{{ t('console.tasksLoadFailed') }}</p>
