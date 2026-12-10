@@ -22,7 +22,12 @@
   --text-strong: var(--text-primary);
   --divider: var(--border-subtle);
   --panel-bg: var(--surface-panel);
+  --surface-soft: var(--surface-panel-muted);
   --panel-border: var(--border-subtle);
+  --panel-border-strong: var(--border-strong);
+  --good: var(--state-success);
+  --danger: var(--state-danger);
+  --scrollbar-thumb: var(--border-strong);
   --focus-border: var(--interactive-focus-border);
 }
 

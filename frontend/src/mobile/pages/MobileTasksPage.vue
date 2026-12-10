@@ -464,23 +464,27 @@ function selectFilter(filter: TaskFilter): void {
 }
 
 .mx-tasks__group {
-  margin-bottom: 18px;
+  margin: 14px 14px 0;
 }
 
 .mx-tasks__group-title {
   margin: 0 0 6px;
-  padding: 0 16px;
+  padding: 0 4px;
   color: var(--text-tertiary);
-  font-size: 0.74rem;
+  font-size: 0.76rem;
   font-weight: 600;
   letter-spacing: 0.02em;
 }
 
-/* 通栏行自己带 1px 分割线，列表去掉默认样式与左右留白（设计稿的「无卡片」语言）。 */
+/* iOS Inset Grouped 列表卡片 */
 .mx-tasks {
   margin: 0;
   padding: 0;
   list-style: none;
+  border-radius: 14px;
+  background: var(--surface-panel);
+  border: 1px solid var(--panel-border, var(--border-subtle));
+  overflow: hidden;
 }
 
 .mx-tasks__more,

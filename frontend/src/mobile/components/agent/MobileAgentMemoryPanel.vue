@@ -132,15 +132,13 @@ watch(() => props.agentId, () => void load());
         >
           <button type="button" class="mx-menu-row mx-mem-row" @click="selectedMemory = memory">
             <span class="mx-menu-row__main">
-              <span class="mx-menu-row__label">
-                <span v-if="memoryStarMark(memory.star_level)" class="mx-memory__star">{{ memoryStarMark(memory.star_level) }}</span>
-                {{ memory.title }}
-              </span>
+              <span class="mx-menu-row__label">{{ memory.title }}</span>
               <span class="mx-menu-row__sub mx-memory__sub">
                 {{ memory.summary || updatedLabel(memory) }}
               </span>
             </span>
             <span class="mx-menu-row__right">
+              <span v-if="memoryStarMark(memory.star_level)" class="mx-memory__star">{{ memoryStarMark(memory.star_level) }}</span>
               <span v-if="memory.status === 'archived'" class="mx-memory__archived">{{ t('agent.memoryArchived') }}</span>
               <span class="mx-menu-row__chevron" aria-hidden="true">›</span>
             </span>

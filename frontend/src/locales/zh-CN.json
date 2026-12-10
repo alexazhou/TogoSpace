@@ -192,6 +192,7 @@
     "activityReasoningLabel": "思考内容",
     "activityDetailLabel": "详细内容",
     "activityErrorLabel": "错误信息",
+    "taskPriorityLabel": "优先级",
     "taskFilterAll": "全部任务",
     "taskFilterOpen": "在办",
     "taskFilterDone": "已完成",

@@ -131,6 +131,7 @@ const modelsPanelRef = ref<{ handleBack?: () => boolean } | null>(null);
 const thirdPartyPanelRef = ref<{ handleBack?: () => boolean } | null>(null);
 const mcpPanelRef = ref<{ handleBack?: () => boolean } | null>(null);
 const rolesPanelRef = ref<{ handleBack?: () => boolean } | null>(null);
+const skillsPanelRef = ref<{ handleBack?: () => boolean } | null>(null);
 const teamsPanelRef = ref<{ handleBack?: () => boolean } | null>(null);
 
 const effectivePanelTitle = computed(() => subPanelTitle.value || panelTitle.value);
@@ -156,6 +157,9 @@ function handleTopBack(): void {
     return;
   }
   if (panel.value === 'roles' && rolesPanelRef.value?.handleBack?.()) {
+    return;
+  }
+  if (panel.value === 'skills' && skillsPanelRef.value?.handleBack?.()) {
     return;
   }
   if (panel.value === 'teams' && teamsPanelRef.value?.handleBack?.()) {
@@ -582,7 +586,7 @@ onMounted(async () => {
       </template>
 
       <template v-else-if="panel === 'skills'">
-        <SkillsPanel />
+        <SkillsPanel ref="skillsPanelRef" @subpage-title="subPanelTitle = $event" />
       </template>
 
       <template v-else-if="panel === 'resources'">

@@ -192,6 +192,7 @@
     "activityReasoningLabel": "Reasoning",
     "activityDetailLabel": "Details",
     "activityErrorLabel": "Error",
+    "taskPriorityLabel": "Priority",
     "taskFilterAll": "All",
     "taskFilterOpen": "Open",
     "taskFilterDone": "Done",
