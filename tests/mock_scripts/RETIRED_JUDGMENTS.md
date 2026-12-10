@@ -89,3 +89,51 @@ docker exec ta446 bash -lc 'cd /work && TEAMAGENT_LLM_MOCK_BIN=/usr/local/bin/mo
   本剧本选择显式兜底，因此不再触发。
 
 复核方式（容器内、新版二进制）：`output_count = 0..30` 连打 31 次，**全部 200**。
+
+---
+
+## 更新（2026-12-11）：换二进制到 CI 产物 run `47619767488` + 三步读数
+
+### 1) 产物
+
+- run `47619767488`（head `b3b80181`，2026-12-06，conclusion `success`），四平台产物齐全、未过期；
+- 容器内实际用的是 `mock-server-linux-arm64`：sha256 `bc22f1e44477c491331a43bf14f8c74aa2cab26fa72f683d2c3ae1a20ba0996f`，9,552,727 B；
+- `tests/go_mock.py`（`_PINNED_RUN_ID`）、`.github/workflows/test.yml`（`MOCK_SERVER_RUN_ID`）、
+  `tests/real/simple_chat/mock/README.md` 的 run id 同步改到 `47619767488`。
+  换的理由不是"最新"，是旧 pin `46288104703` **早于 mock 仓的 linux/arm64 矩阵项**，arm64 容器只能走 QEMU 模拟。
+
+### 2) 新能力实测（不是"改了字符串"，是实跑）
+
+同一份最小剧本（`range: 0` + `default: true` + `input.capture`）在宿主 `darwin-arm64` 与容器 `linux-arm64`
+两个产物上各跑一遍，读数一致：
+
+| 请求 | 载荷 | 结果 |
+|---|---|---|
+| 1 | body 含 `"roomName": "turn_status_ab12cd34"`、`"sessionId": "s-7f3a"` | `arguments={"room_name":"turn_status_ab12cd34","session_id":"s-7f3a"}`；诊断 `matched_by=range`、`vars={"room":…,"room_pair":…,"session":…}` |
+| 2 | 5 个 assistant 输出（`output_count=5`） | 命中 `default: true` 兜底轮，`matched_by=default` |
+| 3 | 无房名/会话字段 | 用**使用处**的 default：`{"room_name":"general","session_id":"unknown"}` |
+
+- `validate`：合法剧本 `ok: 1 scripts`；`vars` 数量与捕获组不符（1 组配 2 个名字）→
+  `regex "roomName: (\S+)" has 1 capture groups but vars lists 2 names`，退出码 1 ⇒ 加载期校验真的在跑。
+- **必须知道的边界**：变量是**原文替换**进 `arguments` 的 JSON 字符串，值里含 `"` 会把 JSON 打断
+  （实测用 `(\S+)` 抓到 `s-7f3a"}]}` 时，返回的 `arguments` 不是合法 JSON）。
+  抓引号内的值要用排除引号的正则（如 `"([^"]+)"`）。
+- ⇒ **第 5 条（动态房名）不再是"无替代"**：`input.capture` + `{var: …}` 能把任意房名抓回来回填 `room_name`。
+  本原型 `api.yaml` 尚未改用（属下一步，不在本轮三步内）。
+
+### 3) 稳定性（同容器、同命令、串行 `-p no:cacheprovider`）
+
+容器 `ta446b`（镜像 `ta446base:py311`，`uname -m`=aarch64，pytest 9.0.3），worktree 挂载到 `/work`，
+每跑新建 `STORAGE_ROOT`。命令对象都是 `tests/api/test_ws_controller/test.py`（5 用例）。
+
+| 组合 | 驱动/文件 | 10 跑读数 |
+|---|---|---|
+| 基线 | **原文件**（`git show 44d5e5fb:…`）+ **python 驱动** | **10/10 绿**（8.31–9.18s） |
+| 本分支 | 同文件 + **go 驱动** | **8/10**（红 2 次，均为 `test_ws_room_status_contains_current_turn_agent_id`，`TimeoutError`，16.6s） |
+| 本分支 | 同文件 + go 驱动，**只跑**那条红用例 | **10/10 绿** |
+
+- 紧接着复跑整文件 6 次 → **6/6 绿**：红不是每次都出现。当前样本 **16 跑 2 红**，量不足以定率，
+  但足以定性：**红出现在"整文件按序跑"，单跑不红** ⇒ 类内序列/时序依赖，
+  不是该用例本身不稳（对应第 4 条"按房间预置 4 条 finish"被移除后，前序用例烘热状态不再被预置量钉住）。
+- 基线口径说明：基线是**原文件 + python 驱动**（原文件取自 `44d5e5fb`，用一个 pytest 小插件把
+  类属性 `mock_llm_driver` 强制回 `python`），不是"本分支文件 + python 驱动"——后者已删掉预置调用，不是同一对象。
