@@ -5,12 +5,18 @@ import { getAgentActivitiesPage } from '../../../api';
 import type { AgentActivity } from '../../../types';
 import {
   activityTitle,
+  buildActivityView,
   computeToolName,
   displayToolName,
   formatActivityTime,
   formatDuration,
+  getActivityToolArguments,
+  getActivityToolCommand,
+  resolveTaskRoomNameFromRooms,
   shouldShowToolName,
+  type Translate,
 } from '../../../components/agent/activity/activityViewModel';
+import { getTeamRooms } from '../../../realtime/runtimeStore';
 import SettingsSection from '../settings/SettingsSection.vue';
 import { activityErrorText, activityStateLabelKey, agentCardTabLabelKey, hasMoreActivities } from './agentCardView';
 
@@ -26,6 +32,10 @@ import { activityErrorText, activityStateLabelKey, agentCardTabLabelKey, hasMore
  */
 const props = defineProps<{ agentId: number }>();
 
+const emit = defineEmits<{
+  detailChange: [title: string];
+}>();
+
 const { t } = useI18n();
 
 /** 与 PC `AgentActivityPanel` 的 ACTIVITY_PAGE_SIZE 同量级：一屏 20 条，翻页用 before_id。 */
@@ -36,6 +46,128 @@ const loading = ref(false);
 const loadingMore = ref(false);
 const failed = ref(false);
 const hasMore = ref(false);
+const selectedActivity = ref<AgentActivity | null>(null);
+
+function activityPreviewOf(activity: AgentActivity, view: ReturnType<typeof buildActivityView>): string {
+  if (view.reasoningContent) {
+    return view.reasoningContent;
+  }
+  if (view.sendChatMsgContent) {
+    return view.sendChatMsgContent;
+  }
+  if (activity.activity_type === 'chat_reply' && activity.detail?.trim()) {
+    return activity.detail.trim();
+  }
+  if (view.receivedMessages.length) {
+    const first = view.receivedMessages[0];
+    return first.sender ? `${first.sender}: ${first.content}` : first.content;
+  }
+  if (view.executeBashDescription) {
+    return view.executeBashDescription;
+  }
+  const cmd = getActivityToolCommand(activity);
+  if (cmd) {
+    return cmd;
+  }
+  if (view.toolArguments) {
+    return view.toolArguments;
+  }
+  if (view.model) {
+    return view.model;
+  }
+  if (view.summary && view.summary !== titleOf(activity)) {
+    return view.summary;
+  }
+  return '';
+}
+
+const activityRows = computed(() =>
+  activities.value.map((activity) => {
+    const view = buildActivityView({
+      activity,
+      t: t as unknown as Translate,
+      resolveTaskRoomName: (teamId, taskRoomId) =>
+        resolveTaskRoomNameFromRooms(getTeamRooms(teamId), taskRoomId),
+    });
+    return {
+      activity,
+      view,
+      preview: activityPreviewOf(activity, view),
+    };
+  }),
+);
+
+const selectedView = computed(() => {
+  if (!selectedActivity.value) {
+    return null;
+  }
+  return buildActivityView({
+    activity: selectedActivity.value,
+    t: t as unknown as Translate,
+    resolveTaskRoomName: (teamId, taskRoomId) =>
+      resolveTaskRoomNameFromRooms(getTeamRooms(teamId), taskRoomId),
+  });
+});
+
+const selectedFullArgs = computed(() => {
+  if (!selectedActivity.value) {
+    return '';
+  }
+  const toolName = computeToolName(selectedActivity.value);
+  return getActivityToolArguments(t as unknown as Translate, selectedActivity.value, toolName);
+});
+
+const selectedToolCommand = computed(() =>
+  selectedActivity.value ? getActivityToolCommand(selectedActivity.value) : '',
+);
+
+const selectedErrorText = computed(() =>
+  selectedActivity.value ? activityErrorText(selectedActivity.value) : '',
+);
+
+const selectedChatText = computed(() => {
+  if (!selectedActivity.value || !selectedView.value) {
+    return '';
+  }
+  if (selectedView.value.sendChatMsgContent) {
+    return selectedView.value.sendChatMsgContent;
+  }
+  if (selectedActivity.value.activity_type === 'chat_reply') {
+    return selectedActivity.value.detail?.trim() || '';
+  }
+  return '';
+});
+
+const hasSpecializedContent = computed(() => {
+  if (!selectedView.value) {
+    return false;
+  }
+  return Boolean(
+    selectedView.value.reasoningContent ||
+      selectedToolCommand.value ||
+      selectedView.value.executeBashDescription ||
+      selectedFullArgs.value ||
+      selectedView.value.stdout ||
+      selectedView.value.stderr ||
+      (selectedView.value.expandedToolResult && selectedView.value.toolResult) ||
+      selectedChatText.value ||
+      selectedView.value.receivedMessages.length,
+  );
+});
+
+watch(selectedView, (view) => {
+  emit('detailChange', view ? view.title || t('agent.activityDetail') : '');
+});
+
+function handleBack(): boolean {
+  if (selectedActivity.value) {
+    selectedActivity.value = null;
+    return true;
+  }
+  return false;
+}
+
+defineExpose({ handleBack });
 
 const canLoadMore = computed(() => hasMoreActivities(hasMore.value, activities.value.length));
 
@@ -67,6 +199,7 @@ async function load(): Promise<void> {
   failed.value = false;
   activities.value = [];
   hasMore.value = false;
+  selectedActivity.value = null;
   try {
     const page = await getAgentActivitiesPage(props.agentId, { limit: PAGE_SIZE });
     activities.value = page.activities;
@@ -116,29 +249,127 @@ watch(() => props.agentId, () => void load());
     </SettingsSection>
     <p v-else-if="activities.length === 0" class="mx-hint">{{ t('agent.noActivities') }}</p>
 
+    <!-- 活动详情子页（点击列表行 › 推入） -->
+    <template v-else-if="selectedActivity && selectedView">
+      <SettingsSection :title="t('agent.activityDetail')">
+        <div class="mx-kv-row">
+          <span class="mx-kv-row__label">{{ t('agent.activityStatusLabel') }}</span>
+          <span class="mx-kv-row__value mx-activity__state" :data-status="selectedActivity.status">
+            {{ t(activityStateLabelKey(selectedActivity.status)) }}
+          </span>
+        </div>
+        <div v-if="selectedView.startedAtText" class="mx-kv-row">
+          <span class="mx-kv-row__label">{{ t('agent.activityTimeLabel') }}</span>
+          <span class="mx-kv-row__value">{{ selectedView.startedAtText }}</span>
+        </div>
+        <div v-if="selectedView.durationText" class="mx-kv-row">
+          <span class="mx-kv-row__label">{{ t('agent.activityDurationLabel') }}</span>
+          <span class="mx-kv-row__value">{{ selectedView.durationText }}</span>
+        </div>
+        <div v-if="selectedView.showToolName && selectedView.displayToolName" class="mx-kv-row">
+          <span class="mx-kv-row__label">{{ t('agent.activityToolLabel') }}</span>
+          <span class="mx-kv-row__value">{{ selectedView.displayToolName }}</span>
+        </div>
+        <div v-if="selectedView.model" class="mx-kv-row">
+          <span class="mx-kv-row__label">{{ t('agent.activityModelLabel') }}</span>
+          <span class="mx-kv-row__value mx-act-mono">{{ selectedView.model }}</span>
+        </div>
+        <div v-if="selectedView.execEnvBadge" class="mx-kv-row">
+          <span class="mx-kv-row__label">{{ t('agent.execEnv.label') }}</span>
+          <span class="mx-kv-row__value">{{ selectedView.execEnvBadge }}</span>
+        </div>
+        <div v-if="selectedView.exitCode" class="mx-kv-row">
+          <span class="mx-kv-row__label">Exit</span>
+          <span class="mx-kv-row__value mx-act-mono">{{ selectedView.exitCode }}</span>
+        </div>
+      </SettingsSection>
+
+      <SettingsSection
+        v-if="selectedErrorText || selectedView.retryErrorText || selectedView.retryText"
+        :title="t('agent.activityErrorLabel')"
+      >
+        <p v-if="selectedErrorText" class="mx-act-block mx-act-block--error">{{ selectedErrorText }}</p>
+        <p v-if="selectedView.retryText" class="mx-act-block">{{ selectedView.retryText }}</p>
+        <p v-if="selectedView.retryErrorText" class="mx-act-block mx-act-block--error">{{ selectedView.retryErrorText }}</p>
+      </SettingsSection>
+
+      <SettingsSection v-if="selectedView.reasoningContent" :title="t('agent.activityReasoningLabel')">
+        <p class="mx-act-block">{{ selectedView.reasoningContent }}</p>
+      </SettingsSection>
+
+      <SettingsSection
+        v-if="selectedView.executeBashDescription || selectedToolCommand || selectedFullArgs"
+        :title="t('agent.activityCommandLabel')"
+      >
+        <p v-if="selectedView.executeBashDescription" class="mx-act-block">{{ selectedView.executeBashDescription }}</p>
+        <pre v-if="selectedToolCommand" class="mx-act-pre">{{ selectedToolCommand }}</pre>
+        <pre v-else-if="selectedFullArgs" class="mx-act-pre">{{ selectedFullArgs }}</pre>
+      </SettingsSection>
+
+      <SettingsSection v-if="selectedView.stdout || selectedView.stderr" :title="t('agent.activityOutputLabel')">
+        <pre v-if="selectedView.stdout" class="mx-act-pre">{{ selectedView.stdout }}</pre>
+        <pre v-if="selectedView.stderr" class="mx-act-pre mx-act-block--error">{{ selectedView.stderr }}</pre>
+      </SettingsSection>
+
+      <SettingsSection
+        v-else-if="selectedView.expandedToolResult && selectedView.toolResult"
+        :title="t('agent.activityResultLabel')"
+      >
+        <pre class="mx-act-pre">{{ selectedView.toolResult }}</pre>
+      </SettingsSection>
+
+      <SettingsSection
+        v-if="selectedChatText"
+        :title="selectedView.sendMessagePrefix || selectedView.title"
+      >
+        <p class="mx-act-block">{{ selectedChatText }}</p>
+      </SettingsSection>
+
+      <SettingsSection v-if="selectedView.receivedMessages.length" :title="selectedView.title">
+        <div v-for="(msg, idx) in selectedView.receivedMessages" :key="idx" class="mx-act-msg">
+          <p class="mx-act-msg__sender">{{ msg.sender }}</p>
+          <p class="mx-act-msg__body">{{ msg.content }}</p>
+        </div>
+      </SettingsSection>
+
+      <SettingsSection
+        v-if="!hasSpecializedContent && selectedActivity.detail"
+        :title="t('agent.activityDetailLabel')"
+      >
+        <p class="mx-act-block">{{ selectedActivity.detail }}</p>
+      </SettingsSection>
+    </template>
+
+    <!-- 活动列表（iOS Disclosure Rows） -->
     <SettingsSection v-else :title="t(agentCardTabLabelKey('activities'))">
       <ul class="mx-agent-panel__list">
         <li
-          v-for="activity in activities"
-          :key="activity.id"
+          v-for="row in activityRows"
+          :key="row.activity.id"
           class="mx-activity"
-          :data-status="activity.status"
-          :data-type="activity.activity_type"
+          :data-status="row.activity.status"
+          :data-type="row.activity.activity_type"
         >
-          <div class="mx-activity__main">
-            <p class="mx-activity__title">{{ titleOf(activity) }}</p>
-            <p v-if="toolNameOf(activity)" class="mx-activity__tool">{{ toolNameOf(activity) }}</p>
-            <p v-if="activityErrorText(activity)" class="mx-activity__error">
-              {{ activityErrorText(activity) }}
-            </p>
-            <p class="mx-activity__meta">
-              <time v-if="timeOf(activity)" :datetime="activity.started_at ?? undefined">{{ timeOf(activity) }}</time>
-              <span v-if="durationOf(activity)" class="mx-activity__duration">{{ durationOf(activity) }}</span>
-            </p>
-          </div>
-          <span class="mx-activity__state" :data-status="activity.status">
-            {{ t(activityStateLabelKey(activity.status)) }}
-          </span>
+          <button type="button" class="mx-menu-row mx-act-row" @click="selectedActivity = row.activity">
+            <span class="mx-menu-row__main">
+              <span class="mx-menu-row__label mx-activity__title">{{ row.view.title }}</span>
+              <span v-if="toolNameOf(row.activity)" class="mx-menu-row__sub mx-activity__tool">{{ toolNameOf(row.activity) }}</span>
+              <span v-if="row.preview" class="mx-menu-row__sub mx-act-preview">{{ row.preview }}</span>
+              <span v-if="activityErrorText(row.activity)" class="mx-menu-row__sub mx-activity__error">
+                {{ activityErrorText(row.activity) }}
+              </span>
+              <span class="mx-menu-row__sub mx-activity__meta">
+                <time v-if="timeOf(row.activity)" :datetime="row.activity.started_at ?? undefined">{{ timeOf(row.activity) }}</time>
+                <span v-if="durationOf(row.activity)" class="mx-activity__duration">{{ durationOf(row.activity) }}</span>
+              </span>
+            </span>
+            <span class="mx-menu-row__right">
+              <span class="mx-activity__state" :data-status="row.activity.status">
+                {{ t(activityStateLabelKey(row.activity.status)) }}
+              </span>
+              <span class="mx-menu-row__chevron" aria-hidden="true">›</span>
+            </span>
+          </button>
         </li>
       </ul>
 
@@ -169,16 +400,93 @@ watch(() => props.agentId, () => void load());
 }
 
 .mx-activity {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 14px;
   border-top: 1px solid var(--border-subtle);
 }
 
 .mx-activity:first-child {
   border-top: 0;
+}
+
+.mx-act-row {
+  padding-right: 14px;
+}
+
+.mx-act-preview {
+  color: var(--text-secondary);
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  word-break: break-word;
+}
+
+.mx-act-mono {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.84rem;
+}
+
+.mx-act-block {
+  margin: 0;
+  padding: 12px 14px;
+  font-size: 0.9rem;
+  line-height: 1.55;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.mx-act-block:first-child {
+  border-top: 0;
+}
+
+.mx-act-block--error {
+  color: var(--state-danger, var(--danger));
+}
+
+.mx-act-pre {
+  margin: 0;
+  padding: 12px 14px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.82rem;
+  line-height: 1.5;
+  color: var(--text-secondary);
+  white-space: pre-wrap;
+  word-break: break-word;
+  overflow-x: auto;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.mx-act-pre:first-child {
+  border-top: 0;
+}
+
+.mx-act-msg {
+  padding: 10px 14px;
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.mx-act-msg:first-child {
+  border-top: 0;
+}
+
+.mx-act-msg__sender {
+  margin: 0;
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--text-secondary);
+}
+
+.mx-act-msg__body {
+  margin: 0;
+  font-size: 0.88rem;
+  line-height: 1.5;
+  color: var(--text-primary);
+  white-space: pre-wrap;
+  word-break: break-word;
 }
 
 .mx-activity__state {
