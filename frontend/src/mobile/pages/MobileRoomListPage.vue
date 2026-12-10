@@ -13,7 +13,7 @@ import { useLocalStorageState } from '../../composables/useLocalStorageState';
 import { useTeamAgents, useTeamRooms } from '../../realtime/selectors';
 import { loadTeamRooms } from '../../realtime/runtimeActions';
 import { sortRoomsForSidebar } from '../../realtime/roomOrdering';
-import { i18nText } from '../../utils';
+import { displayName, i18nText } from '../../utils';
 import { teams } from '../../teamStore';
 import type { RoomState } from '../../types';
 
@@ -118,6 +118,16 @@ const { containerRef, distance, armed, refreshing, threshold } = usePullToRefres
 
 const teamAgents = computed(() => agents.value.filter((agent) => typeof agent.id === 'number' && agent.id > 0));
 
+const activeAgents = computed(() =>
+  agents.value.filter(
+    (agent) =>
+      !agent.special
+      && String(agent.employ_status ?? '').toUpperCase() !== 'OFF_BOARD'
+      && agent.status === 'active',
+  ),
+);
+const activeAgentNames = computed(() => activeAgents.value.map((agent) => displayName(agent)));
+
 function openRoom(room: RoomState): void {
   markRoomOpened(room.room_id);
   void router.push({ name: 'mobile-chat', params: { roomId: String(room.room_id) } });
@@ -158,6 +168,8 @@ function rowActive(room: RoomState): boolean {
       show-agent-chat-filter
       :show-agent-chats="showAgentChats"
       :hidden-agent-chat-count="hiddenAgentChatCount"
+      :active-agent-count="activeAgents.length"
+      :active-agent-names="activeAgentNames"
       @switch-team="onTeamSwitch"
       @new-room="sheetOpen = true"
       @toggle-agent-chats="toggleAgentChats"

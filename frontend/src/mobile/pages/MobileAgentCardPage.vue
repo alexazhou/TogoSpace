@@ -46,8 +46,10 @@ const activeTab = ref<AgentCardTab>('activities');
 const visitedTabs = ref<AgentCardTab[]>(['activities']);
 const memoryPanelRef = ref<{ handleBack?: () => boolean } | null>(null);
 const memoryDetailOpen = ref(false);
+const propsPanelRef = ref<{ handleBack?: () => boolean } | null>(null);
+const propsDetailTitle = ref('');
 
-const subpageActive = computed(() => memoryDetailOpen.value);
+const subpageActive = computed(() => memoryDetailOpen.value || Boolean(propsDetailTitle.value));
 
 const displayAgentName = computed(() => (agent.value ? displayName(agent.value) : ''));
 const avatarUrl = computed(() => (agent.value?.name ? getAgentAvatarUrl(agent.value.name) : ''));
@@ -92,6 +94,9 @@ function goBack(): void {
   if (activeTab.value === 'memories' && memoryPanelRef.value?.handleBack?.()) {
     return;
   }
+  if (activeTab.value === 'properties' && propsPanelRef.value?.handleBack?.()) {
+    return;
+  }
   navigateBack();
 }
 
@@ -114,7 +119,11 @@ watch(
       <img v-if="avatarUrl && !subpageActive" class="mx-agent-card__avatar" :src="avatarUrl" :alt="displayAgentName" width="36" height="36" />
       <div class="mx-page__title-block">
         <h1 class="mx-page__title mx-page__title--detail">
-          {{ memoryDetailOpen ? t('agent.memoryDetail') : (displayAgentName || t('agent.loadingInfo')) }}
+          {{
+            propsDetailTitle
+              ? propsDetailTitle
+              : (memoryDetailOpen ? t('agent.memoryDetail') : (displayAgentName || t('agent.loadingInfo')))
+          }}
         </h1>
         <p v-if="!subpageActive" class="mx-page__subtitle">
           <span v-for="(part, index) in subtitleParts" :key="part">
@@ -155,7 +164,12 @@ watch(
           <MobileAgentMemoryPanel ref="memoryPanelRef" :agent-id="agentId" @detail-change="memoryDetailOpen = $event" />
         </div>
         <div v-if="visitedTabs.includes('properties')" v-show="activeTab === 'properties'" role="tabpanel">
-          <MobileAgentPropertiesPanel :agent="agent" />
+          <MobileAgentPropertiesPanel
+            ref="propsPanelRef"
+            :agent="agent"
+            @saved="agent = $event"
+            @detail-change="propsDetailTitle = $event"
+          />
         </div>
         <div v-if="visitedTabs.includes('container')" v-show="activeTab === 'container'" role="tabpanel">
           <MobileAgentContainerPanel :agent="agent" />

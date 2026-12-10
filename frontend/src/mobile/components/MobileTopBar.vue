@@ -36,6 +36,9 @@ const props = withDefaults(defineProps<{
   showAgentChats?: boolean;
   /** 被隐藏的房间数，只用于图标的可读文案。 */
   hiddenAgentChatCount?: number;
+  /** 当前团队正在活动（status === 'active'）的 Agent 数量与展示名，对齐 PC 顶栏。 */
+  activeAgentCount?: number;
+  activeAgentNames?: string[];
 }>(), {
   resultCount: null,
   showSearch: true,
@@ -43,6 +46,8 @@ const props = withDefaults(defineProps<{
   showAgentChatFilter: false,
   showAgentChats: true,
   hiddenAgentChatCount: 0,
+  activeAgentCount: 0,
+  activeAgentNames: () => [],
 });
 
 const emit = defineEmits<{
@@ -57,6 +62,7 @@ const { t } = useI18n();
 
 const menuOpen = ref(false);
 const searchOpen = ref(false);
+const statusOpen = ref(false);
 
 const activeTeam = computed(() => props.teams.find((team) => team.id === props.teamId) ?? null);
 const activeTeamName = computed(() => (activeTeam.value ? displayName(activeTeam.value) : ''));
@@ -77,6 +83,7 @@ function chooseTeam(teamId: number): void {
 
 function openSearch(): void {
   menuOpen.value = false;
+  statusOpen.value = false;
   searchOpen.value = true;
 }
 
@@ -89,8 +96,18 @@ function closeSearch(): void {
 watch(menuOpen, (open) => {
   if (open) {
     searchOpen.value = false;
+    statusOpen.value = false;
   }
 });
+
+watch(
+  () => props.activeAgentNames.length,
+  (count) => {
+    if (count === 0) {
+      statusOpen.value = false;
+    }
+  },
+);
 </script>
 
 <template>
@@ -134,6 +151,29 @@ watch(menuOpen, (open) => {
           <path d="M7 10l5 5 5-5" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" />
         </svg>
       </button>
+
+      <div class="mx-topbar__status-wrap">
+        <button
+          type="button"
+          class="mx-topbar__status-pill"
+          :class="{ 'mx-topbar__status-pill--active': activeAgentCount > 0 }"
+          :aria-expanded="activeAgentNames.length > 0 ? statusOpen : undefined"
+          :aria-label="t('topbar.activeAgentsCount', { count: activeAgentCount })"
+          @click="activeAgentNames.length > 0 && (statusOpen = !statusOpen)"
+        >
+          <span v-if="activeAgentCount > 0" class="mx-topbar__status-dot" aria-hidden="true" />
+          <span>{{ t('topbar.activeAgentsCount', { count: activeAgentCount }) }}</span>
+        </button>
+        <div v-if="statusOpen && activeAgentNames.length > 0" class="mx-topbar__status-popover" role="status">
+          <p class="mx-topbar__status-label">{{ t('topbar.activeAgentsLabel') }}</p>
+          <ul class="mx-topbar__status-list">
+            <li v-for="(name, index) in activeAgentNames" :key="`${name}-${index}`" class="mx-topbar__status-item">
+              <span class="mx-topbar__status-dot" aria-hidden="true" />
+              <span>{{ name }}</span>
+            </li>
+          </ul>
+        </div>
+      </div>
 
       <div class="mx-topbar__actions">
         <button
@@ -258,6 +298,78 @@ watch(menuOpen, (open) => {
   width: 16px;
   height: 16px;
   color: var(--text-secondary);
+}
+
+.mx-topbar__status-wrap {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.mx-topbar__status-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-height: 26px;
+  padding: 2px 8px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 999px;
+  background: var(--surface-pill, var(--surface-panel-muted));
+  color: var(--text-secondary);
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 500;
+  line-height: 1.2;
+  white-space: nowrap;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mx-topbar__status-pill--active {
+  border-color: color-mix(in srgb, var(--state-success) 32%, var(--border-subtle) 68%);
+  color: color-mix(in srgb, var(--state-success) 82%, var(--text-primary) 18%);
+}
+
+.mx-topbar__status-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--state-success);
+}
+
+.mx-topbar__status-popover {
+  position: absolute;
+  top: calc(100% + 6px);
+  right: 0;
+  z-index: 20;
+  min-width: 150px;
+  max-width: 220px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 10px;
+  background: var(--surface-elevated);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.22);
+}
+
+.mx-topbar__status-label {
+  margin: 0 0 6px;
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+}
+
+.mx-topbar__status-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+
+.mx-topbar__status-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: var(--text-primary);
 }
 
 .mx-topbar__actions {

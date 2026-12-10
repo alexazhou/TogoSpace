@@ -106,4 +106,20 @@ describe('手机端顶栏 · 首页形态（#510 去掉团队头像）', () => {
     await wrapper.findAll('.mx-topbar__menu-item')[1].trigger('click');
     expect(wrapper.emitted('switch-team')).toEqual([[3]]);
   });
+
+  it('顶栏显示活动中的 Agent 数量，有活动成员时高亮且点击可查看名单', async () => {
+    const { wrapper } = mountBar({
+      activeAgentCount: 2,
+      activeAgentNames: ['小马哥', '架构师'],
+    });
+
+    const pill = wrapper.find('.mx-topbar__status-pill');
+    expect(pill.exists()).toBe(true);
+    expect(pill.classes()).toContain('mx-topbar__status-pill--active');
+    expect(pill.text()).toBe('2 活跃');
+
+    await pill.trigger('click');
+    expect(wrapper.find('.mx-topbar__status-popover').text()).toContain('小马哥');
+    expect(wrapper.find('.mx-topbar__status-popover').text()).toContain('架构师');
+  });
 });

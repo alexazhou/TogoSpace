@@ -21,6 +21,10 @@ const getAgentDetailMock = vi.fn();
 const getAgentActivitiesPageMock = vi.fn();
 const getAgentTasksMock = vi.fn();
 const getAgentMemoriesMock = vi.fn();
+const getAvailableToolsMock = vi.fn();
+const getAvailableSkillsMock = vi.fn();
+const getFrontendConfigMock = vi.fn();
+const updateAgentPropertiesMock = vi.fn();
 
 vi.mock('../../api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api')>()),
@@ -28,6 +32,10 @@ vi.mock('../../api', async (importOriginal) => ({
   getAgentActivitiesPage: (...args: unknown[]) => getAgentActivitiesPageMock(...args),
   getAgentTasks: (...args: unknown[]) => getAgentTasksMock(...args),
   getAgentMemories: (...args: unknown[]) => getAgentMemoriesMock(...args),
+  getAvailableTools: (...args: unknown[]) => getAvailableToolsMock(...args),
+  getAvailableSkills: (...args: unknown[]) => getAvailableSkillsMock(...args),
+  getFrontendConfig: (...args: unknown[]) => getFrontendConfigMock(...args),
+  updateAgentProperties: (...args: unknown[]) => updateAgentPropertiesMock(...args),
 }));
 
 const pushMock = vi.fn();
@@ -135,6 +143,20 @@ beforeEach(() => {
   getAgentActivitiesPageMock.mockResolvedValue({ activities: [activity()], hasMore: false });
   getAgentTasksMock.mockResolvedValue([task()]);
   getAgentMemoriesMock.mockResolvedValue([memory()]);
+  getAvailableToolsMock.mockResolvedValue([
+    { name: 'read_file', category: 'fs', description: '' },
+    { name: 'execute_bash', category: 'exec', description: '' },
+  ]);
+  getAvailableSkillsMock.mockResolvedValue([
+    { name: 'skill-creator', is_builtin: true },
+  ]);
+  getFrontendConfigMock.mockResolvedValue({
+    model_slots: [{ key: 'primary', label: 'Primary', model: 'gpt-5-codex@openai' }],
+    available_models: [{ model: 'gpt-5-codex@openai', provider: 'openai', label: 'gpt-5-codex' }],
+  });
+  updateAgentPropertiesMock.mockImplementation(async (_id: number, payload: Record<string, unknown>) =>
+    detail(payload as Partial<AgentDetail>),
+  );
 });
 
 describe('Agent 活动卡片页', () => {
@@ -182,25 +204,22 @@ describe('Agent 活动卡片页', () => {
     const text = wrapper.text();
     expect(text).toContain('模板 #12');
     expect(text).toContain('gpt-5-codex@openai');
-    // allow_tools = null ⇒ 自动；allow_skills = ['skill-creator'] ⇒ 手动 + 一个 chip
-    expect(text).toContain('自动 / 手动');
-    expect(wrapper.findAll('.mx-props__chip').map((chip) => chip.text())).toEqual(['skill-creator']);
-    // 不限（null）不画计数 chip：画个 0 会被读成「一个工具都没开」，意思正好相反
+    // allow_tools = null ⇒ 自动；allow_skills = ['skill-creator'] ⇒ 手动 + 数量 1（不内联展开）
+    expect(wrapper.findAll('.mx-props__mode').map((node) => node.text())).toEqual(['自动', '手动']);
     expect(wrapper.findAll('.mx-props__count').map((chip) => chip.text())).toEqual(['1']);
-    expect(wrapper.findAll('.mx-props__mode').map((node) => node.text())).toEqual(['自动']);
+    expect(wrapper.find('[data-test="props-tools-edit-row"]').exists()).toBe(false);
+    expect(wrapper.find('[data-test="props-skills-edit-row"]').exists()).toBe(true);
   });
 
-  it('手动但是一条没选（空数组）时，计数 chip 显示真实的 0', async () => {
+  it('手动但是一条没选（空数组）时，计数显示真实的 0', async () => {
     getAgentDetailMock.mockResolvedValue(detail({ allow_tools: [], allow_skills: [] }));
     const wrapper = mountPage();
     await flushPromises();
     await wrapper.findAll('.mx-agent-tabs__tab')[3].trigger('click');
     await flushPromises();
 
-    expect(wrapper.text()).toContain('手动 / 手动');
+    expect(wrapper.findAll('.mx-props__mode').map((node) => node.text())).toEqual(['手动', '手动']);
     expect(wrapper.findAll('.mx-props__count').map((chip) => chip.text())).toEqual(['0', '0']);
-    expect(wrapper.findAll('.mx-props__mode')).toHaveLength(0);
-    expect(wrapper.findAll('.mx-props__chip')).toHaveLength(0);
   });
 
   it('容器面板显示执行环境与容器行，不渲染 PC 的四列表格', async () => {
@@ -264,5 +283,49 @@ describe('Agent 活动卡片页', () => {
     expect(replaceMock).toHaveBeenCalledWith({ name: 'mobile-rooms' });
 
     Object.defineProperty(window.history, 'length', { configurable: true, value: originalLength });
+  });
+
+  it('属性面板支持修改工具模式/工具列表并保存', async () => {
+    const wrapper = mountPage();
+    await flushPromises();
+    await wrapper.findAll('.mx-agent-tabs__tab')[3].trigger('click');
+    await flushPromises();
+
+    // 切到工具模式二级页并选「手动」
+    await wrapper.find('[data-test="props-tools-mode-row"]').trigger('click');
+    const manualBtn = wrapper.findAll('.mx-pick-row').find((b) => b.text().includes('手动'));
+    expect(manualBtn).toBeDefined();
+    await manualBtn!.trigger('click');
+
+    // 打开工具多选二级页并勾选 read_file
+    await wrapper.find('[data-test="props-tools-edit-row"]').trigger('click');
+    const readFileBtn = wrapper.findAll('.mx-pick-row').find((b) => b.text().includes('read_file'));
+    expect(readFileBtn).toBeDefined();
+    await readFileBtn!.trigger('click');
+    await wrapper.find('.mx-cell-action--primary').trigger('click');
+
+    // 保存
+    await wrapper.find('[data-test="props-save-btn"]').trigger('click');
+    await flushPromises();
+
+    expect(updateAgentPropertiesMock).toHaveBeenCalledWith(AGENT_ID, {
+      model: 'gpt-5-codex@openai',
+      allow_tools: ['read_file'],
+      allow_skills: ['skill-creator'],
+      avatar: null,
+    });
+  });
+
+  it('属性模型选择页按自动/系统槽位/供应商分组展示', async () => {
+    const wrapper = mountPage();
+    await flushPromises();
+    await wrapper.findAll('.mx-agent-tabs__tab')[3].trigger('click');
+    await flushPromises();
+
+    await wrapper.find('[data-test="props-model-row"]').trigger('click');
+    const titles = wrapper.findAll('.mx-set-section__title').map((node) => node.text());
+    expect(titles).toContain('跟随系统');
+    expect(titles).toContain('系统槽位');
+    expect(titles).toContain('供应商 · openai');
   });
 });
