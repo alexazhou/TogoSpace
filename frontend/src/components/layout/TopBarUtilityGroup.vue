@@ -95,7 +95,7 @@ async function handleSetLanguage(lang: AppLocale): Promise<void> {
 }
 
 function handleOpenRelease(): void {
-  openExternal(props.releaseUrl || 'https://github.com/alexazhou/TogoSpace/releases');
+  openExternal(props.releaseUrl || 'https://github.com/alexazhou/togobot/releases');
 }
 
 function handleLogout(): void {
@@ -220,7 +220,7 @@ function closeLogoutConfirm(): void {
   </div>
   <a
     v-if="hasUpdate"
-    :href="releaseUrl || 'https://github.com/alexazhou/TogoSpace/releases'"
+    :href="releaseUrl || 'https://github.com/alexazhou/togobot/releases'"
     target="_blank"
     rel="noopener"
     class="update-pill"

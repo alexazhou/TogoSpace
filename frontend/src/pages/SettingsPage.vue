@@ -110,12 +110,12 @@ onMounted(() => {
           <div class="settings-eyebrow-group">
             <a
               v-if="appVersion && hasUpdate"
-              :href="'https://github.com/alexazhou/TogoSpace/releases'"
+              :href="'https://github.com/alexazhou/togobot/releases'"
               target="_blank"
               rel="noopener"
               class="settings-version-badge settings-version-badge--has-update"
               :data-tooltip="t('settings.advanced.updateAvailable', { version: latestVersion })"
-              @click.prevent="openExternal('https://github.com/alexazhou/TogoSpace/releases')"
+              @click.prevent="openExternal('https://github.com/alexazhou/togobot/releases')"
             >v{{ appVersion }}*</a>
             <span v-else-if="appVersion" class="settings-version-badge">v{{ appVersion }}</span>
             <p class="settings-eyebrow">Admin Console</p>
