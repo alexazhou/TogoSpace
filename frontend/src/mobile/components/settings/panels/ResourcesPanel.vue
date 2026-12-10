@@ -1056,6 +1056,10 @@ const selectedCreatorLabel = computed(() => {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
+  /* 横屏左右安全区：加在覆盖层上——背景（含蒙版）照旧铺满到屏幕边缘，
+     面板作为 flex 子元素被内缩进安全区。无刘海设备为 0px，与其他场景一致。 */
+  padding-left: var(--mx-safe-left);
+  padding-right: var(--mx-safe-right);
   background: rgba(5, 10, 18, 0.65);
   backdrop-filter: blur(4px);
 }

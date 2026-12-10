@@ -19,6 +19,12 @@
      悬浮地址栏已位于视口下方，再叠加 safe-area-inset-bottom 会导致底栏下方多出一段空白。 */
   --mx-safe-top: env(safe-area-inset-top, 0px);
   --mx-safe-bottom: 0px;
+  /* 横屏左右安全区：iOS 横屏时刘海 / 圆角转到**左右两侧**（竖屏下这两个值都是 0px）。
+     与 --mx-safe-bottom 的取舍不同，这里**不区分 standalone**：浏览器模式下横屏刘海一样会压内容，
+     所以 --mx-safe-top 的做法（竖屏即取 env）才适用。`env(..., 0px)` 的回落保证无刘海设备
+     取 0px —— 桌面浏览器 / Android 上不会凭空多出左右留白（本单验收项之一）。 */
+  --mx-safe-left: env(safe-area-inset-left, 0px);
+  --mx-safe-right: env(safe-area-inset-right, 0px);
   /* 列表行之间的分割线色（设计稿取样，不用 PC 的 `--border-subtle`）：
      浅色版设计稿取样 #dfe3e6（比 PC token #ebebeb 暗一档，通栏列表要靠它分出行）；
      深色版设计稿底色比我们的深色底浅一档，直接抄它的 #292d38 会偏亮，

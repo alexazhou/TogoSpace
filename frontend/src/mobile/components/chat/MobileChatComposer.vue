@@ -221,7 +221,8 @@ defineExpose({ focus: () => textareaRef.value?.focus() });
   background: var(--surface-input, var(--surface-panel-muted));
   color: var(--text-primary);
   font-family: inherit;
-  font-size: 0.9rem;
+  /* 1rem = 16px：iOS Safari 在输入框字号 < 16px 时聚焦会整页放大（与基类 .mx-input 同一口径） */
+  font-size: 1rem;
   line-height: 20px;
   resize: none;
 }

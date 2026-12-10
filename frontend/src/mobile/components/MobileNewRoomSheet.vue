@@ -149,6 +149,11 @@ async function submit(): Promise<void> {
   gap: 14px;
   max-height: 82vh;
   padding: 16px 16px calc(16px + var(--mx-safe-bottom));
+  /* 横屏左右安全区：加在**面板**上而不是 .mx-sheet 容器上——scrim 是 inset:0 的独立子元素，
+     给容器加 padding 会让那层暗色蒙版也一起内缩，刘海侧就会露出页面底色。
+     无刘海设备上两个变量为 0px，等于原来的 16px。 */
+  padding-left: calc(16px + var(--mx-safe-left));
+  padding-right: calc(16px + var(--mx-safe-right));
   border-radius: 20px 20px 0 0;
   background: var(--surface-elevated);
   box-shadow: var(--shadow-panel);

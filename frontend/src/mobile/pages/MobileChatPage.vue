@@ -366,6 +366,9 @@ watch(
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
+  /* 横屏左右安全区：同 ResourcesPanel 的预览层——蒙版铺满、面板内缩。 */
+  padding-left: var(--mx-safe-left);
+  padding-right: var(--mx-safe-right);
   background: rgba(5, 10, 18, 0.65);
   backdrop-filter: blur(4px);
 }
