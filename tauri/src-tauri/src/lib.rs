@@ -1,4 +1,5 @@
 mod backend;
+mod client_url;
 mod config;
 mod logger;
 mod login_shell;
@@ -55,8 +56,7 @@ fn to_box_error(message: String) -> Box<dyn std::error::Error> {
     Box::new(std::io::Error::new(std::io::ErrorKind::Other, message))
 }
 
-/// 后端实际使用的 URL，前端通过 Tauri 命令查询。
-pub struct BackendUrl(pub Mutex<String>);
+pub use client_url::BackendUrl;
 
 /// 桌面会话 token，前端通过 Tauri 命令获取（只在 WebView 内存中持有）。
 pub struct AuthToken(pub String);
@@ -257,11 +257,7 @@ pub(crate) fn request_quit(app: &tauri::AppHandle) {
 
 #[tauri::command]
 fn get_backend_url(state: tauri::State<BackendUrl>) -> String {
-    state
-        .0
-        .lock()
-        .map(|value| value.clone())
-        .unwrap_or_default()
+    state.get()
 }
 
 #[tauri::command]
@@ -452,7 +448,7 @@ pub fn run() {
                 port: desktop.port,
                 token: desktop.token.clone(),
             });
-            app.manage(BackendUrl(Mutex::new(backend_url)));
+            app.manage(BackendUrl::from_listen_host("127.0.0.1", desktop.port));
             app.manage(AuthToken(desktop.token));
 
             tray::build(app.handle())?;

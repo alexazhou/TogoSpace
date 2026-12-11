@@ -312,17 +312,17 @@ fn handle_ready(app: &tauri::AppHandle, url: &str) {
 
     cancel_start_timeout();
 
-    // 后端上报的是监听地址（bind_host 可能为 0.0.0.0 / ::），写入前端 base URL 槽位前需归一。
-    let client_url = utils::normalize_client_url(url);
+    // 后端上报的是它**监听**的地址（`bind_host` 可能是通配地址 `0.0.0.0` / `::`），不是客户端能连的目标。
+    // 写入统一走 `BackendUrl::set_from_listen_url`：槽位字段私有、这是唯一的写入入口，内部必定归一，
+    // 所以「把监听地址原样当 base URL」的写法在这里**编译不过**（#525）。
+    let client_url = match app.try_state::<crate::BackendUrl>() {
+        Some(backend_url) => backend_url.set_from_listen_url(url),
+        None => utils::normalize_client_url(url),
+    };
     logger::log(
         "shell",
         format!("backend ready, listen_url={} client_url={}", url, client_url),
     );
-    if let Some(backend_url) = app.try_state::<crate::BackendUrl>() {
-        if let Ok(mut value) = backend_url.0.lock() {
-            *value = client_url;
-        }
-    }
 
     let launch = app.state::<BackendLaunchConfig>().inner().clone();
     if let Ok(mut config) = config::load_or_create(&launch.storage_root) {
