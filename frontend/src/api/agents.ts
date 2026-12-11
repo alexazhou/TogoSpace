@@ -187,9 +187,14 @@ export async function superviseAgent(
   agentId: number,
   content: string,
   insertImmediately = true,
+  resourceIds: number[] = [],
 ): Promise<SuperviseResponse> {
   return requestJson(`/agents/${agentId}/supervise.json`, {
     method: 'POST',
-    body: JSON.stringify({ content, insert_immediately: insertImmediately }),
+    body: JSON.stringify({
+      content,
+      insert_immediately: insertImmediately,
+      ...(resourceIds.length > 0 ? { resource_ids: resourceIds } : {}),
+    }),
   });
 }

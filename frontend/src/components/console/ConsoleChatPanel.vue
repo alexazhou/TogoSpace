@@ -3,6 +3,11 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, wa
 import { useI18n } from 'vue-i18n';
 import { escalateMessageToImmediate, postRoomMessage } from '../../api';
 import { useConsoleMessageScroll } from '../../composables/useConsoleMessageScroll';
+import {
+  MAX_CHAT_IMAGE_SIZE_MB,
+  useChatImageAttachments,
+  type RejectedImage,
+} from '../../composables/useChatImageAttachments';
 import { displayName, findDepartmentPath, findDepartmentPathByDept } from '../../utils';
 import ChatPanel from '../chat/ChatPanel.vue';
 import RoomSettingsDialog from './RoomSettingsDialog.vue';
@@ -26,6 +31,8 @@ const props = defineProps<{
   errorMessage: string;
   reloadingMessages: boolean;
   teamEnabled: boolean;
+  /** #527：当前团队 ID（图片上传与内容拉取都要它）。 */
+  teamId?: number | null;
 }>();
 
 const emit = defineEmits<{
@@ -191,18 +198,106 @@ const controlAgentMeta = computed(() => {
   };
 });
 
+/**
+ * #527：待发送图片状态。放在「真正发消息的那一层」——
+ * 上传、重试、失败保留草稿都在这里，输入区只是渲染。
+ */
+const imageAttachments = useChatImageAttachments();
+const imageDropUnsupportedNotice = ref('');
+
+const canSendMessage = computed(() => (
+  canOperatorCompose.value && imageAttachments.canSend(draft.value)
+));
+
+/** 把「被拒原因」翻成一句可读提示（产品 §3.2.2：选择/粘贴当下即提示）。 */
+function describeRejected(rejected: RejectedImage[]): string {
+  if (rejected.length === 0) {
+    return '';
+  }
+  const first = rejected[0];
+  const more = rejected.length > 1 ? `（+${rejected.length - 1}）` : '';
+  switch (first.reason) {
+    case 'unsupported-type':
+      return `${t('chat.imageRejectedUnsupported', { name: first.fileName })}${more}`;
+    case 'empty':
+      return `${t('chat.imageRejectedEmpty', { name: first.fileName })}${more}`;
+    case 'too-large':
+      return `${t('chat.imageRejectedTooLarge', {
+        name: first.fileName,
+        limit: `${MAX_CHAT_IMAGE_SIZE_MB} MB`,
+        detail: first.detail,
+      })}${more}`;
+    case 'too-many':
+      return t('chat.imageRejectedTooMany', { count: Number(first.detail) || 4 });
+    default:
+      return '';
+  }
+}
+
+const imageNotice = computed(() => {
+  if (imageDropUnsupportedNotice.value) {
+    return imageDropUnsupportedNotice.value;
+  }
+  return describeRejected(imageAttachments.rejected.value);
+});
+
+function handleAddImages(files: File[]): void {
+  imageDropUnsupportedNotice.value = '';
+  imageAttachments.addFiles(files);
+}
+
+function handleRemoveImage(localId: string): void {
+  imageAttachments.remove(localId);
+}
+
+function handleRetryImage(localId: string): void {
+  const teamId = props.teamId;
+  if (teamId === null || teamId === undefined) {
+    return;
+  }
+  void imageAttachments.retryUpload(teamId, localId);
+}
+
+function handleImageDropUnsupported(): void {
+  imageDropUnsupportedNotice.value = t('chat.imageDropUnsupported');
+}
+
 async function handleSubmit(): Promise<void> {
   const content = draft.value.trim();
-  if (!content || !props.currentRoom || !canOperatorCompose.value) {
+  const room = props.currentRoom;
+  const teamId = props.teamId;
+  if (!room || !canOperatorCompose.value) {
+    return;
+  }
+  const hasImages = imageAttachments.items.value.length > 0;
+  if (!content && !hasImages) {
     return;
   }
 
   emit('updateError', '');
+  imageDropUnsupportedNotice.value = '';
+
+  let resourceIds: number[] = [];
+  if (hasImages) {
+    if (teamId === null || teamId === undefined) {
+      emit('updateError', t('chat.sendFailed'));
+      return;
+    }
+    // 先上传（已成功的项有缓存，重试不会重传），失败则**保留草稿与已选图片**。
+    const result = await imageAttachments.uploadAll(teamId);
+    if (result.failed.length > 0) {
+      emit('updateError', t('chat.imageUploadFailed'));
+      return;
+    }
+    resourceIds = result.resourceIds;
+  }
 
   try {
-    await postRoomMessage(props.currentRoom.room_id, content);
+    await postRoomMessage(room.room_id, content, false, resourceIds);
     draft.value = '';
+    imageAttachments.clear();
   } catch (error) {
+    // 发消息失败：草稿与图片都留着，用户可直接重试（已上传的图有缓存，不会重复上传）。
     emit('updateError', '消息发送失败。');
     console.error(error);
   }
@@ -284,6 +379,10 @@ onBeforeUnmount(() => {
       :reloading-messages="reloadingMessages"
       :draft="draft"
       :composer-notice="composerNotice"
+      :team-id="props.teamId ?? null"
+      :image-attachments="imageAttachments.items.value"
+      :can-send="canSendMessage"
+      :image-notice="imageNotice"
       :escalating-message-ids="escalatingMessageIds"
       @update-draft="draft = $event"
       @submit="handleSubmit"
@@ -292,6 +391,10 @@ onBeforeUnmount(() => {
       @load-older-messages="emit('loadOlderMessages')"
       @escalate-message="handleEscalateMessage"
       @open-room-settings="openRoomSettings"
+      @add-images="handleAddImages"
+      @remove-image="handleRemoveImage"
+      @retry-image="handleRetryImage"
+      @image-drop-unsupported="handleImageDropUnsupported"
     />
     <RoomSettingsDialog
       :open="roomSettingsOpen"

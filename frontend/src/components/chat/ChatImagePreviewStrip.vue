@@ -1,0 +1,142 @@
+<script setup lang="ts">
+import { useI18n } from 'vue-i18n';
+import type { PendingImageItem } from '../../composables/useChatImageAttachments';
+
+/**
+ * 待发送图片预览条（#527，设计 §3.2.1）。
+ *
+ * 纯展示组件：状态（pending / uploading / uploaded / failed）由 `useChatImageAttachments`
+ * 持有，这里只渲染缩略图、移除按钮、上传中态与失败重试。两端共用同一份结构与 class 前缀
+ * `chat-image-strip`（手机端 T6 直接复用，不必重写一套）。
+ */
+const props = defineProps<{
+  items: PendingImageItem[];
+}>();
+
+const emit = defineEmits<{
+  remove: [localId: string];
+  retry: [localId: string];
+}>();
+
+const { t } = useI18n();
+
+function statusLabel(item: PendingImageItem): string {
+  if (item.status === 'uploading') {
+    return t('chat.imageUploading');
+  }
+  if (item.status === 'failed') {
+    return t('chat.imageUploadFailed');
+  }
+  return '';
+}
+</script>
+
+<template>
+  <div v-if="props.items.length > 0" class="chat-image-strip" role="list">
+    <div
+      v-for="item in props.items"
+      :key="item.localId"
+      class="chat-image-strip__item"
+      :class="`is-${item.status}`"
+      role="listitem"
+      :data-testid="`pending-image-${item.localId}`"
+    >
+      <img class="chat-image-strip__thumb" :src="item.previewUrl" :alt="item.file.name" />
+      <span v-if="statusLabel(item)" class="chat-image-strip__status">{{ statusLabel(item) }}</span>
+      <button
+        v-if="item.status === 'failed'"
+        type="button"
+        class="chat-image-strip__retry"
+        :title="t('chat.imageRetry')"
+        @click="emit('retry', item.localId)"
+      >
+        {{ t('chat.imageRetry') }}
+      </button>
+      <button
+        type="button"
+        class="chat-image-strip__remove"
+        :title="t('chat.imageRemove')"
+        :aria-label="t('chat.imageRemove')"
+        @click="emit('remove', item.localId)"
+      >
+        ×
+      </button>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.chat-image-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 8px 12px 0;
+}
+
+.chat-image-strip__item {
+  position: relative;
+  width: 56px;
+  height: 56px;
+  border-radius: 8px;
+  overflow: hidden;
+  border: 1px solid var(--border-subtle);
+  background: var(--surface-input);
+}
+
+.chat-image-strip__item.is-failed {
+  border-color: color-mix(in srgb, #ef4444 60%, var(--border-subtle));
+}
+
+.chat-image-strip__thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.chat-image-strip__item.is-uploading .chat-image-strip__thumb {
+  opacity: 0.45;
+}
+
+.chat-image-strip__status {
+  position: absolute;
+  inset: auto 0 0 0;
+  padding: 1px 2px;
+  font-size: 0.6rem;
+  line-height: 1.2;
+  text-align: center;
+  color: #fff;
+  background: color-mix(in srgb, #000 55%, transparent);
+}
+
+.chat-image-strip__remove {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: none;
+  border-radius: 50%;
+  font-size: 0.7rem;
+  line-height: 1;
+  color: #fff;
+  background: color-mix(in srgb, #000 62%, transparent);
+  cursor: pointer;
+}
+
+.chat-image-strip__retry {
+  position: absolute;
+  inset: 0;
+  border: none;
+  background: color-mix(in srgb, #000 45%, transparent);
+  color: #fff;
+  font-size: 0.62rem;
+  cursor: pointer;
+}
+
+:global(html.bp-compact) .chat-image-strip__item {
+  width: 64px;
+  height: 64px;
+}
+</style>

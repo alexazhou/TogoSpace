@@ -293,11 +293,23 @@ export interface RoomInfo {
   operator_unread?: number;
 }
 
+/** 消息附件（图片）：前端统一口径，来自服务端 `attachments`。 */
+export interface MessageAttachment {
+  resource_id: number;
+  filename: string;
+  mime_type: string;
+}
+
 export interface MessageInfo {
   db_id: number | null;
   sender_id: number;
   sender_display_name: string;
   content: string;
+  /**
+   * #527：图片附件。**归一化后恒为数组**（`normalizeMessage` 负责兜底），
+   * 声明成可选只为兼容存量测试夹具与「非聊天消息」构造点。
+   */
+  attachments?: MessageAttachment[];
   time: string;
   /** 插入即分配，永远有值（旧版可能为 null，现由迁移 0019 补齐存量）。 */
   seq: number;

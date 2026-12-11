@@ -2,6 +2,7 @@ import { ref } from 'vue';
 import { showGlobalSuccessToast, totalMessageCount, updateScheduleState } from '../appUiState';
 import { t } from '../i18n';
 import type { RawMessageInfo } from '../api';
+import { normalizeMessageAttachments } from '../api/normalizers/attachment';
 import type {
   AgentActivity,
   AgentActivityType,
@@ -18,7 +19,7 @@ import type {
 } from '../types';
 import { displayName, formatPreview } from '../utils';
 import type { FrontendRealtimeEvent } from './eventNormalizer';
-import { resolveRoomLastMessageTime, resolveRoomPreview } from './roomPreview';
+import { resolveMessagePreviewText, resolveRoomLastMessageTime, resolveRoomPreview } from './roomPreview';
 import { subscribeRealtimeEvents } from './wsClient';
 
 type RoomMessagesEntry = {
@@ -70,6 +71,8 @@ export function normalizeMessage(teamId: number, raw: RawMessageInfo): MessageIn
     sender_id: raw.sender_id,
     sender_display_name: resolveMessageSenderDisplayName(teamId, raw.sender_id),
     content: raw.content,
+    // #527：HTTP 历史与 WS 实时都经这里，`attachments` 口径必须一条路，缺省兜成 `[]`。
+    attachments: normalizeMessageAttachments(raw.attachments),
     time: raw.send_time,
     // 类型上 seq 恒有值，运行时仍兜一层：旧库未跑迁移 0019 时后端可能给 null，
     // 兜成 0 让它们排在最前面，而不是让 NaN 污染整个排序。
@@ -104,7 +107,12 @@ function messageIdentity(message: MessageInfo): string {
   if (message.db_id !== null) {
     return `db:${message.db_id}`;
   }
-  return `tmp:${message.sender_id}:${message.time}:${message.content}`;
+  // #527：纯图片消息 `content` 为空，只靠 sender+time 撞键（同一毫秒连发两张图）。
+  // 把附件 `resource_id` 摘要纳入，保证每条临时消息身份唯一。
+  const attachmentKey = (message.attachments ?? [])
+    .map((attachment) => attachment.resource_id)
+    .join(',');
+  return `tmp:${message.sender_id}:${message.time}:${attachmentKey}:${message.content}`;
 }
 
 function mergeMessages(messages: MessageInfo[]): MessageInfo[] {
@@ -599,7 +607,8 @@ export function applyRealtimeEvent(event: FrontendRealtimeEvent): void {
           ...room,
           preview: formatPreview(
             nextMessage.sender_display_name || resolveMessageSenderDisplayName(event.teamId, nextMessage.sender_id),
-            nextMessage.content,
+            // #527：纯图片消息正文为空，直接取 content 会让会话列表预览变空白。
+            resolveMessagePreviewText(nextMessage),
           ),
           last_message_time: nextMessage.time || room.last_message_time,
           unread: shouldResetUnread ? 0 : room.unread + 1,
@@ -610,11 +619,9 @@ export function applyRealtimeEvent(event: FrontendRealtimeEvent): void {
     const currentMessages = getRoomEntry(event.roomId).messages;
     const alreadyExists = nextMessage.db_id !== null
       ? currentMessages.some((m) => m.db_id === nextMessage.db_id)
-      : currentMessages.some((m) =>
-          m.sender_id === nextMessage.sender_id
-          && m.content === nextMessage.content
-          && m.time === nextMessage.time,
-        );
+      // #527：临时消息（db_id 为 null）去重口径必须与 `messageIdentity` 一致，
+      // 否则同一毫秒连发的两条纯图片消息（content 都为空）会被误判成同一条丢掉。
+      : currentMessages.some((m) => messageIdentity(m) === messageIdentity(nextMessage));
     if (!alreadyExists) {
       setRoomEntry(event.roomId, {
         messages: sortMessages([...currentMessages, nextMessage]),

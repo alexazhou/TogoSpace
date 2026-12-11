@@ -190,7 +190,10 @@ describe('ChatComposer 拖入文件（Tauri 形态）', () => {
     expect(lastDraft(wrapper)).toBe('PLEASE\n/Users/alexa/Desktop/a b.txt');
   });
 
-  it('多文件 drop ⇒ 每个绝对路径一行', async () => {
+  it('多文件 drop ⇒ 每个绝对路径一行；但图片路径不插草稿，只提示改用粘贴/选图（#527）', async () => {
+    // #527 起行为有变更（Operator 02:38 定：本轮 PC 拖拽只保证 Web 形态）：
+    // 桌面端从事件通道只拿得到路径，转 File 需要新增 plugin-fs 依赖与 capability，
+    // 因此图片路径**不进草稿**（把 `/tmp/b.png` 当文本插进去是脏数据），改为提示。
     const wrapper = mountComposer();
     await flushPromises();
     stubTextareaRect(wrapper);
@@ -198,7 +201,8 @@ describe('ChatComposer 拖入文件（Tauri 形态）', () => {
     dragDropHandlers[0](dropEvent(['/tmp/a.txt', '/tmp/b.png'], INSIDE));
     await flushPromises();
 
-    expect(lastDraft(wrapper)).toBe('/tmp/a.txt\n/tmp/b.png');
+    expect(lastDraft(wrapper)).toBe('/tmp/a.txt');
+    expect(wrapper.emitted('imageDropUnsupported')).toHaveLength(1);
   });
 
   it('enter / over / leave 不插入任何文本', async () => {
