@@ -71,6 +71,7 @@ class RoomMessageStore:
                 room_id=self._gt_room.id, sender_id=msg.sender_id, content=msg.content,
                 send_time=msg.send_time,
                 insert_immediately=bool(msg.insert_immediately), seq=msg.seq,
+                attachments_json=msg.attachments_json,
             )
             msg.id = db_msg.id
 

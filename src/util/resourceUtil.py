@@ -27,6 +27,15 @@ MAX_PATH_DEPTH = 16
 #: 控制字符（C0 段 + DEL）。路径里出现它们会污染日志、终端输出与 HTTP 头。
 _CONTROL_CHARS = set(chr(code) for code in range(0x20)) | {chr(0x7F)}
 
+#: 系统功能资源保留前缀（#526）：该前缀下的资源默认不进「设置 → 资源管理」列表与总数。
+#: 放在 util 层是因为 service / dal 两层都要用它（dal 拼 `NOT LIKE` 条件），
+#: 而 dal 不能反向 import service（会成环）。
+SYSTEM_RESERVED_PREFIX = "/.system/"
+
+#: 聊天图片目录（#526）：保留前缀下**唯一**允许普通上传写入的子前缀。
+#: 形如 `/.system/chat/<yyyyMMdd>/<短随机前缀>_<filename>`（设计 step2 §2.2）。
+CHAT_ATTACHMENT_PREFIX = "/.system/chat/"
+
 #: 少量常见类型的扩展名修正表：`mimetypes` 在不同平台/版本上对下列扩展名的结论不一致
 #: （典型：`.md` 在部分系统上没有映射、`.csv` 会退化成 `text/plain`），而它们恰好是
 #: 「按 mime 前缀筛选（`text/`、`image/`）」最常被用到的几类。

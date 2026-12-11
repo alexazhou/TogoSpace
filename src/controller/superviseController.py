@@ -1,17 +1,19 @@
 # 第三方包
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 # 内部包
 from controller.baseController import BaseHandler
 from dal.db import gtAgentManager, gtTeamManager
-from service import roomService, agentService
+from service import roomService, agentService, resourceService
 from constants import RoomState
 from util import assertUtil
 
 
 class SuperviseRequest(BaseModel):
-    content: str
+    content: str = ""
     insert_immediately: bool = True
+    #: 图片附件引用（#526）：与房间发消息同一套校验（数量 / 归属 / 图片类型）。
+    resource_ids: list[int] = Field(default_factory=list)
 
 
 class AgentSuperviseHandler(BaseHandler):
@@ -49,11 +51,17 @@ class AgentSuperviseHandler(BaseHandler):
                 error_code="immediate_insert_driver_not_supported",
             )
 
+        content = request.content or ""
+        resource_ids = list(request.resource_ids or [])
         assertUtil.assertTrue(
-            bool(request.content and request.content.strip()),
-            error_message="content is required",
+            bool(content.strip()) or bool(resource_ids),
+            error_message="content 与 resource_ids 不能同时为空",
             error_code="invalid_request",
         )
-        await room.add_message(room.OPERATOR_MEMBER_ID, request.content, insert_immediately=request.insert_immediately)
+        # 附件校验必须在落库之前：消息一旦写入就带上了附件，回滚成本远高于先校验。
+        attachments = await resourceService.build_chat_attachments(gt_agent.team_id, resource_ids)
+        await room.add_message(room.OPERATOR_MEMBER_ID, content,
+                              insert_immediately=request.insert_immediately,
+                              attachments=attachments)
 
         self.return_json({"room_id": room.room_id, "created": created})

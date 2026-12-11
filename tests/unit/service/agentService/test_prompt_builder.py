@@ -667,3 +667,74 @@ def test_system_prompt_template_structure_and_placeholders():
     for sec in expected_sections:
         assert sec in out, f"system_prompt 缺失关键段落: {sec}"
 
+
+
+# ─── 附件透传（#526 T3）────────────────────────────────────────────────────
+#
+# 契约（step2 §2.3-2）：渲染层在消息文本后追加
+#   [附件: resource_id=42, filename="screenshot.png", mime_type="image/png"]
+# 且**不得回写 `msg.content`**；纯图片消息（content 为空）仍要带发送者与时间。
+
+
+def _msg_with_attachments(agent_id: int, display_name: str, content: str, attachments: list[dict]) -> GtRoomMessage:
+    from model.dbModel.gtRoomMessage import dump_attachments
+
+    m = _msg(agent_id, display_name, content, send_time=datetime(2024, 1, 1, 9, 30, 15))
+    m.attachments_json = dump_attachments(attachments)
+    return m
+
+
+_IMAGE = {"resource_id": 42, "filename": "screenshot.png", "mime_type": "image/png"}
+_IMAGE_LINE = '[附件: resource_id=42, filename="screenshot.png", mime_type="image/png"]'
+
+
+def test_turn_update_prompt_renders_attachment_line_without_touching_content():
+    msg = _msg_with_attachments(2, "Alice", "帮我看下这个报错", [_IMAGE])
+
+    result = promptBuilder.build_turn_update_prompt("testRoom", [msg], exclude_agent_id=1)
+
+    assert _IMAGE_LINE in result
+    assert "帮我看下这个报错" in result
+    assert msg.content == "帮我看下这个报错", "渲染附件提示不得回写 msg.content"
+
+
+def test_turn_begin_prompt_renders_attachment_line():
+    msg = _msg_with_attachments(2, "Alice", "截图在这里", [_IMAGE])
+
+    result = promptBuilder.build_turn_begin_prompt_from_messages("testRoom", [msg], exclude_agent_id=1)
+
+    assert _IMAGE_LINE in result
+    assert "截图在这里" in result
+    assert msg.content == "截图在这里"
+
+
+def test_image_only_message_keeps_sender_and_time_context():
+    """纯图片消息（content 为空）：附件行就是正文，但发送者与时间不能因此丢失。"""
+    msg = _msg_with_attachments(2, "Alice", "", [_IMAGE])
+
+    result = promptBuilder.build_turn_begin_prompt_from_messages("testRoom", [msg], exclude_agent_id=1)
+
+    assert "sender: Alice" in result
+    assert "sendTime: '2024-01-01 09:30:15'" in result
+    assert _IMAGE_LINE in result
+
+
+def test_multiple_attachments_render_one_line_each():
+    second = {"resource_id": 43, "filename": "b.webp", "mime_type": "image/webp"}
+    msg = _msg_with_attachments(2, "Alice", "两张", [_IMAGE, second])
+
+    result = promptBuilder.build_turn_update_prompt("testRoom", [msg], exclude_agent_id=1)
+
+    assert _IMAGE_LINE in result
+    assert '[附件: resource_id=43, filename="b.webp", mime_type="image/webp"]' in result
+
+
+def test_messages_without_attachments_have_no_attachment_line():
+    """反向对照：没有附件就不得出现任何 `[附件:` 字样（否则「恒有」也能满足上面的判据）。"""
+    msgs = [_msg(2, "Alice", "hello", send_time=datetime(2024, 1, 1, 9, 30, 15))]
+
+    update = promptBuilder.build_turn_update_prompt("testRoom", msgs, exclude_agent_id=1)
+    begin = promptBuilder.build_turn_begin_prompt_from_messages("testRoom", msgs, exclude_agent_id=1)
+
+    assert "[附件:" not in update
+    assert "[附件:" not in begin

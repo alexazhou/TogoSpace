@@ -27,6 +27,7 @@ from typing import Any, Optional
 import peewee
 
 from model.dbModel.gtResource import GtResource
+from util import resourceUtil
 
 
 def _next_prefix(prefix: str) -> Optional[str]:
@@ -68,15 +69,26 @@ def apply_filters(
     mime_type: Optional[str] = None,
     creator_id: Optional[int] = None,
     keyword: Optional[str] = None,
+    include_system: bool = False,
 ) -> Any:
     """给查询追加过滤条件（`list_resources` 与 `count_resources` **共用**同一份构造）。
 
     共用是刻意的：分页列表与「跨页总数」若各写一套条件，迟早出现「列表 3 条、总数 5 条」
     这种对不上的读数，而两边单测各自都能过。
+
+    `include_system=False`（默认）排除系统保留前缀 `/.system/%`（#526）：聊天图片等
+    系统功能资源不混进「设置 → 资源管理」。要按路径显式查那批资源时传 True ——
+    注意 `prefix="/.system/"` 单独给**不足以**取到它们，两个条件会叠加成空集。
     """
     condition = _prefix_condition(GtResource.resource_path, prefix)
     if condition is not None:
         query = query.where(condition)
+
+    if not include_system:
+        # `NOT LIKE '/.system/%'`：SQLite 里 NULL 行不会命中 LIKE，也就不受影响。
+        query = query.where(
+            peewee.SQL("resource_path NOT LIKE ?", (f"{resourceUtil.SYSTEM_RESERVED_PREFIX}%",))
+        )
 
     mime_condition = _prefix_condition(GtResource.mime_type, mime_type)
     if mime_condition is not None:
@@ -174,13 +186,15 @@ async def list_resources(
     keyword: Optional[str] = None,
     limit: int = 50,
     offset: int = 0,
+    include_system: bool = False,
 ) -> list[GtResource]:
     """按团队列资源（最新在前）。`limit`/`offset` 由调用方定，本层只做边界收敛。"""
     limit = max(0, int(limit))
     offset = max(0, int(offset))
     query = GtResource.select().where(GtResource.team_id == team_id)
     query = apply_filters(
-        query, prefix=prefix, mime_type=mime_type, creator_id=creator_id, keyword=keyword
+        query, prefix=prefix, mime_type=mime_type, creator_id=creator_id, keyword=keyword,
+        include_system=include_system,
     )
     query = query.order_by(GtResource.id.desc()).limit(limit).offset(offset)
     return list(await query.aio_execute())
@@ -193,13 +207,33 @@ async def count_resources(
     mime_type: Optional[str] = None,
     creator_id: Optional[int] = None,
     keyword: Optional[str] = None,
+    include_system: bool = False,
 ) -> int:
     """与 `list_resources` **同一套过滤条件**的总数（跨页总数，不是本页条数）。"""
     query = GtResource.select().where(GtResource.team_id == team_id)
     query = apply_filters(
-        query, prefix=prefix, mime_type=mime_type, creator_id=creator_id, keyword=keyword
+        query, prefix=prefix, mime_type=mime_type, creator_id=creator_id, keyword=keyword,
+        include_system=include_system,
     )
     return await query.aio_count()
+
+
+async def get_resources_by_ids(team_id: int, resource_ids: list[int]) -> dict[int, GtResource]:
+    """批量按 id 取本团队资源，返回 `{resource_id: GtResource}`（缺的键就是不存在/跨团队）。
+
+    调用方（#526 聊天附件校验）每幕最多 4 个 id，但仍走一条 `IN (...)` 而不是 N 次单查：
+    这条路径在每次发图消息时都会走，N+1 的成本没必要留着，且批量取天然带团队条件，
+    跨团队 id 直接落成「缺键」，与「不存在」同一口径（不泄露 id 在别处存在）。
+    """
+    ids = [int(rid) for rid in resource_ids]
+    if not ids:
+        return {}
+    rows = await (
+        GtResource.select()
+        .where(GtResource.team_id == team_id, GtResource.id.in_(ids))  # type: ignore[attr-defined]
+        .aio_execute()
+    )
+    return {row.id: row for row in rows}
 
 
 async def list_all_storage_paths(team_id: int) -> list[str]:

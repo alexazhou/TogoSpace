@@ -13,7 +13,7 @@ from dal.db import (
     gtTeamManager, gtRoomManager, gtRoomMessageManager, gtAgentManager, gtScheduleJobManager,
 )
 from model.dbModel.gtRoom import GtRoom
-from service import roomService, teamService, agentService
+from service import roomService, teamService, agentService, resourceService
 from service.roomService import ChatRoom
 from constants import SpecialAgent, RoomState, RoomType, OPERATOR_READ_INDEX_KEY
 from util import assertUtil
@@ -54,6 +54,9 @@ class MoveRoomPinRequest(BaseModel):
 class SendMessageRequest(BaseModel):
     content: str | None = None
     insert_immediately: bool = False
+    #: 图片附件引用（#526）：提交**已上传**的团队资源 ID，服务端校验后落成消息的
+    #: `attachments`。与 `content` 至少其一非空即可发送（纯图片消息允许空正文）。
+    resource_ids: List[int] = Field(default_factory=list)
 
 
 class RoomLastMessagesRequest(BaseModel):
@@ -490,8 +493,13 @@ class RoomMessagesHandler(BaseHandler):
             error_message="room is in init state, not activated by runtime services",
             error_code="room_not_ready",
         )
-        content = request.content
-        assertUtil.assertNotNull(content, error_message="content is required", error_code="invalid_request")
+        content = request.content or ""
+        resource_ids = list(request.resource_ids or [])
+        assertUtil.assertTrue(
+            bool(content.strip()) or bool(resource_ids),
+            error_message="content 与 resource_ids 不能同时为空",
+            error_code="invalid_request",
+        )
 
         if request.insert_immediately:
             assertUtil.assertTrue(
@@ -509,7 +517,11 @@ class RoomMessagesHandler(BaseHandler):
                 error_code="immediate_insert_driver_not_supported",
             )
 
-        await room.add_message(room.OPERATOR_MEMBER_ID, content, insert_immediately=request.insert_immediately)
+        # 附件校验必须在落库之前：消息一旦写入就带上了附件，回滚成本远高于先校验。
+        attachments = await resourceService.build_chat_attachments(gt_room.team_id, resource_ids)
+        await room.add_message(room.OPERATOR_MEMBER_ID, content,
+                              insert_immediately=request.insert_immediately,
+                              attachments=attachments)
         self.return_success()
 
 

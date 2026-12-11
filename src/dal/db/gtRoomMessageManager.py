@@ -15,7 +15,14 @@ async def append_room_message(
     send_time: datetime,
     insert_immediately: bool = False,
     seq: int | None = None,
+    attachments_json: str | None = None,
 ) -> GtRoomMessage:
+    """插入一条房间消息。
+
+    `attachments_json` 是**已序列化好**的附件数组文本（`None` = 无附件）：
+    序列化/解析统一收在 `model.dbModel.gtRoomMessage.dump_attachments` /
+    `parse_attachments_json` 里，本层不做二次加工，避免两处各有一套收敛规则。
+    """
     return await GtRoomMessage.aio_create(
         room_id=room_id,
         sender_id=sender_id,
@@ -23,6 +30,7 @@ async def append_room_message(
         send_time=send_time,
         insert_immediately=insert_immediately,
         seq=seq,
+        attachments_json=attachments_json,
     )
 
 

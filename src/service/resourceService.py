@@ -98,6 +98,35 @@ ERR_RESOURCE_EXISTS = "resource_exists"
 ERR_RESOURCE_DELETE_FORBIDDEN = "resource_delete_forbidden"
 ERR_TEAM_NOT_FOUND = "team_not_found"
 ERR_CONTAINER_UNAVAILABLE = "container_unavailable"
+#: 写进了系统保留前缀（`/.system/`）但不是聊天附件子目录（#526）。
+ERR_RESOURCE_PATH_RESERVED = "resource_path_reserved"
+#: 聊天消息附件校验失败（#526）：数量超限 / 不是图片 / 不属于本团队。
+ERR_CHAT_ATTACHMENT_TOO_MANY = "chat_attachment_too_many"
+ERR_CHAT_ATTACHMENT_NOT_IMAGE = "chat_attachment_not_image"
+
+#: 系统功能资源保留前缀（#526，设计 step2 §2.2）：不进入「设置 → 资源管理」列表与总数。
+#: 常量本体在 `util.resourceUtil`（dal 层拼过滤条件也要用，见那里的说明），此处只是
+#: 本模块内的别名，避免调用方为了用一次常量跨层 import。
+SYSTEM_RESERVED_PREFIX = resourceUtil.SYSTEM_RESERVED_PREFIX
+#: 聊天图片目录（`/.system/chat/<yyyyMMdd>/<短随机前缀>_<filename>`）。
+#:
+#: 它是对外上传接口**唯一**放行的 `/.system/` 子前缀：聊天图片由前端经公开上传接口
+#: 直接写入这里（契约 step2 §3.1「发送时上传到 `/.system/chat/`」，不新造上传接口），
+#: 因此不能整段禁掉 `/.system/`；而其余 `/.system/**` 一律拒绝——保留前缀的用途是
+#: 「让系统资源不混进用户资源列表」，不是「给客户端一块任意可写的隐藏空间」。
+CHAT_ATTACHMENT_PREFIX = resourceUtil.CHAT_ATTACHMENT_PREFIX
+
+#: 单条消息允许携带的图片数量上限（契约 step2 §2.3，前端同口径做预校验）。
+MAX_CHAT_ATTACHMENT_COUNT = 4
+
+#: 允许作为聊天附件发送的 MIME（与前端 `useChatImageAttachments` 的 accept 列表一致）。
+#: 只放浏览器可直接渲染的四种：HEIC 等未转换格式前端已拦，服务端不认。
+CHAT_ATTACHMENT_MIME_ALLOWLIST = frozenset({
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "image/gif",
+})
 
 #: TAR 头部/填充块的开销余量：判断「超限」时给 `docker cp` 的封装留这点字节，
 #: 免得 50 MB 的文件因为 512 字节对齐块被判成超限。
@@ -242,6 +271,24 @@ def _ext_of(file_name: str) -> str:
     return ext
 
 
+def is_system_reserved_path(resource_path: str) -> bool:
+    """路径是否落在系统保留前缀 `/.system/` 下（`/.system` 本身也算，防「差一层斜杠」绕过）。"""
+    path = resource_path or ""
+    return path == SYSTEM_RESERVED_PREFIX.rstrip("/") or path.startswith(SYSTEM_RESERVED_PREFIX)
+
+
+def is_user_writable_path(resource_path: str) -> bool:
+    """普通上传能否写入该路径。
+
+    保留前缀下**只**放行聊天附件子目录；其余 `/.system/**` 一律不可写。
+    注意这里判的是 `normalize_resource_path` 之后的规范形（恒以 `/` 开头、无 `.`/`..`
+    段、无 `//`），所以 `/.system/../x.png` 这类逃逸在规范化阶段就已被拒。
+    """
+    if not is_system_reserved_path(resource_path):
+        return True
+    return resource_path.startswith(CHAT_ATTACHMENT_PREFIX)
+
+
 async def _team_workdir(team_id: int) -> str:
     """团队工作目录（宿主视角），用于校验上传源 / 下载目标是否越界。"""
     gt_team = await gtTeamManager.get_team_by_id(team_id)
@@ -355,8 +402,13 @@ async def _ingest(
     description: str,
     declared_mime: Optional[str],
     writer: Writer,
+    allow_system_path: bool = False,
 ) -> GtResource:
-    """通用入库流程：staging 写入 → 校验 → 摘要 → 原子移动 → 写库（失败删盘）。"""
+    """通用入库流程：staging 写入 → 校验 → 摘要 → 原子移动 → 写库（失败删盘）。
+
+    `allow_system_path=False`（所有对外上传入口的默认值）时，`/.system/` 保留前缀
+    只有聊天附件子目录 `/.system/chat/` 可写，其余一律拒绝（#526）。
+    """
     safe_name, name_error = resourceUtil.sanitize_file_name(source_name)
     if name_error or not safe_name:
         raise TogoException(
@@ -369,6 +421,15 @@ async def _ingest(
         raise TogoException(
             error_message=f"资源路径不合法（{path_error or '为空'}）",
             error_code=ERR_RESOURCE_PATH_INVALID,
+        )
+
+    if not allow_system_path and not is_user_writable_path(normalized):
+        raise TogoException(
+            error_message=(
+                f"资源路径 '{normalized}' 落在系统保留前缀 '{SYSTEM_RESERVED_PREFIX}' 下，"
+                f"不允许普通上传写入（仅 '{CHAT_ATTACHMENT_PREFIX}' 子目录为聊天图片开放）"
+            ),
+            error_code=ERR_RESOURCE_PATH_RESERVED,
         )
 
     os.makedirs(_staging_dir(), exist_ok=True)
@@ -447,6 +508,7 @@ async def upload_from_bytes(
     resource_path: Optional[str] = None,
     description: str = "",
     mime_type: Optional[str] = None,
+    allow_system_path: bool = False,
 ) -> GtResource:
     """从内存字节入库（HTTP multipart 上传走这里）。"""
     if not data:
@@ -462,6 +524,7 @@ async def upload_from_bytes(
         description=description,
         declared_mime=mime_type,
         writer=lambda path: _write_bytes(path, data),
+        allow_system_path=allow_system_path,
     )
 
 
@@ -473,6 +536,7 @@ async def upload_from_host_path(
     resource_path: Optional[str] = None,
     description: str = "",
     mime_type: Optional[str] = None,
+    allow_system_path: bool = False,
 ) -> GtResource:
     """从宿主路径入库（Agent 在宿主环境上传走这里）。
 
@@ -494,6 +558,7 @@ async def upload_from_host_path(
         description=description,
         declared_mime=mime_type,
         writer=lambda path: _copy_file(source, path),
+        allow_system_path=allow_system_path,
     )
 
 
@@ -532,8 +597,14 @@ async def list_resources(
     keyword: Optional[str] = None,
     limit: int = 50,
     offset: int = 0,
+    include_system: bool = False,
 ) -> dict:
-    """分页列表 + 同口径总数（`items` / `total` 一次给全，调用方不用再算）。"""
+    """分页列表 + 同口径总数（`items` / `total` 一次给全，调用方不用再算）。
+
+    `include_system=False`（默认）时排除系统保留前缀 `/.system/%`（#526）：聊天图片
+    不进「设置 → 资源管理」。列表与总数**必须**传同一个值，否则会出现「列表不含、
+    总数含」的对不上读数。
+    """
     rows = await gtResourceManager.list_resources(
         team_id,
         prefix=prefix,
@@ -542,6 +613,7 @@ async def list_resources(
         keyword=keyword,
         limit=limit,
         offset=offset,
+        include_system=include_system,
     )
     total = await gtResourceManager.count_resources(
         team_id,
@@ -549,6 +621,7 @@ async def list_resources(
         mime_type=mime_type,
         creator_id=creator_id,
         keyword=keyword,
+        include_system=include_system,
     )
     return {
         "items": [row.to_json() for row in rows],
@@ -556,6 +629,76 @@ async def list_resources(
         "limit": max(0, int(limit)),
         "offset": max(0, int(offset)),
     }
+
+
+async def build_chat_attachments(team_id: int, resource_ids: list[int]) -> list[dict]:
+    """把前端传来的 `resource_ids` 校验并构造成**可信**的附件元信息列表（#526）。
+
+    校验四件事（设计 step2 §2.3-1，全部以服务端 `resources` 表为准，不信前端传的
+    path/mime）：
+
+    1. 数量：去重后不超过 `MAX_CHAT_ATTACHMENT_COUNT`；
+    2. 归属：每个 id 都必须属于当前团队 —— 跨团队与不存在统一报 `resource_not_found`，
+       避免用报错文案当「这个 id 在别处存在」的探查信号（与 `_require_resource` 同口径）；
+    3. 类型：`mime_type` 命中图片白名单；
+    4. 元信息：`filename` 取 `resource_path` 末段、`mime_type` 取库里记录（去参数、小写）。
+
+    返回顺序与入参一致（同一张图重复出现只保留一次，按首次出现的位置）。
+    """
+    unique_ids: list[int] = []
+    for raw_id in resource_ids or []:
+        try:
+            resource_id = int(raw_id)
+        except (TypeError, ValueError):
+            raise TogoException(
+                error_message=f"资源 ID 不是整数: {raw_id!r}",
+                error_code=ERR_RESOURCE_PATH_INVALID,
+            )
+        if resource_id <= 0:
+            raise TogoException(
+                error_message=f"资源 ID 必须是正整数: {resource_id}",
+                error_code=ERR_RESOURCE_PATH_INVALID,
+            )
+        if resource_id not in unique_ids:
+            unique_ids.append(resource_id)
+
+    if not unique_ids:
+        return []
+    if len(unique_ids) > MAX_CHAT_ATTACHMENT_COUNT:
+        raise TogoException(
+            error_message=(
+                f"单条消息最多携带 {MAX_CHAT_ATTACHMENT_COUNT} 张图片，"
+                f"本次提交了 {len(unique_ids)} 个资源"
+            ),
+            error_code=ERR_CHAT_ATTACHMENT_TOO_MANY,
+        )
+
+    rows = await gtResourceManager.get_resources_by_ids(team_id, unique_ids)
+    missing = [resource_id for resource_id in unique_ids if resource_id not in rows]
+    if missing:
+        raise TogoException(
+            error_message=f"资源不存在或不属于当前团队: {missing}",
+            error_code=ERR_RESOURCE_NOT_FOUND,
+        )
+
+    attachments: list[dict] = []
+    for resource_id in unique_ids:
+        row = rows[resource_id]
+        base_mime = (row.mime_type or "").split(";", 1)[0].strip().lower()
+        if base_mime not in CHAT_ATTACHMENT_MIME_ALLOWLIST:
+            raise TogoException(
+                error_message=(
+                    f"资源 {resource_id} 的类型 '{row.mime_type}' 不是可发送的图片类型"
+                    f"（仅支持 {'/'.join(sorted(CHAT_ATTACHMENT_MIME_ALLOWLIST))}）"
+                ),
+                error_code=ERR_CHAT_ATTACHMENT_NOT_IMAGE,
+            )
+        attachments.append({
+            "resource_id": row.id,
+            "filename": os.path.basename(row.resource_path or ""),
+            "mime_type": base_mime,
+        })
+    return attachments
 
 
 async def download_to_agent(

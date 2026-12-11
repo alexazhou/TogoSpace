@@ -560,3 +560,117 @@ async def test_successful_upload_does_not_log_replace_marker(env, caplog):
         for record in caplog.records
         if "ingest_replace_enoent" in record.getMessage()
     ] == []
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# #526 聊天图片：`/.system/` 保留前缀 + 资源列表隔离 + 附件校验
+# ─────────────────────────────────────────────────────────────────────────────
+
+#: 一段最小的 PNG 头（内容无意义，`detect_mime_type` 只看扩展名）。
+_PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x00" * 8
+
+
+async def _upload_chat_image(env, *, name: str = "shot.png", team_id: int = TEAM_ID, day: str = "20261212"):
+    return await _upload(
+        env,
+        team_id=team_id,
+        resource_path=f"/.system/chat/{day}/ab12_{name}",
+        source_name=name,
+        data=_PNG_BYTES,
+        description="",
+    )
+
+
+async def test_system_reserved_prefix_rejects_normal_upload(env):
+    """普通上传写不进 `/.system/`（除聊天子目录），且失败路径不留残留。"""
+    for bad in ("/.system/x.png", "/.system", "/.system/private/a.png", "/.system/chatx/a.png"):
+        with pytest.raises(TogoException) as err:
+            await _upload(env, resource_path=bad, source_name="x.png", data=_PNG_BYTES)
+        assert err.value.error_code == resourceService.ERR_RESOURCE_PATH_RESERVED, bad
+        assert resourceService.SYSTEM_RESERVED_PREFIX in err.value.error_message
+
+    assert _staging_entries(env) == [], "被拒路径不得在 .staging 留下临时文件"
+    assert _team_files(env) == [], "被拒路径不得落最终文件"
+    assert await gtResourceManager.count_resources(TEAM_ID) == 0
+
+
+async def test_chat_attachment_prefix_is_uploadable(env):
+    """`/.system/chat/` 是对外上传唯一放行的保留子前缀（否则前端发图必然 400）。"""
+    row = await _upload_chat_image(env)
+
+    assert row.resource_path == "/.system/chat/20261212/ab12_shot.png"
+    assert row.mime_type == "image/png"
+    assert _team_files(env), "文件必须真的落盘（不是只写库）"
+
+
+async def test_list_and_count_exclude_system_resources_by_default(env):
+    """聊天图片默认不进「资源管理」列表与总数；`include_system=True` 才看得到。"""
+    normal = await _upload(env)
+    chat = await _upload_chat_image(env)
+
+    default = await resourceService.list_resources(TEAM_ID)
+    assert [item["id"] for item in default["items"]] == [normal.id]
+    assert default["total"] == 1
+
+    included = await resourceService.list_resources(TEAM_ID, include_system=True)
+    assert {item["id"] for item in included["items"]} == {normal.id, chat.id}
+    assert included["total"] == 2
+
+    # 只给 prefix="/.system/" 拿不到系统资源：默认排除条件与它叠加成空集（契约写明的行为）
+    assert (await resourceService.list_resources(TEAM_ID, prefix="/.system/"))["total"] == 0
+
+
+async def test_build_chat_attachments_uses_server_side_metadata(env):
+    """附件元信息一律来自 `resources` 表：文件名取 `resource_path` 末段、类型取库里记录。"""
+    row = await _upload_chat_image(env)
+
+    attachments = await resourceService.build_chat_attachments(TEAM_ID, [row.id])
+
+    assert attachments == [{
+        "resource_id": row.id,
+        "filename": "ab12_shot.png",
+        "mime_type": "image/png",
+    }]
+
+
+async def test_build_chat_attachments_enforces_count_limit_before_db(env):
+    """数量上限：超过 4 个先被拦（**在查库之前**，不需要这些 id 真实存在）。"""
+    with pytest.raises(TogoException) as err:
+        await resourceService.build_chat_attachments(TEAM_ID, [1, 2, 3, 4, 5])
+
+    assert err.value.error_code == resourceService.ERR_CHAT_ATTACHMENT_TOO_MANY
+    assert "4" in err.value.error_message
+
+
+async def test_build_chat_attachments_dedups_ids(env):
+    row = await _upload_chat_image(env)
+
+    attachments = await resourceService.build_chat_attachments(TEAM_ID, [row.id, row.id, row.id])
+
+    assert len(attachments) == 1
+    assert attachments[0]["resource_id"] == row.id
+
+
+async def test_build_chat_attachments_rejects_cross_team_resource(env):
+    """跨团队引用与「不存在」同口径：`resource_not_found`（不泄露 id 在别处存在）。"""
+    other_team_row = await _upload_chat_image(env, team_id=OTHER_TEAM_ID)
+
+    with pytest.raises(TogoException) as err:
+        await resourceService.build_chat_attachments(TEAM_ID, [other_team_row.id])
+
+    assert err.value.error_code == resourceService.ERR_RESOURCE_NOT_FOUND
+
+
+async def test_build_chat_attachments_rejects_non_image_mime(env):
+    """非图片（如 PDF）不得作为聊天附件——判据取自库里的 MIME，不信前端声明。"""
+    pdf = await _upload(env, resource_path="/report.pdf", source_name="report.pdf", data=b"%PDF-1.4")
+
+    with pytest.raises(TogoException) as err:
+        await resourceService.build_chat_attachments(TEAM_ID, [pdf.id])
+
+    assert err.value.error_code == resourceService.ERR_CHAT_ATTACHMENT_NOT_IMAGE
+    assert pdf.mime_type in err.value.error_message
+
+
+async def test_build_chat_attachments_empty_input_returns_empty(env):
+    assert await resourceService.build_chat_attachments(TEAM_ID, []) == []
