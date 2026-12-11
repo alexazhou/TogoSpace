@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import ChatMessageItem from './ChatMessageItem.vue';
+import MobileImagePreview from './MobileImagePreview.vue';
 import { buildMessageRows, messageKey } from './messageRows';
 import type { MessageInfo } from '../../../types';
 
@@ -21,11 +22,14 @@ const props = withDefaults(defineProps<{
   loadingHistory?: boolean;
   loadingInitial?: boolean;
   loadError?: string;
+  /** #528：图片附件按 `(teamId, resourceId)` 拉内容；`null` 时只显示占位。 */
+  teamId?: number | null;
 }>(), {
   hasMoreHistory: false,
   loadingHistory: false,
   loadingInitial: false,
   loadError: '',
+  teamId: null,
 });
 
 const emit = defineEmits<{
@@ -34,6 +38,24 @@ const emit = defineEmits<{
   /** 点某条消息的发送者（头像/名字）→ 交给页面去开该 Agent 的活动卡片（#514）。 */
   openAgent: [agentId: number];
 }>();
+
+/**
+ * #528：全屏预览层放在列表这一层持有 —— 每个气泡各持一份状态会让「滑动切换」
+ * 变成只能在单条消息内部翻页；在这里持有，点任意一张图进入的都是同一层覆盖物。
+ */
+const previewImages = ref<Array<{ url: string; filename: string }>>([]);
+const previewIndex = ref(0);
+const previewOpen = computed(() => previewImages.value.length > 0);
+
+function openImagePreview(index: number, images: Array<{ url: string; filename: string }>): void {
+  previewImages.value = images;
+  previewIndex.value = index;
+}
+
+function closeImagePreview(): void {
+  previewImages.value = [];
+  previewIndex.value = 0;
+}
 
 const { t } = useI18n();
 
@@ -158,9 +180,18 @@ defineExpose({ scrollToBottom, isNearBottom });
         :message="row.message"
         :show-sender="row.showSender"
         :show-avatar="row.showAvatar"
+        :team-id="props.teamId"
         @open-agent="emit('openAgent', $event)"
+        @open-image="openImagePreview"
       />
     </div>
+
+    <MobileImagePreview
+      v-if="previewOpen"
+      :images="previewImages"
+      :start-index="previewIndex"
+      @close="closeImagePreview"
+    />
   </div>
 </template>
 

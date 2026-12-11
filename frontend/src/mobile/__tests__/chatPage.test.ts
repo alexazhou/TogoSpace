@@ -202,7 +202,7 @@ describe('mobile/pages/MobileChatPage', () => {
     await wrapper.find('.mx-composer__send').trigger('click');
     await flushPromises();
 
-    expect(postRoomMessageMock).toHaveBeenCalledWith(ROOM_ID, '我发的一条');
+    expect(postRoomMessageMock).toHaveBeenCalledWith(ROOM_ID, '我发的一条', false, []);
     expect((textarea.element as HTMLTextAreaElement).value).toBe('');
     expect(renderedContents(wrapper)[renderedContents(wrapper).length - 1]).toBe('我发的一条');
   });
@@ -225,7 +225,7 @@ describe('mobile/pages/MobileChatPage', () => {
     await flushPromises();
 
     expect(postRoomMessageMock).toHaveBeenCalledTimes(2);
-    expect(postRoomMessageMock).toHaveBeenLastCalledWith(ROOM_ID, '会失败的一条');
+    expect(postRoomMessageMock).toHaveBeenLastCalledWith(ROOM_ID, '会失败的一条', false, []);
     expect(wrapper.find('.mx-composer__error').exists()).toBe(false);
     expect((textarea.element as HTMLTextAreaElement).value).toBe('');
   });
