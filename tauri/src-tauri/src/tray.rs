@@ -21,11 +21,7 @@ pub struct TrayState {
 }
 
 fn backend_url(app: &AppHandle) -> String {
-    app.state::<crate::BackendUrl>()
-        .0
-        .lock()
-        .map(|value| value.clone())
-        .unwrap_or_else(|_| String::new())
+    app.state::<crate::BackendUrl>().get()
 }
 
 fn auth_token(app: &AppHandle) -> String {

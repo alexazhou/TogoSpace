@@ -3,14 +3,39 @@ use std::process::Child;
 use std::sync::Arc;
 use std::time::Duration;
 
-/// 把监听地址转换成前端可访问的 URL：0.0.0.0 对外监听映射回 127.0.0.1。
+/// 把监听地址转换成前端可访问的 URL：通配地址映射回回环 `127.0.0.1`，非通配 IPv6 字面量补方括号。
 pub fn generate_client_url(host: &str, port: u16) -> String {
-    let client_host = if host == "0.0.0.0" {
+    let trimmed = host.trim();
+    let client_host = if matches!(trimmed, "" | "0.0.0.0" | "::" | "[::]" | "0:0:0:0:0:0:0:0" | "*") {
         "127.0.0.1"
     } else {
-        host
+        trimmed
     };
-    format!("http://{}:{}", client_host, port)
+    let authority = if client_host.contains(':') && !client_host.starts_with('[') {
+        format!("[{}]", client_host)
+    } else {
+        client_host.to_string()
+    };
+    format!("http://{}:{}", authority, port)
+}
+
+/// 把后端 `READY url=…` 上报的监听地址归一成客户端可用 base URL；解析失败原样返回。
+pub fn normalize_client_url(url: &str) -> String {
+    let raw = url.trim();
+    let Some(rest) = raw.strip_prefix("http://") else {
+        return raw.to_string();
+    };
+    let authority = rest.split('/').next().unwrap_or(rest);
+    let Some((host, port)) = authority.rsplit_once(':') else {
+        return raw.to_string();
+    };
+    if port.contains(']') {
+        return raw.to_string();
+    }
+    let Ok(port) = port.parse::<u16>() else {
+        return raw.to_string();
+    };
+    generate_client_url(host, port)
 }
 
 /// 子进程 stdio 的来源流
@@ -109,6 +134,28 @@ mod tests {
     fn client_url_maps_wildcard_host_to_loopback() {
         assert_eq!(generate_client_url("0.0.0.0", 8180), "http://127.0.0.1:8180");
         assert_eq!(generate_client_url("127.0.0.1", 4321), "http://127.0.0.1:4321");
+    }
+
+    #[test]
+    fn client_url_normalizes_wildcard_and_ipv6() {
+        for host in ["0.0.0.0", "::", "[::]", "0:0:0:0:0:0:0:0", "*", "", " 0.0.0.0 "] {
+            assert_eq!(generate_client_url(host, 8180), "http://127.0.0.1:8180");
+        }
+        assert_eq!(generate_client_url("192.168.1.5", 8180), "http://192.168.1.5:8180");
+        assert_eq!(generate_client_url("myhost.local", 8180), "http://myhost.local:8180");
+        assert_eq!(generate_client_url("::1", 8180), "http://[::1]:8180");
+        assert_eq!(generate_client_url("[::1]", 8180), "http://[::1]:8180");
+    }
+
+    #[test]
+    fn normalize_client_url_handles_valid_and_invalid_inputs() {
+        assert_eq!(normalize_client_url("http://0.0.0.0:8180"), "http://127.0.0.1:8180");
+        assert_eq!(normalize_client_url("http://[::]:8180/"), "http://127.0.0.1:8180");
+        assert_eq!(normalize_client_url("http://192.168.1.5:8180"), "http://192.168.1.5:8180");
+        assert_eq!(normalize_client_url("http://[::1]:8180"), "http://[::1]:8180");
+        for raw in ["", "not-a-url", "http://0.0.0.0", "http://[::1]", "http://0.0.0.0:abc", "https://x:1"] {
+            assert_eq!(normalize_client_url(raw), raw.trim());
+        }
     }
 
     #[cfg(unix)]

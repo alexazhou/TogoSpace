@@ -311,12 +311,13 @@ fn handle_ready(app: &tauri::AppHandle, url: &str) {
     }
 
     cancel_start_timeout();
-    logger::log("shell", format!("backend ready, url={}", url));
 
     if let Some(backend_url) = app.try_state::<crate::BackendUrl>() {
-        if let Ok(mut value) = backend_url.0.lock() {
-            *value = url.to_string();
-        }
+        let client_url = backend_url.set_from_listen_url(url);
+        logger::log(
+            "shell",
+            format!("backend ready, listen_url={} client_url={}", url, client_url),
+        );
     }
 
     let launch = app.state::<BackendLaunchConfig>().inner().clone();
