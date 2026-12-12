@@ -290,8 +290,6 @@ function handleEnterKey(e: KeyboardEvent): void {
         @keydown.enter.exact="handleEnterKey"
       ></textarea>
       <div class="composer-foot">
-        <span>{{ t('chat.sendHint') }}</span>
-        <span v-if="props.imageNotice" class="composer-image-notice">{{ props.imageNotice }}</span>
         <button
           type="button"
           class="composer-image-picker"
@@ -301,6 +299,8 @@ function handleEnterKey(e: KeyboardEvent): void {
         >
           {{ t('chat.imagePick') }}
         </button>
+        <span>{{ t('chat.sendHint') }}</span>
+        <span v-if="props.imageNotice" class="composer-image-notice">{{ props.imageNotice }}</span>
         <input
           ref="fileInputRef"
           class="composer-image-input"
@@ -411,12 +411,20 @@ function handleEnterKey(e: KeyboardEvent): void {
 
 .composer-foot {
   position: relative;
-  display: block;
+  display: flex;
+  align-items: center;
+  gap: 6px;
   flex-shrink: 0;
   margin-top: 0;
-  padding: 12px 124px 9px 12px;
+  /* 右侧只给发送按钮留位（图片按钮已移到左下角） */
+  padding: 10px 56px 10px 10px;
   font-size: 0.74rem;
   background: transparent;
+}
+
+/* 提示文字靠右（贴着发送按钮），图片按钮留在左下角 */
+.composer-foot span:not(.composer-image-notice) {
+  margin-left: auto;
 }
 
 .composer-foot span {
@@ -481,9 +489,7 @@ function handleEnterKey(e: KeyboardEvent): void {
 
 /* 与 Agent 督导输入区的「选择图片」文本按钮同形（#527 反馈：emoji 换成文本） */
 .composer-image-picker {
-  position: absolute;
-  right: 57px;
-  bottom: 9px;
+  flex-shrink: 0;
   padding: 1px 6px;
   border: 1px solid var(--border-subtle);
   border-radius: 4px;
