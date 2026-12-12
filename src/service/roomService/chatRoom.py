@@ -199,14 +199,24 @@ class ChatRoom:
         return await self._store.has_unread_messages(agent_id)
 
     async def add_message(self, sender_id: int, content: str, send_time: datetime | None = None, *,
-                          insert_immediately: bool = False) -> None:
-        await self._append_message(sender_id, content, send_time=send_time, insert_immediately=insert_immediately)
+                          insert_immediately: bool = False,
+                          attachments: list[dict] | None = None) -> None:
+        """追加一条消息。
+
+        `attachments` 是**服务端已校验并构造好**的附件元信息列表
+        （`[{resource_id, filename, mime_type}]`）；调用方不得直接把前端传的
+        path/mime 塞进来（校验在 `resourceService.build_chat_attachments`）。
+        """
+        await self._append_message(sender_id, content, send_time=send_time,
+                                   insert_immediately=insert_immediately,
+                                   attachments=attachments)
 
     async def _append_message(
         self, sender_id: int, content: str,
         send_time: datetime | None = None, *,
         update_turn_state: bool = True,
         insert_immediately: bool = False,
+        attachments: list[dict] | None = None,
     ) -> None:
         assertUtil.assertTrue(
             self.can_post_message(sender_id),
@@ -235,6 +245,7 @@ class ChatRoom:
         message = GtRoomMessage(room_id=self.room_id, sender_id=sender_id,
                                 content=content, send_time=send_time or datetime.now(),
                                 insert_immediately=insert_immediately)
+        message.attachments = list(attachments) if attachments else None
         message.sender_display_name = agent.display_name
 
         # 唯一写入路径：插入即分配 seq，无论 insert_immediately 与房间状态。

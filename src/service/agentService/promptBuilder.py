@@ -16,17 +16,50 @@ from util import configUtil
 logger = logging.getLogger(__name__)
 
 
-def build_turn_begin_prompt(room_name: str, messages: list[tuple[str, str, datetime | None]]) -> str:
+def _format_attachment_line(attachment: dict) -> str:
+    """单条附件提示行（契约 step2 §2.3-2，格式逐字固定，前端/文档/test 都按它断言）。"""
+    return (
+        f'[附件: resource_id={attachment.get("resource_id")}, '
+        f'filename="{attachment.get("filename")}", '
+        f'mime_type="{attachment.get("mime_type")}"]'
+    )
+
+
+def render_message_content(content: str, attachments: list[dict] | None) -> str:
+    """把附件提示拼进**渲染输出**，不碰 `msg.content`（#526，契约硬要求）。
+
+    为什么在渲染层拼而不是在消息里存一份拼好的文本：`content` 是用户原始输入，
+    一旦把附件提示写进去，前端展示、搜索结果、消息去重全都会被这行提示污染；
+    而 Agent 需要的只是「这条消息带着哪些资源」，那是渲染期的事。
+
+    纯图片消息（`content` 为空）渲染后只有附件行 —— 发送者与时间在 YAML 的
+    `sender` / `sendTime` 字段里，不会因为正文为空而丢上下文。
+    """
+    lines = [_format_attachment_line(item) for item in (attachments or [])]
+    if not lines:
+        return content
+    body = content or ""
+    return "\n".join([body, *lines]) if body else "\n".join(lines)
+
+
+def build_turn_begin_prompt(room_name: str, messages: list[tuple]) -> str:
     """构建 turn begin prompt，使用 YAML 格式。
 
     Args:
         room_name: 房间名称
-        messages: 消息列表，每项为 (sender, content, send_time) 元组
+        messages: 消息列表，每项为 `(sender, content, send_time)`；带附件时可为
+            `(sender, content, send_time, attachments)`（`attachments` 为
+            `[{resource_id, filename, mime_type}]`，由渲染层拼成 `[附件: ...]` 行）。
     """
-    msg_data = [
-        {"sender": sender, "sendTime": _format_time(send_time), "content": content}
-        for sender, content, send_time in messages
-    ]
+    msg_data = []
+    for item in messages:
+        sender, content, send_time, *rest = item
+        attachments = rest[0] if rest else None
+        msg_data.append({
+            "sender": sender,
+            "sendTime": _format_time(send_time),
+            "content": render_message_content(content, attachments),
+        })
     return render_prompt(
         "turn_begin.j2",
         room_name=room_name,
@@ -41,11 +74,11 @@ def build_turn_begin_prompt_from_messages(
     exclude_agent_id: int,
 ) -> str:
     """从消息列表构建 turn begin prompt，自动过滤自己的消息。"""
-    filtered_messages: list[tuple[str, str, datetime | None]] = []
+    filtered_messages: list[tuple] = []
     for msg in messages:
         if msg.sender_id == exclude_agent_id:
             continue
-        filtered_messages.append((msg.sender_display_name, msg.content, msg.send_time))
+        filtered_messages.append((msg.sender_display_name, msg.content, msg.send_time, msg.attachments))
     return build_turn_begin_prompt(room_name, filtered_messages)
 
 
@@ -62,7 +95,11 @@ def build_turn_update_prompt(
         exclude_agent_id: 需要过滤掉的 agent_id（通常为当前 Agent 自己）
     """
     filtered = [
-        {"sender": msg.sender_display_name, "sendTime": _format_time(msg.send_time), "content": msg.content}
+        {
+            "sender": msg.sender_display_name,
+            "sendTime": _format_time(msg.send_time),
+            "content": render_message_content(msg.content, msg.attachments),
+        }
         for msg in messages
         if msg.sender_id != exclude_agent_id
     ]

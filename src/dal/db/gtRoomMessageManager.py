@@ -15,7 +15,14 @@ async def append_room_message(
     send_time: datetime,
     insert_immediately: bool = False,
     seq: int | None = None,
+    attachments: list[dict] | None = None,
 ) -> GtRoomMessage:
+    """插入一条房间消息。
+
+    `attachments` 是结构化的附件元信息列表（`None` = 无附件），由 `JsonField` 负责
+    TEXT ↔ JSON 互转；本层不做序列化，也不加工内容（校验在
+    `resourceService.build_chat_attachments`，落库形状由模型字段保证）。
+    """
     return await GtRoomMessage.aio_create(
         room_id=room_id,
         sender_id=sender_id,
@@ -23,6 +30,7 @@ async def append_room_message(
         send_time=send_time,
         insert_immediately=insert_immediately,
         seq=seq,
+        attachments=attachments,
     )
 
 
