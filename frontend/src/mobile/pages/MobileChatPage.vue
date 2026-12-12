@@ -260,6 +260,8 @@ function syncViewportHeight(): void {
     lastKeyboardOpen = false;
     lastViewportHeight = 0;
     element.style.removeProperty('--mx-vv-height');
+    // 键盘收起后 home indicator 重新露出来，底部安全区要还回去。
+    element.style.removeProperty('--mx-composer-inset-bottom');
     return;
   }
   if (lastKeyboardOpen && height === lastViewportHeight) {
@@ -268,6 +270,9 @@ function syncViewportHeight(): void {
   lastKeyboardOpen = true;
   lastViewportHeight = height;
   element.style.setProperty('--mx-vv-height', `${height}px`);
+  // 键盘已盖住 home indicator：PWA standalone 下 env(safe-area-inset-bottom) 仍是 34px，
+  // 输入条再垫这段安全区就多出 34pt 空隙，所以展开期间把它压成 0（收起时移除该变量复原）。
+  element.style.setProperty('--mx-composer-inset-bottom', '0px');
   // 键盘弹出后列表可视高度变小：贴回底部，避免用户要在盲区里手动找最后一条。
   void listRef.value?.scrollToBottom();
 }

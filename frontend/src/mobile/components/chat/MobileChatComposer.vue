@@ -519,7 +519,13 @@ defineExpose({ focus: () => textareaRef.value?.focus() });
  * 主键用本仓「自己发的消息」同一底色（`--interactive-selected`），深浅主题都看得清。
  */
 .mx-composer--wechat {
-  padding: 6px 10px calc(6px + var(--mx-safe-bottom));
+  /* 底部安全区可由页面在「键盘已展开」时压成 0：
+   * iOS PWA standalone 下键盘弹出后仍报 env(safe-area-inset-bottom)=34px，
+   * 但 home indicator 已被键盘盖住，再垫一段安全区就是白撑 34pt 的空隙
+   * （Safari 浏览器模式该值为 0，所以只有 PWA 看得出）。页面在键盘展开时把
+   * `--mx-composer-inset-bottom` 置 0px、收起时移除，这里保留 `--mx-safe-bottom`
+   * 作为兜底 —— 未设置该变量时行为与原来完全一致。 */
+  padding: 6px 10px calc(6px + var(--mx-composer-inset-bottom, var(--mx-safe-bottom)));
   border-top: 0;
   background: var(--surface-page);
 }

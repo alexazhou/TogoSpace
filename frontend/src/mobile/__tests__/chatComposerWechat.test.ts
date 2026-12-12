@@ -105,6 +105,11 @@ describe('MobileChatComposer 微信形态（#533）', () => {
     expect(footer).toMatch(/background:\s*var\(--surface-page\)/);
     // 键盘收起时输入条下方保留底部安全区（home indicator 那条不被压掉）
     expect(footer).toMatch(/padding:[^;]*var\(--mx-safe-bottom\)/);
+    // 但这一层必须是**可覆盖的**：页面在键盘展开时把 inset 变量压成 0px，
+    // 兜底才回落 --mx-safe-bottom（PWA standalone 键盘展开会多垫 34pt，见 #533 补充）。
+    expect(footer).toMatch(
+      /padding:[^;]*var\(--mx-composer-inset-bottom,\s*var\(--mx-safe-bottom\)\)/,
+    );
 
     const field = ruleBody(composerStyle, '.mx-composer--wechat .mx-composer__field');
     expect(field).toMatch(/background:\s*var\(--surface-panel\)/);

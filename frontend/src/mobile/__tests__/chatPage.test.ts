@@ -275,11 +275,15 @@ describe('mobile/pages/MobileChatPage', () => {
     viewport.height = 532;
     listeners.get('resize')?.();
     expect(page.style.getPropertyValue('--mx-vv-height')).toBe('532px');
+    // 同时把输入条底部安全区压成 0：键盘已盖住 home indicator，
+    // PWA standalone 下 env(safe-area-inset-bottom) 仍是 34px，会白撑一段空隙。
+    expect(page.style.getPropertyValue('--mx-composer-inset-bottom')).toBe('0px');
 
-    // 键盘收起：变量清掉，交回 100%。
+    // 键盘收起：变量清掉，交回 100%，安全区还回去（走 --mx-safe-bottom 兜底）。
     viewport.height = 852;
     listeners.get('resize')?.();
     expect(page.style.getPropertyValue('--mx-vv-height')).toBe('');
+    expect(page.style.getPropertyValue('--mx-composer-inset-bottom')).toBe('');
 
     wrapper.unmount();
     // 卸载时监听与房间上下文都要摘掉，避免离开页面还在收事件。
@@ -321,13 +325,16 @@ describe('mobile/pages/MobileChatPage', () => {
     listeners.get('resize')?.();
     listeners.get('scroll')?.();
     listeners.get('resize')?.();
-    expect(setSpy).toHaveBeenCalledTimes(1);
+    // 弹起这一档只写一轮（高度 + 输入条底部安全区两个变量），后续同高度的帧不再写。
+    expect(setSpy).toHaveBeenCalledTimes(2);
+    const afterKeyboardOpen = setSpy.mock.calls.length;
     expect(page.style.getPropertyValue('--mx-vv-height')).toBe('532px');
+    expect(page.style.getPropertyValue('--mx-composer-inset-bottom')).toBe('0px');
 
     // 高度真的变了（键盘还在弹/收）就必须跟进。
     viewport.height = 500;
     listeners.get('resize')?.();
-    expect(setSpy).toHaveBeenCalledTimes(2);
+    expect(setSpy).toHaveBeenCalledTimes(afterKeyboardOpen + 2);
     expect(page.style.getPropertyValue('--mx-vv-height')).toBe('500px');
 
     // 收起：清变量（removeProperty）不再写 setProperty，重复事件也不重复清。
@@ -335,7 +342,8 @@ describe('mobile/pages/MobileChatPage', () => {
     listeners.get('resize')?.();
     listeners.get('scroll')?.();
     expect(page.style.getPropertyValue('--mx-vv-height')).toBe('');
-    expect(setSpy).toHaveBeenCalledTimes(2);
+    expect(page.style.getPropertyValue('--mx-composer-inset-bottom')).toBe('');
+    expect(setSpy).toHaveBeenCalledTimes(afterKeyboardOpen + 2);
 
     wrapper.unmount();
     Reflect.deleteProperty(window, 'visualViewport');
