@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, onMounted, ref, useTemplateRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRoute, useRouter } from 'vue-router';
 import { getTaskDetail, getTeamTasks } from '../../api';
@@ -7,6 +7,7 @@ import { getAgentAvatarUrl } from '../../avatar';
 import { useTeamAgents } from '../../realtime/selectors';
 import { displayName } from '../../utils';
 import type { AgentTask } from '../../types';
+import { useKeyboardViewport } from '../composables/useKeyboardViewport';
 import { useMobileBack } from '../composables/useMobileBack';
 import { useMobileRuntime } from '../composables/useMobileRuntime';
 import { usePullToRefresh } from '../composables/usePullToRefresh';
@@ -258,6 +259,7 @@ function selectFilter(filter: TaskFilter): void {
     query: filter === 'all' ? {} : { filter },
   });
 }
+  useKeyboardViewport(useTemplateRef<HTMLElement>('pageRef'));
 </script>
 
 <template>
@@ -270,7 +272,7 @@ function selectFilter(filter: TaskFilter): void {
     @back="closeDetail"
   />
 
-  <section v-else class="mx-page">
+  <section v-else ref="pageRef" class="mx-page">
     <!-- 头部一条到底：标题 + 条数 + 主题切换 + 筛选 chips（不再叠「顶栏 / 标题条」两层）。
          **不给团队切换**——任务列表跟随当前团队，在这一页切团队只会让人分不清看到的是哪队任务；
          也**不给搜索与新建任务**（搜索后端无接口、手机端无新建任务能力，放上去是空壳）。 -->

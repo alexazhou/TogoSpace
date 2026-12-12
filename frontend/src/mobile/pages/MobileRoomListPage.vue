@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue';
+import { computed, ref, useTemplateRef } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
 import MobileNewRoomSheet from '../components/MobileNewRoomSheet.vue';
 import MobilePullRefresh from '../components/MobilePullRefresh.vue';
 import MobileRoomRow from '../components/MobileRoomRow.vue';
 import MobileTopBar from '../components/MobileTopBar.vue';
+import { useKeyboardViewport } from '../composables/useKeyboardViewport';
 import { useLastOpenedRoom } from '../composables/useLastOpenedRoom';
 import { usePullToRefresh } from '../composables/usePullToRefresh';
 import { useMobileRuntime } from '../composables/useMobileRuntime';
@@ -40,6 +41,8 @@ const SHOW_AGENT_CHATS_STORAGE_KEY = 'console-show-agent-chats';
  */
 const router = useRouter();
 const { t } = useI18n();
+const pageRef = useTemplateRef<HTMLElement>('pageRef');
+useKeyboardViewport(pageRef);
 const { teamId, ready, error, switchTeam } = useMobileRuntime();
 
 const rooms = useTeamRooms(teamId);
@@ -159,7 +162,7 @@ function rowActive(room: RoomState): boolean {
 </script>
 
 <template>
-  <section class="mx-page">
+  <section ref="pageRef" class="mx-page">
     <MobileTopBar
       v-model:query="query"
       :teams="teams"

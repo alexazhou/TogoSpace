@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, ref, useTemplateRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { getAgentDetail } from '../../api';
 import { getAgentAvatarUrl } from '../../avatar';
@@ -11,6 +11,7 @@ import MobileAgentMemoryPanel from '../components/agent/MobileAgentMemoryPanel.v
 import MobileAgentPropertiesPanel from '../components/agent/MobileAgentPropertiesPanel.vue';
 import MobileAgentTaskPanel from '../components/agent/MobileAgentTaskPanel.vue';
 import MobileBackButton from '../components/MobileBackButton.vue';
+import { useKeyboardViewport } from '../composables/useKeyboardViewport';
 import { useMobileBack } from '../composables/useMobileBack';
 import {
   AGENT_CARD_TABS,
@@ -109,10 +110,11 @@ watch(
   },
   { immediate: true },
 );
+  useKeyboardViewport(useTemplateRef<HTMLElement>('pageRef'));
 </script>
 
 <template>
-  <section class="mx-page mx-page--detail">
+  <section ref="pageRef" class="mx-page mx-page--detail">
     <header class="mx-page__header mx-page__header--detail">
       <MobileBackButton @click="goBack" />
 

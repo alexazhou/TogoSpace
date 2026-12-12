@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
 import MobileChatComposer from '../components/chat/MobileChatComposer.vue';
 import MobileBackButton from '../components/MobileBackButton.vue';
 import MobileMessageList from '../components/chat/MobileMessageList.vue';
 import { describeRejectedImages } from '../components/chat/imageNotice';
+import { useKeyboardViewport } from '../composables/useKeyboardViewport';
 import { useMobileBack } from '../composables/useMobileBack';
 import { useMobileRuntime } from '../composables/useMobileRuntime';
 import { useRoomMessageHistory, useRoomMessages, useTeamAgents, useTeamRooms } from '../../realtime/selectors';
@@ -116,14 +117,6 @@ const imageNotice = computed(() => describeRejectedImages(
   MAX_CHAT_IMAGE_SIZE_MB,
 ));
 
-function handleAddImages(files: File[]): void {
-  imageAttachments.addFiles(files);
-}
-
-function handleRemoveImage(localId: string): void {
-  imageAttachments.remove(localId);
-}
-
 function handleRetryImage(localId: string): void {
   const currentTeamId = teamId.value;
   if (currentTeamId === null) {
@@ -183,27 +176,25 @@ async function handleSubmit(): Promise<void> {
   sending.value = true;
   sendError.value = '';
 
-  // 上传在发送时机统一做（设计 §1）：已成功的项有 `uploadedResource` 缓存，
-  // 失败后重试只补传没成功的那几张。
-  let resourceIds: number[] = [];
-  if (hasImages) {
-    const currentTeamId = teamId.value;
-    if (currentTeamId === null) {
-      sendError.value = t('chat.imageUploadFailed');
-      sending.value = false;
-      return;
-    }
-    const uploaded = await imageAttachments.uploadAll(currentTeamId);
-    if (uploaded.failed.length > 0) {
-      // 上传失败：**草稿与已选图片都留着**，用户直接再按发送就是重试。
-      sendError.value = t('chat.imageUploadFailed');
-      sending.value = false;
-      return;
-    }
-    resourceIds = uploaded.resourceIds;
-  }
-
   try {
+    // 上传在发送时机统一做（设计 §1）：已成功的项有 `uploadedResource` 缓存，
+    // 失败后重试只补传没成功的那几张。
+    let resourceIds: number[] = [];
+    if (hasImages) {
+      const currentTeamId = teamId.value;
+      if (currentTeamId === null) {
+        sendError.value = t('chat.imageUploadFailed');
+        return;
+      }
+      const uploaded = await imageAttachments.uploadAll(currentTeamId);
+      if (uploaded.failed.length > 0) {
+        // 上传失败：**草稿与已选图片都留着**，用户直接再按发送就是重试。
+        sendError.value = t('chat.imageUploadFailed');
+        return;
+      }
+      resourceIds = uploaded.resourceIds;
+    }
+
     await postRoomMessage(props.roomId, content, false, resourceIds);
     draft.value = '';
     imageAttachments.clear();
@@ -233,106 +224,16 @@ function openAgentCard(agentId: number): void {
   void router.push({ name: 'mobile-agent-card', params: { agentId: String(agentId) } });
 }
 
-/**
- * 键盘/可见区域同步：`visualViewport` 在 iOS 上会随键盘缩放，布局视口不会。
- * 只在键盘真的挡住内容时（可见高度比布局高度小 80px 以上）收紧页面高度，
- * 其余情况清掉变量交回 100%，避免 PWA standalone 下把安全区算错。
- *
- * #533：`scroll` 事件在键盘动画期间会连续触发（每帧一次），因此这里记住上一次的
- * 键盘态与高度，**值没变就不重设变量、也不抢滚动** —— 重复 setProperty 会让 iOS 在
- * 键盘动画中重排，表现为输入条抖动 / 页面被顶飞；抢 `scrollToBottom` 还会和用户手指抢滚动。
- */
-let lastKeyboardOpen = false;
-let lastViewportHeight = 0;
-
-/**
- * 取不随 iOS 软键盘缩小的布局基准高度。
- *
- * iOS WebKit 真机（尤其 PWA standalone）弹起键盘时，`window.innerHeight` 会随
- * `visualViewport.height` 一同缩小（如整屏 896 → 两者都变为 480），单靠
- * `window.innerHeight - viewport.height` 恒得 0，会导致键盘态漏判；
- * 而 `documentElement.clientHeight`（848）与 `documentElement.offsetHeight`（100lvh = 896）
- * 仍保留布局高度。取最大值同时兼容 iOS 真机、普通浏览器与单测环境。
- */
-function getLayoutBaselineHeight(): number {
-  const docEl = document.documentElement;
-  return Math.max(
-    window.innerHeight,
-    docEl?.clientHeight ?? 0,
-    docEl?.offsetHeight ?? 0,
-  );
-}
-
-/**
- * 复位被 iOS WebKit 聚焦输入框时推偏的外层文档滚动（如 scrollY=416 / offsetTop=368）。
- * 对话页高度收缩到 `visualViewport.height` 后，顶栏与输入条已在 0..height 可见区内，
- * 外层一旦滚偏就会把顶栏顶出屏幕外并在底部留白。
- */
-function resetWindowScroll(viewport?: VisualViewport | null): void {
-  const hasWindowScroll = window.scrollY !== 0 || window.scrollX !== 0;
-  const hasViewportOffset = Boolean(
-    viewport && ((viewport.offsetTop ?? 0) > 0 || (viewport.pageTop ?? 0) > 0),
-  );
-  if (hasWindowScroll || hasViewportOffset) {
-    window.scrollTo(0, 0);
-  }
-}
-
-function handleWindowScroll(): void {
-  if (lastKeyboardOpen && (window.scrollY !== 0 || window.scrollX !== 0)) {
-    window.scrollTo(0, 0);
-  }
-}
-
-function syncViewportHeight(): void {
-  const element = pageRef.value;
-  const viewport = window.visualViewport;
-  if (!element || !viewport) {
-    return;
-  }
-  const height = Math.round(viewport.height);
-  const keyboardOpen = getLayoutBaselineHeight() - height > 80;
-  if (!keyboardOpen) {
-    if (!lastKeyboardOpen) {
-      return;
-    }
-    lastKeyboardOpen = false;
-    lastViewportHeight = 0;
-    element.style.removeProperty('--mx-vv-height');
-    // 键盘收起后 home indicator 重新露出来，底部安全区要还回去。
-    element.style.removeProperty('--mx-composer-inset-bottom');
-    resetWindowScroll(viewport);
-    return;
-  }
-  if (lastKeyboardOpen && height === lastViewportHeight) {
-    // 同高度动画帧不重写 CSS 变量、不抢列表滚动，但若外层文档被 iOS 推偏仍需拉回 (0, 0)。
-    resetWindowScroll(viewport);
-    return;
-  }
-  lastKeyboardOpen = true;
-  lastViewportHeight = height;
-  element.style.setProperty('--mx-vv-height', `${height}px`);
-  // 键盘已盖住 home indicator：PWA standalone 下 env(safe-area-inset-bottom) 仍是 34px，
-  // 输入条再垫这段安全区就多出 34pt 空隙，所以展开期间把它压成 0（收起时移除该变量复原）。
-  element.style.setProperty('--mx-composer-inset-bottom', '0px');
-  resetWindowScroll(viewport);
-  // 键盘弹出后列表可视高度变小：贴回底部，避免用户要在盲区里手动找最后一条。
-  void listRef.value?.scrollToBottom();
-}
-
-onMounted(() => {
-  window.visualViewport?.addEventListener('resize', syncViewportHeight);
-  window.visualViewport?.addEventListener('scroll', syncViewportHeight);
-  window.addEventListener('scroll', handleWindowScroll, { passive: true });
-  syncViewportHeight();
+useKeyboardViewport(pageRef, {
+  onResize: () => {
+    // 键盘弹出后列表可视高度变小：贴回底部，避免用户要在盲区里手动找最后一条。
+    void listRef.value?.scrollToBottom();
+  },
 });
 
 onBeforeUnmount(() => {
   // 预览用的 blob: 地址必须显式释放，#528 §4.1。
   imageAttachments.dispose();
-  window.visualViewport?.removeEventListener('resize', syncViewportHeight);
-  window.visualViewport?.removeEventListener('scroll', syncViewportHeight);
-  window.removeEventListener('scroll', handleWindowScroll);
   // 离开房间后不再把新消息算到这个房间的未读上。
   setActiveRealtimeContext(teamId.value, null);
 });
@@ -410,8 +311,8 @@ watch(
       :can-send="canSendMessage"
       :image-notice="imageNotice"
       @submit="handleSubmit"
-      @add-images="handleAddImages"
-      @remove-image="handleRemoveImage"
+      @add-images="imageAttachments.addFiles"
+      @remove-image="imageAttachments.remove"
       @retry-image="handleRetryImage"
     />
 
@@ -429,9 +330,7 @@ watch(
               @click="membersDrawerOpen = false; openAgentCard(member.id)"
             >
               <img class="mx-chat-drawer__avatar" :src="member.avatarUrl" :alt="member.name" width="36" height="36" />
-              <span class="mx-chat-drawer__info">
-                <span class="mx-chat-drawer__name">{{ member.name }}</span>
-              </span>
+              <span class="mx-chat-drawer__name">{{ member.name }}</span>
               <span class="mx-chat-drawer__chevron" aria-hidden="true">›</span>
             </button>
           </li>
@@ -563,22 +462,11 @@ watch(
   object-fit: cover;
 }
 
-.mx-chat-drawer__info {
+.mx-chat-drawer__name {
   flex: 1 1 auto;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.mx-chat-drawer__name {
   font-size: 0.92rem;
   font-weight: 500;
-}
-
-.mx-chat-drawer__role {
-  font-size: 0.76rem;
-  color: var(--text-tertiary);
 }
 
 .mx-chat-drawer__chevron {

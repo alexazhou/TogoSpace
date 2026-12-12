@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { onMounted, ref } from 'vue';
+import { onMounted, ref, useTemplateRef } from 'vue';
 import { useI18n } from 'vue-i18n';
+import { useKeyboardViewport } from '../composables/useKeyboardViewport';
 
 const props = defineProps<{
   busy: boolean;
@@ -17,6 +18,8 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+const pageRef = useTemplateRef<HTMLElement>('pageRef');
+useKeyboardViewport(pageRef);
 const token = ref('');
 const inputRef = ref<HTMLInputElement | null>(null);
 const canPaste = ref(false);
@@ -48,7 +51,7 @@ async function pasteFromClipboard(): Promise<void> {
 </script>
 
 <template>
-  <section class="mx-login">
+  <section ref="pageRef" class="mx-login">
     <div class="mx-login__card">
       <p class="mx-login__eyebrow">{{ t('auth.dialogEyebrow') }}</p>
       <h1 class="mx-login__title">{{ t('auth.dialogTitle') }}</h1>
