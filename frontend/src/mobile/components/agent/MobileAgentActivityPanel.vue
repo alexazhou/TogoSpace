@@ -354,31 +354,10 @@ watch(() => props.agentId, () => void load());
   line-height: 17px;
 }
 
-/* #537 思考条目：✓ 与 💭 正文保持同一行（与 PC 一致），长文本在正文块内折行。
+/* #537 思考条目：✓ 与 💭 正文保持同一行（与 PC 一致），长文本在正文块内折行（首行带 💭，续行不额外缩进）。
    上面的 `wrap` 是给其它类型（长 chip / summary）留的，不能一刀切删，所以按 data-type 定向覆盖。 */
 .mx-activity[data-type='reasoning'] :deep(.agent-activity-item__row) {
   flex-wrap: nowrap;
-}
-
-/* #537 思考条目续行缩进：💭 是正文里的行内首字符，块内换行时续行会退回块左边界，
-   首行文字就比续行右移一个标记宽度（实测 17px = 💭 14 + 间距 3）。
-   这里用悬挂缩进把两者拉到同一条竖线：容器左内边距 = 标记列宽，首行再反向缩进同样宽度，
-   💭 正好挂在左内边距里。列宽用变量两处共用，改值只改一处。
-   只在本文件的 `.mx-activity` 作用域内生效——PC 端组件不加任何规则，视觉零变化。 */
-.mx-activity[data-type='reasoning'] :deep(.agent-activity-item__reasoning) {
-  --reasoning-mark-width: 14px;
-  --reasoning-mark-gap: 3px;
-  padding-left: calc(var(--reasoning-mark-width) + var(--reasoning-mark-gap));
-  text-indent: calc(-1 * (var(--reasoning-mark-width) + var(--reasoning-mark-gap)));
-}
-
-/* 标记占固定宽的列（不靠字形宽度撑），否则换平台/字号时列宽漂移、续行又对不齐。
-   只约束布局宽度，不裁剪字形（不设 overflow），宽 1px 也不吃掉文字。 */
-.mx-activity[data-type='reasoning'] :deep(.agent-activity-item__reasoning-mark) {
-  display: inline-block;
-  width: var(--reasoning-mark-width);
-  margin-right: var(--reasoning-mark-gap);
-  text-align: center;
 }
 
 .mx-activity :deep(.agent-activity-item__chat-reply-toggle) {

@@ -172,22 +172,9 @@ describe('运行活动面板', () => {
     );
   });
 
-  it('思考条目续行与首行文字对齐：手机端悬挂缩进，且公共组件零改动（#537）', () => {
+  it('思考条目只保留首行 💭 标记，不对续行做悬挂缩进', () => {
     const panel = readFileSync('src/mobile/components/agent/MobileAgentActivityPanel.vue', 'utf8');
-    // 容器左内边距 = 标记列宽，首行反向缩进同样宽度 ⇒ 续行与 💭 之后的正文同一竖线
-    expect(panel).toMatch(
-      /\.mx-activity\[data-type='reasoning'\]\s*:deep\(\.agent-activity-item__reasoning\)\s*\{[^}]*padding-left:\s*calc\(var\(--reasoning-mark-width\)\s*\+\s*var\(--reasoning-mark-gap\)\)/,
-    );
-    expect(panel).toMatch(
-      /\.mx-activity\[data-type='reasoning'\]\s*:deep\(\.agent-activity-item__reasoning\)\s*\{[^}]*text-indent:\s*calc\(-1\s*\*\s*\(var\(--reasoning-mark-width\)\s*\+\s*var\(--reasoning-mark-gap\)\)\)/,
-    );
-    // 标记列宽固定，不靠字形宽度撑（否则换平台列宽漂移、续行又错位）
-    expect(panel).toMatch(
-      /\.mx-activity\[data-type='reasoning'\]\s*:deep\(\.agent-activity-item__reasoning-mark\)\s*\{[^}]*width:\s*var\(--reasoning-mark-width\)/,
-    );
-    // PC 零变化的结构保证：公共组件里不得再出现「正文独立成块」那套两列结构
-    const item = readFileSync('src/components/agent/AgentActivityItem.vue', 'utf8');
-    expect(item).not.toMatch(/agent-activity-item__reasoning-body/);
-    expect(item).not.toMatch(/\.agent-activity-item__reasoning\s*\{[^}]*display:\s*flex/);
+    expect(panel).not.toMatch(/--reasoning-mark-width/);
+    expect(panel).not.toMatch(/text-indent/);
   });
 });
