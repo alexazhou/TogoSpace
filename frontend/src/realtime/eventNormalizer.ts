@@ -12,6 +12,7 @@ import type {
 } from '../types';
 import { normalizeAgentTaskEvent, normalizeContextUsage, normalizeTaskStages } from '../api';
 import type { RawAgentTaskEvent } from '../api';
+import { normalizeMessageAttachments } from '../api/normalizers/attachment';
 
 /**
  * 读游标归一化：只保留 value 可转成有限数字的条目，key 统一转成字符串。
@@ -298,6 +299,8 @@ export function normalizeWsEventPayload(payload: unknown): FrontendRealtimeEvent
       sender_id: Number(gtMessage.sender_id ?? 0),
       sender_display_name: String(gtMessage.sender_display_name ?? ''),
       content: String(gtMessage.content ?? ''),
+      // WS 实时路径也走同一份附件归一：漏了这里，发图后要刷新（走 HTTP 历史）才看得到图。
+      attachments: normalizeMessageAttachments(gtMessage.attachments),
       time: String(gtMessage.send_time ?? ''),
       seq: typeof gtMessage.seq === 'number' ? gtMessage.seq : 0,
       insert_immediately: Boolean(gtMessage.insert_immediately),

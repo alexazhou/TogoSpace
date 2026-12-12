@@ -94,11 +94,42 @@ describe('normalizeWsEventPayload', () => {
         sender_id: -1,
         sender_display_name: 'OPERATOR',
         content: '测试',
+        // WS 实时路径必须带附件口径（缺省空数组），否则发图后要刷新才出图
+        attachments: [],
         time: '2026-05-24 00:05:57',
         seq: 1,
         insert_immediately: false,
       },
     });
+  });
+
+  it('WS 实时消息带出结构化 attachments，并过滤脏条目（与 HTTP 历史同一把尺）', () => {
+    const event = normalizeWsEventPayload({
+      event: 'message',
+      gt_room: { id: 11, team_id: 7, name: 'general' },
+      gt_message: {
+        id: 29,
+        sender_id: -1,
+        sender_display_name: 'OPERATOR',
+        content: '',
+        attachments: [
+          { resource_id: 17, filename: 'a.png', mime_type: 'image/png' },
+          { resource_id: '7', filename: 'b.png', mime_type: 'image/png' },
+          { resource_id: 0, filename: 'c.png', mime_type: 'image/png' },
+          'junk',
+        ],
+        send_time: '2026-05-24 00:06:00',
+        seq: 2,
+        insert_immediately: false,
+      },
+    });
+
+    expect(event).not.toBeNull();
+    const message = (event as { message: { attachments: unknown[] } }).message;
+    expect(message.attachments).toEqual([
+      { resource_id: 17, filename: 'a.png', mime_type: 'image/png' },
+      { resource_id: 7, filename: 'b.png', mime_type: 'image/png' },
+    ]);
   });
 
   it('normalizes task_event_appended with business event under task_event key', () => {
