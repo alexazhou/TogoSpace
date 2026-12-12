@@ -66,7 +66,8 @@ export function useKeyboardViewport(
       return;
     }
     const height = Math.round(viewport.height);
-    const keyboardOpen = getLayoutBaselineHeight() - height > 80;
+    const scale = viewport.scale ?? 1;
+    const keyboardOpen = scale <= 1.01 && getLayoutBaselineHeight() - height > 80;
     if (!keyboardOpen) {
       if (!lastKeyboardOpen) {
         return;

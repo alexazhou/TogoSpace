@@ -421,4 +421,36 @@ describe('mobile/pages/MobileChatPage', () => {
       }
     }
   });
+
+  it('双指放大导致 visualViewport.height 减半时（scale > 1），不误判为键盘展开', async () => {
+    const listeners = new Map<string, () => void>();
+    const viewport = {
+      height: 852,
+      scale: 1,
+      addEventListener: (type: string, handler: () => void) => listeners.set(type, handler),
+      removeEventListener: (type: string) => listeners.delete(type),
+    };
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 852 });
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
+    const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+
+    try {
+      const wrapper = await mountPage();
+      const page = wrapper.find('.mx-chat-page').element as HTMLElement;
+
+      // 用户双指放大 2x：visualViewport.height 减半到 426，但 scale = 2。
+      viewport.scale = 2;
+      viewport.height = 426;
+      listeners.get('resize')?.();
+
+      expect(page.style.getPropertyValue('--mx-vv-height')).toBe('');
+      expect(page.style.getPropertyValue('--mx-composer-inset-bottom')).toBe('');
+      expect(scrollToSpy).not.toHaveBeenCalled();
+
+      wrapper.unmount();
+    } finally {
+      scrollToSpy.mockRestore();
+      Reflect.deleteProperty(window, 'visualViewport');
+    }
+  });
 });
