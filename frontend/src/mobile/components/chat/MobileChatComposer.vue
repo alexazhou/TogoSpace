@@ -545,6 +545,10 @@ defineExpose({ focus: () => textareaRef.value?.focus() });
 /* 中间白色圆角输入框：外层就是那个「白框」，textarea 只负责文字。
  * `align-items: flex-end` 让框内 @ 与多行文字都贴底，长高时整框一起长。 */
 .mx-composer--wechat .mx-composer__field {
+  /* 手机端入口（mobile/main.ts）**没有** PC `style.css` 里的 `* { box-sizing: border-box }`，
+   * 所以这里必须自己声明：否则下面 textarea 的 `min-height` 算的是**内容盒**，
+   * 再加 8+8 的纵向内边距，一行空输入框会变成 52px 高（看着像两行）。 */
+  box-sizing: border-box;
   flex: 1 1 auto;
   min-width: 0;
   display: flex;
@@ -555,13 +559,15 @@ defineExpose({ focus: () => textareaRef.value?.focus() });
   background: var(--surface-panel);
 }
 
-/* 框内 textarea：去掉自己的边框/底色；纵向内边距仍是 9px ——
- * 与 `syncHeight()` 的 `lineHeight * MAX_LINES + 18` 同一口径（5 行才滚动）。 */
+/* 框内 textarea：去掉自己的边框/底色；一行高度 = 行高 20 + 上下内边距 8+8 = **36px**
+ * （`box-sizing: border-box` 让 `min-height` 直接就是控件总高；不声明时按内容盒算，会多出 16px）。
+ * 与 `syncHeight()` 的 `lineHeight * MAX_LINES + 18` 同一口径：5 行以上才在框内滚动。 */
 .mx-composer--wechat .mx-composer__input {
+  box-sizing: border-box;
   border: 0;
   border-radius: 0;
   background: transparent;
-  padding: 9px 0;
+  padding: 8px 0;
   min-height: 36px;
 }
 
@@ -585,12 +591,26 @@ defineExpose({ focus: () => textareaRef.value?.focus() });
   color: var(--text-primary);
 }
 
-/* 右端主操作键：胶囊「发送」。无草稿 / 发送中禁用（灰），有草稿时是自己的消息底色。 */
+/* 右端主操作键：胶囊「发送」。
+ *
+ * 与左端圆形选图键**同一套视觉语言**：都是 34px 高、1.5px 描边。空草稿时是**空心描边**
+ * （和左边那个圆一模一样的一圈线，不再是一块实心浅蓝压在空的输入框旁边）；
+ * 有草稿时才填充「自己发的消息」那个底色，表示可用。
+ * 用 `--interactive-selected` 而不用 `--text-on-accent`：浅色主题下后者近白，压浅底等于隐形。 */
 .mx-composer--wechat .mx-composer__send--pill {
   min-width: 56px;
   height: 34px;
   margin: 0;
+  border: 1.5px solid var(--text-tertiary);
   border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
   font-size: 0.84rem;
+}
+
+.mx-composer--wechat .mx-composer__send--pill:not(:disabled) {
+  border-color: transparent;
+  background: var(--interactive-selected);
+  color: var(--text-primary);
 }
 </style>
