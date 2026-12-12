@@ -584,30 +584,27 @@ watch(
               @compositionend="superviseComposing = false"
               @keydown.enter.exact="handleSuperviseEnter"
             />
-            <div class="agent-supervise-section__actions">
-              <input
-                ref="superviseFileInputRef"
-                class="agent-supervise-section__file-input"
-                type="file"
-                accept="image/png,image/jpeg,image/webp,image/gif"
-                multiple
-                :disabled="supervising"
-                @change="handleSuperviseFileInput"
-              />
-              <button
-                type="button"
-                class="agent-supervise-section__attach"
-                :title="t('chat.imagePick')"
-                :aria-label="t('chat.imagePick')"
-                :disabled="supervising"
-                @click="openSuperviseImagePicker"
-              >
-                {{ t('chat.imagePick') }}
-              </button>
-              <span v-if="superviseImageNotice" class="agent-supervise-section__image-notice">
-                {{ superviseImageNotice }}
-              </span>
-            </div>
+          </div>
+          <div class="agent-supervise-section__actions">
+            <input
+              ref="superviseFileInputRef"
+              class="agent-supervise-section__file-input"
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              multiple
+              :disabled="supervising"
+              @change="handleSuperviseFileInput"
+            />
+            <button
+              type="button"
+              class="agent-supervise-section__attach"
+              :title="t('chat.imagePick')"
+              :aria-label="t('chat.imagePick')"
+              :disabled="supervising"
+              @click="openSuperviseImagePicker"
+            >
+              {{ t('chat.imagePick') }}
+            </button>
           </div>
           <button
             type="button"
@@ -618,6 +615,7 @@ watch(
             {{ supervising ? t('agent.supervise.sending') : t('agent.supervise.send') }}
           </button>
         </div>
+        <p v-if="superviseImageNotice" class="agent-supervise-section__image-notice">{{ superviseImageNotice }}</p>
         <p v-if="superviseError" class="agent-supervise-section__error">{{ superviseError }}</p>
       </section>
     </template>
@@ -881,11 +879,12 @@ watch(
   outline-offset: -1px;
 }
 
+/* 选图按钮与发送按钮同排靠右，不再单独占一行（否则输入区被抬高一行） */
 .agent-supervise-section__actions {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 10px 6px;
+  gap: 6px;
+  flex-shrink: 0;
 }
 
 .agent-supervise-section__file-input {
@@ -914,6 +913,7 @@ watch(
 }
 
 .agent-supervise-section__image-notice {
+  margin: 4px 4px 0;
   font-size: 0.72rem;
   color: var(--warning, #c98a2b);
 }
