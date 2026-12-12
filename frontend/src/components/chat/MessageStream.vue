@@ -5,6 +5,8 @@ import { useI18n } from 'vue-i18n';
 import type { MessageInfo, RoomMemberProfile } from '../../types';
 import { bubbleSide, displayName, formatTime } from '../../utils';
 import MarkdownContent from '../ui/MarkdownContent.vue';
+import ChatImageGrid from './ChatImageGrid.vue';
+import ImageLightbox from './ImageLightbox.vue';
 import { createResizeObserver, useResizeObserver } from '../../composables/useResizeObserver';
 import PendingMessageDock from './pending/PendingMessageDock.vue';
 import { buildPendingKey } from './pending/types';
@@ -18,6 +20,8 @@ import type { MessageStatusValue, ReadCursorContext } from '../../realtime/readC
 
 const props = defineProps<{
   messages: MessageInfo[];
+  /** #527：当前团队 ID；图片内容按 (teamId, resourceId) 拉取。 */
+  teamId?: number | null;
   memberProfiles: RoomMemberProfile[];
   workingAgent?: RoomMemberProfile | null;
   hasMoreHistory?: boolean;
@@ -41,6 +45,20 @@ const emit = defineEmits<{
 }>();
 
 const { t } = useI18n();
+
+/** #527 灯箱：只存「已就绪的图片列表 + 起始下标」，内容由 `ChatImageGrid` 提供。 */
+const lightboxImages = ref<Array<{ url: string; filename: string }>>([]);
+const lightboxIndex = ref(0);
+
+function openImageLightbox(index: number, images: Array<{ url: string; filename: string }>): void {
+  lightboxImages.value = images;
+  lightboxIndex.value = index;
+}
+
+function closeImageLightbox(): void {
+  lightboxImages.value = [];
+  lightboxIndex.value = 0;
+}
 
 const streamRef = useTemplateRef('streamRef');
 const pendingDockRef = useTemplateRef('pendingDockRef');
@@ -463,6 +481,12 @@ onBeforeUnmount(() => {
           </template>
         </div>
         <div class="bubble">
+          <ChatImageGrid
+            v-if="(message.attachments?.length ?? 0) > 0"
+            :attachments="message.attachments ?? []"
+            :team-id="props.teamId ?? null"
+            @open="openImageLightbox"
+          />
           <MarkdownContent :content="message.content" />
         </div>
       </template>
@@ -501,6 +525,12 @@ onBeforeUnmount(() => {
       :escalating-ids="escalatingMessageIds ?? []"
       @escalate="emit('escalateMessage', $event)"
       @click-sender="handlePendingSenderClick"
+    />
+    <ImageLightbox
+      v-if="lightboxImages.length > 0"
+      :images="lightboxImages"
+      :start-index="lightboxIndex"
+      @close="closeImageLightbox"
     />
   </div>
 </template>

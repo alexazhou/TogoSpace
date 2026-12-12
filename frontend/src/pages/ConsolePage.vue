@@ -356,6 +356,7 @@ onBeforeUnmount(() => {
           :error-message="errorMessage"
           :reloading-messages="reloadingMessages"
           :team-enabled="currentTeam?.enabled ?? true"
+          :team-id="teamId"
           @update-error="errorMessage = $event"
           @click-agent="openAgent"
           @click-working-agent="openAgent"

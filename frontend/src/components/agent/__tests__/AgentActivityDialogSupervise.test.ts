@@ -87,7 +87,8 @@ describe('AgentActivityDialog 追加指令输入框', () => {
     await flushPromises();
 
     expect(event.defaultPrevented).toBe(true);
-    expect(superviseAgentMock).toHaveBeenCalledWith(7, '先跑一遍单测');
+    // #527：签名扩展为 (agentId, content, insertImmediately, resourceIds)；无图时 resourceIds 为空数组。
+    expect(superviseAgentMock).toHaveBeenCalledWith(7, '先跑一遍单测', true, []);
     wrapper.unmount();
   });
 

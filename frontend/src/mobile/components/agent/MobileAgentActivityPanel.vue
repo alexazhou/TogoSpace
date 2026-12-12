@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { escalateMessageToImmediate, getAgentActivitiesPage, superviseAgent } from '../../../api';
 import AgentActivityItem from '../../../components/agent/AgentActivityItem.vue';
@@ -9,6 +9,11 @@ import { useStickToBottom } from '../../../composables/useStickToBottom';
 import { useAgentActivities } from '../../../realtime/selectors';
 import type { AgentActivity } from '../../../types';
 import MobileChatComposer from '../chat/MobileChatComposer.vue';
+import { describeRejectedImages } from '../chat/imageNotice';
+import {
+  MAX_CHAT_IMAGE_SIZE_MB,
+  useChatImageAttachments,
+} from '../../../composables/useChatImageAttachments';
 import SettingsSection from '../settings/SettingsSection.vue';
 import { hasMoreActivities } from './agentCardView';
 
@@ -45,6 +50,36 @@ let lastScrollTop = 0;
 const superviseDraft = ref('');
 const supervising = ref(false);
 const superviseError = ref('');
+
+/**
+ * #528：督导指令也支持带图（设计 §3.2 —— 房间对话页与 Agent 督导页共用同一个 composer，
+ * 这里同样在「真正发消息的那一层」持有图片状态机）。
+ */
+const superviseImages = useChatImageAttachments();
+
+const superviseCanSend = computed(() => superviseImages.canSend(superviseDraft.value));
+
+const superviseImageNotice = computed(() => describeRejectedImages(
+  superviseImages.rejected.value,
+  t,
+  MAX_CHAT_IMAGE_SIZE_MB,
+));
+
+function handleAddImages(files: File[]): void {
+  superviseImages.addFiles(files);
+}
+
+function handleRemoveImage(localId: string): void {
+  superviseImages.remove(localId);
+}
+
+function handleRetryImage(localId: string): void {
+  const currentTeamId = props.teamId ?? null;
+  if (currentTeamId === null) {
+    return;
+  }
+  void superviseImages.retryUpload(currentTeamId, localId);
+}
 
 const stickToBottom = useStickToBottom();
 
@@ -162,14 +197,35 @@ async function handlePendingEscalate(dbId: number): Promise<void> {
 
 async function sendSupervise(): Promise<void> {
   const text = superviseDraft.value.trim();
-  if (!text || supervising.value) {
+  const hasImages = superviseImages.items.value.length > 0;
+  if (supervising.value || (!text && !hasImages)) {
     return;
   }
   supervising.value = true;
   superviseError.value = '';
+
+  // 与房间对话页同一口径：发送时机统一上传，失败保留草稿与已选图片（可重试，不重传已成功项）。
+  let resourceIds: number[] = [];
+  if (hasImages) {
+    const currentTeamId = props.teamId ?? null;
+    if (currentTeamId === null) {
+      superviseError.value = t('chat.imageUploadFailed');
+      supervising.value = false;
+      return;
+    }
+    const uploaded = await superviseImages.uploadAll(currentTeamId);
+    if (uploaded.failed.length > 0) {
+      superviseError.value = t('chat.imageUploadFailed');
+      supervising.value = false;
+      return;
+    }
+    resourceIds = uploaded.resourceIds;
+  }
+
   try {
-    const result = await superviseAgent(props.agentId, text);
+    const result = await superviseAgent(props.agentId, text, true, resourceIds);
     superviseDraft.value = '';
+    superviseImages.clear();
     if (result && typeof result.room_id === 'number') {
       pendingState.notifyControlRoom(result.room_id);
     }
@@ -189,6 +245,11 @@ watch(
   },
   { flush: 'post', immediate: true },
 );
+
+onBeforeUnmount(() => {
+  // 预览用的 blob: 地址必须显式释放（#528 §4.1）。
+  superviseImages.dispose();
+});
 
 onMounted(load);
 watch(() => props.agentId, () => void load());
@@ -237,9 +298,15 @@ watch(() => props.agentId, () => void load());
       v-model="superviseDraft"
       :sending="supervising"
       :send-error="superviseError"
+      :attachments="superviseImages.items.value"
+      :can-send="superviseCanSend"
+      :image-notice="superviseImageNotice"
       :placeholder="t('agent.supervise.placeholder')"
       :send-label="t('agent.supervise.send')"
       @submit="sendSupervise"
+      @add-images="handleAddImages"
+      @remove-image="handleRemoveImage"
+      @retry-image="handleRetryImage"
     />
   </div>
 </template>

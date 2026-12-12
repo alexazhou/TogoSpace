@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { getAgentDetail, resumeAgent, stopAgent, superviseAgent } from '../../api';
 import { connectionState, showGlobalSuccessToast } from '../../appUiState';
@@ -14,6 +14,13 @@ import AgentTaskPanel from './AgentTaskPanel.vue';
 import AgentMemoryPanel from './AgentMemoryPanel.vue';
 import AgentPropertiesPanel from './AgentPropertiesPanel.vue';
 import AgentContainerPanel from './AgentContainerPanel.vue';
+import ChatImagePreviewStrip from '../chat/ChatImagePreviewStrip.vue';
+import {
+  MAX_CHAT_IMAGE_SIZE_MB,
+  useChatImageAttachments,
+  type RejectedImage,
+} from '../../composables/useChatImageAttachments';
+import { pickClipboardImages, pickImageFiles } from '../../utils/imageInput';
 import type { AgentDetail, AgentStatus } from '../../types';
 
 const { t } = useI18n();
@@ -210,15 +217,140 @@ async function copyFailureMessage(): Promise<void> {
   }
 }
 
-async function sendSupervise(): Promise<void> {
-  if (!props.agentId || !superviseContent.value.trim() || supervising.value) {
+/**
+ * #527：督导输入区与房间输入区共用同一份图片共享层。
+ * 团队 ID 取 Agent 详情里的 `team_id`（上传必须落在该团队下）。
+ */
+const superviseImages = useChatImageAttachments();
+onBeforeUnmount(() => {
+  // #527：组件卸载时释放 blob 预览 URL，避免内存泄漏。
+  superviseImages.dispose();
+});
+const superviseImageDropActive = ref(false);
+const superviseFileInputRef = ref<HTMLInputElement | null>(null);
+
+const superviseTeamId = computed(() => agent.value?.team_id ?? null);
+
+function describeRejectedImage(rejected: RejectedImage[]): string {
+  if (rejected.length === 0) {
+    return '';
+  }
+  const first = rejected[0];
+  const more = rejected.length > 1 ? `（+${rejected.length - 1}）` : '';
+  switch (first.reason) {
+    case 'unsupported-type':
+      return `${t('chat.imageRejectedUnsupported', { name: first.fileName })}${more}`;
+    case 'empty':
+      return `${t('chat.imageRejectedEmpty', { name: first.fileName })}${more}`;
+    case 'too-large':
+      return `${t('chat.imageRejectedTooLarge', {
+        name: first.fileName,
+        limit: `${MAX_CHAT_IMAGE_SIZE_MB} MB`,
+        detail: first.detail,
+      })}${more}`;
+    case 'too-many':
+      return t('chat.imageRejectedTooMany', { count: Number(first.detail) || 4 });
+    default:
+      return '';
+  }
+}
+
+const superviseImageNotice = computed(() => describeRejectedImage(superviseImages.rejected.value));
+
+const canSendSupervise = computed(() => (
+  !supervising.value
+  && (superviseContent.value.trim().length > 0 || superviseImages.items.value.length > 0)
+));
+
+function handleSupervisePaste(event: ClipboardEvent): void {
+  const files = pickClipboardImages(event.clipboardData);
+  if (files.length === 0) {
     return;
   }
+  superviseImages.addFiles(files);
+  if ((event.clipboardData?.getData('text/plain') ?? '').length === 0) {
+    event.preventDefault();
+  }
+}
+
+function handleSuperviseDragOver(event: DragEvent): void {
+  if (Array.from(event.dataTransfer?.types ?? []).includes('Files')) {
+    event.preventDefault();
+    superviseImageDropActive.value = true;
+  }
+}
+
+function handleSuperviseDragLeave(): void {
+  superviseImageDropActive.value = false;
+}
+
+function handleSuperviseDrop(event: DragEvent): void {
+  const files = Array.from(event.dataTransfer?.files ?? []);
+  if (files.length === 0) {
+    return;
+  }
+  event.preventDefault();
+  superviseImageDropActive.value = false;
+  const images = pickImageFiles(files);
+  if (images.length > 0) {
+    superviseImages.addFiles(images);
+  }
+}
+
+function openSuperviseImagePicker(): void {
+  superviseFileInputRef.value?.click();
+}
+
+function handleSuperviseFileInput(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const files = Array.from(input.files ?? []);
+  if (files.length > 0) {
+    superviseImages.addFiles(files);
+  }
+  input.value = '';
+}
+
+function retrySuperviseImage(localId: string): void {
+  const teamId = superviseTeamId.value;
+  if (teamId === null) {
+    return;
+  }
+  void superviseImages.retryUpload(teamId, localId);
+}
+
+async function sendSupervise(): Promise<void> {
+  if (!props.agentId || !canSendSupervise.value) {
+    return;
+  }
+  const hasImages = superviseImages.items.value.length > 0;
+  const teamId = superviseTeamId.value;
+  if (hasImages && teamId === null) {
+    superviseError.value = t('chat.imageUploadFailed');
+    return;
+  }
+
   supervising.value = true;
   superviseError.value = '';
   try {
-    const result = await superviseAgent(props.agentId, superviseContent.value.trim());
+    let resourceIds: number[] = [];
+    if (hasImages && teamId !== null) {
+      // 上传失败：保留草稿与已选图片，已成功项有缓存，重试不重传。
+      const uploaded = await superviseImages.uploadAll(teamId);
+      if (uploaded.failed.length > 0) {
+        superviseError.value = t('chat.imageUploadFailed');
+        return;
+      }
+      resourceIds = uploaded.resourceIds;
+    }
+
+    const result = await superviseAgent(
+      props.agentId,
+      superviseContent.value.trim(),
+      true,
+      resourceIds,
+    );
     superviseContent.value = '';
+    superviseImages.clear();
     if (superviseTextareaRef.value) {
       superviseTextareaRef.value.style.height = '';
     }
@@ -419,9 +551,24 @@ watch(
     </template>
 
     <template #supervise>
-      <section class="agent-supervise-section" :class="{ 'is-following': isActivitiesFollowing && activeTab === 'activities' }">
+      <section
+        class="agent-supervise-section"
+        :class="{
+          'is-following': isActivitiesFollowing && activeTab === 'activities',
+          'is-image-drag': superviseImageDropActive,
+        }"
+        @dragover="handleSuperviseDragOver"
+        @dragleave="handleSuperviseDragLeave"
+        @drop="handleSuperviseDrop"
+      >
         <div class="agent-supervise-section__input-row">
           <div class="agent-supervise-section__editor" :class="{ 'is-focused': superviseFocused }">
+            <!-- #527：待发送图片预览条，与房间输入区共用同一组件 -->
+            <ChatImagePreviewStrip
+              :items="superviseImages.items.value"
+              @remove="superviseImages.remove"
+              @retry="retrySuperviseImage"
+            />
             <textarea
               ref="superviseTextareaRef"
               v-model="superviseContent"
@@ -432,15 +579,40 @@ watch(
               @focus="superviseFocused = true"
               @blur="superviseFocused = false"
               @input="autoGrowSupervise"
+              @paste="handleSupervisePaste"
               @compositionstart="superviseComposing = true"
               @compositionend="superviseComposing = false"
               @keydown.enter.exact="handleSuperviseEnter"
             />
+            <div class="agent-supervise-section__actions">
+              <input
+                ref="superviseFileInputRef"
+                class="agent-supervise-section__file-input"
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                multiple
+                :disabled="supervising"
+                @change="handleSuperviseFileInput"
+              />
+              <button
+                type="button"
+                class="agent-supervise-section__attach"
+                :title="t('chat.imagePick')"
+                :aria-label="t('chat.imagePick')"
+                :disabled="supervising"
+                @click="openSuperviseImagePicker"
+              >
+                {{ t('chat.imagePick') }}
+              </button>
+              <span v-if="superviseImageNotice" class="agent-supervise-section__image-notice">
+                {{ superviseImageNotice }}
+              </span>
+            </div>
           </div>
           <button
             type="button"
             class="agent-supervise-section__send"
-            :disabled="supervising || !superviseContent.trim()"
+            :disabled="!canSendSupervise"
             @click="sendSupervise"
           >
             {{ supervising ? t('agent.supervise.sending') : t('agent.supervise.send') }}
@@ -702,6 +874,48 @@ watch(
   max-height: 160px;
   overflow-y: auto;
   outline: none;
+}
+
+.agent-supervise-section.is-image-drag .agent-supervise-section__editor {
+  outline: 1px dashed var(--accent);
+  outline-offset: -1px;
+}
+
+.agent-supervise-section__actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 10px 6px;
+}
+
+.agent-supervise-section__file-input {
+  display: none;
+}
+
+.agent-supervise-section__attach {
+  padding: 1px 6px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 4px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.72rem;
+  font-family: inherit;
+  cursor: pointer;
+}
+
+.agent-supervise-section__attach:hover:not(:disabled) {
+  color: var(--text-primary);
+  border-color: var(--accent);
+}
+
+.agent-supervise-section__attach:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.agent-supervise-section__image-notice {
+  font-size: 0.72rem;
+  color: var(--warning, #c98a2b);
 }
 
 .agent-supervise-section__textarea::placeholder {

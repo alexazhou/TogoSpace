@@ -120,10 +120,25 @@ export async function getRoomLastMessages(roomIds: number[]): Promise<RawRoomLas
   return data.messages ?? [];
 }
 
-export async function postRoomMessage(roomId: number, content: string, insertImmediately = false): Promise<void> {
+/**
+ * 发送房间消息（#527：可携带图片附件）。
+ *
+ * `resourceIds` 是**已上传**的团队资源 ID（设计 §2.2 契约字段名 `resource_ids`）；
+ * 允许 `content` 为空（纯图片）。上传由调用方在发送前完成，这里只发消息。
+ */
+export async function postRoomMessage(
+  roomId: number,
+  content: string,
+  insertImmediately = false,
+  resourceIds: number[] = [],
+): Promise<void> {
   await requestJson(`/rooms/${roomId}/messages/send.json`, {
     method: 'POST',
-    body: JSON.stringify({ content, insert_immediately: insertImmediately }),
+    body: JSON.stringify({
+      content,
+      insert_immediately: insertImmediately,
+      ...(resourceIds.length > 0 ? { resource_ids: resourceIds } : {}),
+    }),
   });
 }
 

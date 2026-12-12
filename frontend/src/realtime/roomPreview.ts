@@ -9,12 +9,25 @@ export type ResolveRoomPreviewOptions = {
   resolveSenderDisplayName: (senderId: number) => string;
 };
 
+/**
+ * #527：图片消息在会话列表里的正文占位。
+ * 纯图片 → `[图片]`；图文混排 → `[图片] + 正文`（正文照常折行）。不留空白。
+ */
+export function resolveMessagePreviewText(message: Pick<MessageInfo, 'content' | 'attachments'>): string {
+  const hasAttachments = (message.attachments?.length ?? 0) > 0;
+  if (!hasAttachments) {
+    return message.content;
+  }
+  const text = message.content.trim();
+  return text ? `[图片] + ${text}` : '[图片]';
+}
+
 export function resolveRoomPreview(options: ResolveRoomPreviewOptions): string {
   const lastMessage = options.messages?.[options.messages.length - 1];
   if (lastMessage) {
     return formatPreview(
       options.resolveSenderDisplayName(lastMessage.sender_id),
-      lastMessage.content,
+      resolveMessagePreviewText(lastMessage),
     );
   }
 

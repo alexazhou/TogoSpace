@@ -1,15 +1,24 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, useTemplateRef } from 'vue';
 import { useI18n } from 'vue-i18n';
+import ChatImagePreviewStrip from '../../../components/chat/ChatImagePreviewStrip.vue';
+import type { PendingImageItem } from '../../../composables/useChatImageAttachments';
+import { pickClipboardImages } from '../../../utils/imageInput';
 
 /**
- * 手机端输入区（#501）。
+ * 手机端输入区（#501 / #528 T6）。
  *
  * 目标形态是「原生 App 的输入条」而不是网页表单：
  * - 单行起步、随内容长高，最多 5 行后内部滚动（长消息不把整页撑走）；
  * - 输入法回车 = 发送（`enterkeyhint="send"`），Shift + 回车换行；
  * - 发送中禁用按钮，避免连点发出重复消息；**发送失败不清空草稿**——草稿还在，
  *   再按一次发送就是重试，不需要额外的「重试」按钮和文案。
+ *
+ * 图片（#528 T6，设计 §3.2）：本组件只做**输入与展示**，状态机在父组件持有的
+ * `useChatImageAttachments` 里（与 PC `ChatComposer` 同一形态：父传 `attachments`，
+ * 子抛 `addImages/removeImage/retryImage`）。这样两端只有一份上传/校验/缓存逻辑。
+ * 预览条落在 `.mx-composer__row` **上方**且限高、横向滚动，虚拟键盘弹出时不会把
+ * 输入行挤出可视区。
  */
 const draft = defineModel<string>({ required: true });
 
@@ -22,6 +31,17 @@ const props = withDefaults(defineProps<{
   mentionCandidates?: { id: number; name: string; avatarUrl: string }[];
   placeholder?: string;
   sendLabel?: string;
+  /** #528：待发送图片（状态由父组件的 `useChatImageAttachments` 持有，本组件只渲染）。 */
+  attachments?: PendingImageItem[];
+  /**
+   * #528：可发送性由父组件算（`useChatImageAttachments().canSend(draft)`）。
+   *
+   * 必须是**三元**：`undefined` 表示父组件没接管（退化为「草稿非空」的存量行为）。
+   * Boolean prop 缺席时 Vue 会转成 `false`，所以 withDefaults 里显式写 `undefined`。
+   */
+  canSend?: boolean;
+  /** #528：图片被拒/上传失败的提示（父组件算好文案）。 */
+  imageNotice?: string;
 }>(), {
   sending: false,
   sendError: '',
@@ -29,9 +49,17 @@ const props = withDefaults(defineProps<{
   mentionCandidates: () => [],
   placeholder: '',
   sendLabel: '',
+  attachments: () => [],
+  canSend: undefined,
+  imageNotice: undefined,
 });
 
-const emit = defineEmits<{ submit: [] }>();
+const emit = defineEmits<{
+  submit: [];
+  addImages: [files: File[]];
+  removeImage: [localId: string];
+  retryImage: [localId: string];
+}>();
 
 const { t } = useI18n();
 const textareaRef = useTemplateRef<HTMLTextAreaElement>('textareaRef');
@@ -46,7 +74,56 @@ function insertMention(name: string): void {
   textareaRef.value?.focus();
 }
 
-const canSend = computed(() => !props.sending && draft.value.trim().length > 0);
+const canSend = computed(() => {
+  if (props.sending) {
+    return false;
+  }
+  // 父组件接管时以它为准（有图无字也可发）；没接管则保持存量口径：草稿非空。
+  if (props.canSend !== undefined) {
+    return props.canSend;
+  }
+  return draft.value.trim().length > 0;
+});
+
+const imageInputRef = useTemplateRef<HTMLInputElement>('imageInputRef');
+
+/**
+ * 调起系统相册/拍照。
+ *
+ * `accept="image/*"` 而不是具体白名单：iOS/Android 的相册选择器按 MIME 前缀过滤，
+ * 写死 `image/png,image/jpeg,...` 在部分 WebView 上会退化成「文件」选择器（不能拍照）。
+ * 真正的白名单校验在共享层 `classifyImageFiles`，拦在选完之后。
+ * 不用 `capture`：加了会直接开相机，用户就选不了相册了。
+ */
+function openImagePicker(): void {
+  if (props.sending) {
+    return;
+  }
+  imageInputRef.value?.click();
+}
+
+function onPickerChange(event: Event): void {
+  const input = event.target as HTMLInputElement | null;
+  const files = input?.files ? Array.from(input.files) : [];
+  // 清空 value：同一张图连选两次也要能再次触发 change（浏览器不会对相同值派发事件）。
+  if (input) {
+    input.value = '';
+  }
+  if (files.length > 0) {
+    emit('addImages', files);
+  }
+}
+
+/** 粘贴图片（部分手机浏览器支持剪贴板图片，例如从相册复制后粘贴）。 */
+function handlePaste(event: ClipboardEvent): void {
+  const files = pickClipboardImages(event.clipboardData);
+  if (files.length === 0) {
+    return;
+  }
+  // 有图片时阻止默认：否则部分 WebView 会把图片当文件/富文本插进 textarea。
+  event.preventDefault();
+  emit('addImages', files);
+}
 
 /** 按内容重算高度：先归零再取 scrollHeight，才能短回去。上限之外的溢出交给 textarea 自己滚。 */
 async function syncHeight(): Promise<void> {
@@ -95,6 +172,18 @@ defineExpose({ focus: () => textareaRef.value?.focus() });
     <template v-else>
       <p v-if="sendError" class="mx-composer__error">{{ sendError }}</p>
 
+      <!-- 图片提示（被拒 / 上传失败）：与 sendError 同位置、同一行高，不额外占高度 -->
+      <p v-if="props.imageNotice" class="mx-composer__image-notice">{{ props.imageNotice }}</p>
+
+      <!-- 待发送图片：在输入行**上方**，限高且横向滚动 —— 虚拟键盘弹出时页面高度被
+           --mx-vv-height 收紧，纵向堆叠的缩略图会把输入行顶出可视区。 -->
+      <ChatImagePreviewStrip
+        class="mx-composer__images"
+        :items="props.attachments"
+        @remove="emit('removeImage', $event)"
+        @retry="emit('retryImage', $event)"
+      />
+
       <div v-if="mentionOpen && mentionCandidates.length" class="mx-composer__mentions">
         <button
           v-for="member in mentionCandidates"
@@ -109,6 +198,30 @@ defineExpose({ focus: () => textareaRef.value?.focus() });
       </div>
 
       <div class="mx-composer__row">
+        <!-- 图片按钮：`accept="image/*"` 让系统弹出「相册 / 拍照」选择器（设计 §3.2） -->
+        <button
+          type="button"
+          class="mx-composer__image"
+          :disabled="sending"
+          :aria-label="t('chat.imagePick')"
+          :title="t('chat.imagePick')"
+          @click="openImagePicker"
+        >
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+            <rect x="3" y="4.5" width="18" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="1.6" />
+            <circle cx="8.5" cy="9.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.6" />
+            <path d="M4.5 17l4.7-4.6 3.2 3.1 2.6-2.5 4.5 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+        <input
+          ref="imageInputRef"
+          class="mx-composer__image-input"
+          type="file"
+          accept="image/*"
+          multiple
+          hidden
+          @change="onPickerChange"
+        />
         <button
           v-if="mentionCandidates.length"
           type="button"
@@ -130,6 +243,7 @@ defineExpose({ focus: () => textareaRef.value?.focus() });
           :disabled="sending"
           @input="onInput"
           @keydown="onKeydown"
+          @paste="handlePaste"
         />
         <button
           type="button"
@@ -157,6 +271,62 @@ defineExpose({ focus: () => textareaRef.value?.focus() });
   display: flex;
   align-items: flex-end;
   gap: 8px;
+}
+
+/* 图片按钮（#528 T6）：视觉 36×36，命中区用伪元素撑到 44×44 ——
+ * 与 #523 既定的「小按钮不放大视觉尺寸、只扩命中区」同一口径（见 mobile/__tests__/higTouchTargets.test.ts）。 */
+.mx-composer__image {
+  position: relative;
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  margin-bottom: 1px;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--surface-panel-muted);
+  color: var(--text-secondary);
+  -webkit-tap-highlight-color: transparent;
+}
+
+.mx-composer__image::after {
+  content: '';
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 44px;
+  height: 44px;
+  transform: translate(-50%, -50%);
+}
+
+.mx-composer__image:disabled {
+  opacity: 0.45;
+}
+
+/* 待发送预览条：单行横向滚动 + 限高。
+ * 键盘弹起时页面高度 = --mx-vv-height（见 MobileChatPage），若预览条换行堆叠，
+ * 输入行会被顶出可视区；横向滚动恒定只占一行（56px + 内边距）。 */
+.mx-composer__images :deep(.chat-image-strip) {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  overflow-y: hidden;
+  max-height: 76px;
+  margin-bottom: 6px;
+  padding: 0;
+  scrollbar-width: none;
+}
+
+.mx-composer__images :deep(.chat-image-strip)::-webkit-scrollbar {
+  display: none;
+}
+
+.mx-composer__image-notice {
+  margin: 0 0 6px;
+  color: var(--text-tertiary);
+  font-size: 0.74rem;
 }
 
 .mx-composer__at {

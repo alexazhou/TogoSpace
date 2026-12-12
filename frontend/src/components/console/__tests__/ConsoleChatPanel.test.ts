@@ -114,7 +114,8 @@ describe('ConsoleChatPanel', () => {
     await wrapper.find('form').trigger('submit.prevent');
     await flushPromises();
 
-    expect(postRoomMessageMock).toHaveBeenCalledWith(9, 'hello group');
+    // #527：签名扩展为 (roomId, content, insertImmediately, resourceIds)；无图时 resourceIds 为空数组。
+    expect(postRoomMessageMock).toHaveBeenCalledWith(9, 'hello group', false, []);
   });
 
   it('shows working indicator when room is scheduling and turn agent is active even if need_scheduling is false', () => {

@@ -3,6 +3,7 @@ import { computed, ref, useTemplateRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { displayName, i18nText } from '../../utils';
 import type { MessageInfo, RoomMemberProfile, RoomState } from '../../types';
+import type { PendingImageItem } from '../../composables/useChatImageAttachments';
 import { useAgentStatus } from '../../realtime/selectors';
 import { useChatComposerResize } from '../../composables/useChatComposerResize';
 import ChatComposer from './ChatComposer.vue';
@@ -31,6 +32,14 @@ const props = defineProps<{
   draft: string;
   composerNotice: string;
   escalatingMessageIds?: number[];
+  /** #527：当前团队 ID（消息流图片按 (team, resource) 拉内容）。 */
+  teamId?: number | null;
+  /** #527：待发送图片（透传给输入区）。 */
+  imageAttachments?: PendingImageItem[];
+  /** #527：是否可发送（有文字或有图片、且不在上传中）。 */
+  canSend?: boolean;
+  /** #527：图片相关即时提示（被拒原因 / 桌面端拖拽不支持）。 */
+  imageNotice?: string;
 }>();
 
 const emit = defineEmits<{
@@ -41,6 +50,11 @@ const emit = defineEmits<{
   loadOlderMessages: [];
   escalateMessage: [messageId: number];
   openRoomSettings: [];
+  /** #527：粘贴 / 选图 / 拖拽得到的图片文件。 */
+  addImages: [files: File[]];
+  removeImage: [localId: string];
+  retryImage: [localId: string];
+  imageDropUnsupported: [];
 }>();
 
 const { t } = useI18n();
@@ -215,6 +229,7 @@ function handleResizeStart(event: PointerEvent): void {
     <div ref="messageViewportRef" class="message-viewport">
       <MessageStream
         :messages="messages"
+        :team-id="props.teamId ?? null"
         :member-profiles="memberProfiles"
         :working-agent="workingAgent"
         :has-more-history="hasMoreHistory"
@@ -237,10 +252,17 @@ function handleResizeStart(event: PointerEvent): void {
       :dragging="composerDividerDragging"
       :composer-style="composerStyle"
       :notice="composerNotice"
+      :attachments="props.imageAttachments ?? []"
+      :can-send="props.canSend"
+      :image-notice="props.imageNotice ?? ''"
       @update-draft="emit('updateDraft', $event)"
       @submit="handleComposerSubmit"
       @resize-start="handleResizeStart"
       @composing-change="isDraftComposing = $event"
+      @add-images="emit('addImages', $event)"
+      @remove-image="emit('removeImage', $event)"
+      @retry-image="emit('retryImage', $event)"
+      @image-drop-unsupported="emit('imageDropUnsupported')"
     />
 
     <ChatMembersDrawer

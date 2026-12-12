@@ -5,12 +5,17 @@ import { useRouter } from 'vue-router';
 import MobileChatComposer from '../components/chat/MobileChatComposer.vue';
 import MobileBackButton from '../components/MobileBackButton.vue';
 import MobileMessageList from '../components/chat/MobileMessageList.vue';
+import { describeRejectedImages } from '../components/chat/imageNotice';
 import { useMobileBack } from '../composables/useMobileBack';
 import { useMobileRuntime } from '../composables/useMobileRuntime';
 import { useRoomMessageHistory, useRoomMessages, useTeamAgents, useTeamRooms } from '../../realtime/selectors';
 import { loadOlderRoomMessagesState, loadRoomMessagesState } from '../../realtime/runtimeActions';
 import { setActiveRealtimeContext } from '../../realtime/runtimeStore';
 import { postRoomMessage } from '../../api';
+import {
+  MAX_CHAT_IMAGE_SIZE_MB,
+  useChatImageAttachments,
+} from '../../composables/useChatImageAttachments';
 import { getAgentAvatarUrl } from '../../avatar';
 import { displayName, i18nText } from '../../utils';
 
@@ -95,6 +100,37 @@ const listRef = useTemplateRef<InstanceType<typeof MobileMessageList>>('listRef'
 const draft = ref('');
 const sending = ref(false);
 const sendError = ref('');
+
+/**
+ * #528：待发送图片状态机（与 PC `ConsoleChatPanel` 同一形态 —— 由「真正发消息的那一层」持有）。
+ * 输入区只渲染 `items`，上传/重试/失败保留都在这里。
+ */
+const imageAttachments = useChatImageAttachments();
+
+const canSendMessage = computed(() => imageAttachments.canSend(draft.value));
+
+/** 图片被拒/上传失败的可读提示（产品 §3.2.2：选择/粘贴当下即提示）。 */
+const imageNotice = computed(() => describeRejectedImages(
+  imageAttachments.rejected.value,
+  t,
+  MAX_CHAT_IMAGE_SIZE_MB,
+));
+
+function handleAddImages(files: File[]): void {
+  imageAttachments.addFiles(files);
+}
+
+function handleRemoveImage(localId: string): void {
+  imageAttachments.remove(localId);
+}
+
+function handleRetryImage(localId: string): void {
+  const currentTeamId = teamId.value;
+  if (currentTeamId === null) {
+    return;
+  }
+  void imageAttachments.retryUpload(currentTeamId, localId);
+}
 const loadingInitial = ref(false);
 const loadError = ref('');
 
@@ -139,14 +175,38 @@ async function handleLoadOlder(): Promise<void> {
 
 async function handleSubmit(): Promise<void> {
   const content = draft.value.trim();
-  if (!content || sending.value) {
+  const hasImages = imageAttachments.items.value.length > 0;
+  if (sending.value || (!content && !hasImages)) {
     return;
   }
+
   sending.value = true;
   sendError.value = '';
+
+  // 上传在发送时机统一做（设计 §1）：已成功的项有 `uploadedResource` 缓存，
+  // 失败后重试只补传没成功的那几张。
+  let resourceIds: number[] = [];
+  if (hasImages) {
+    const currentTeamId = teamId.value;
+    if (currentTeamId === null) {
+      sendError.value = t('chat.imageUploadFailed');
+      sending.value = false;
+      return;
+    }
+    const uploaded = await imageAttachments.uploadAll(currentTeamId);
+    if (uploaded.failed.length > 0) {
+      // 上传失败：**草稿与已选图片都留着**，用户直接再按发送就是重试。
+      sendError.value = t('chat.imageUploadFailed');
+      sending.value = false;
+      return;
+    }
+    resourceIds = uploaded.resourceIds;
+  }
+
   try {
-    await postRoomMessage(props.roomId, content);
+    await postRoomMessage(props.roomId, content, false, resourceIds);
     draft.value = '';
+    imageAttachments.clear();
     await nextTick();
     await listRef.value?.scrollToBottom(true);
   } catch (error) {
@@ -200,6 +260,8 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  // 预览用的 blob: 地址必须显式释放，#528 §4.1。
+  imageAttachments.dispose();
   window.visualViewport?.removeEventListener('resize', syncViewportHeight);
   window.visualViewport?.removeEventListener('scroll', syncViewportHeight);
   // 离开房间后不再把新消息算到这个房间的未读上。
@@ -263,6 +325,7 @@ watch(
       :loading-history="history.loadingHistory"
       :loading-initial="loadingInitial"
       :load-error="loadError"
+      :team-id="teamId"
       @load-older="handleLoadOlder"
       @retry-load="loadInitial"
       @open-agent="openAgentCard"
@@ -273,7 +336,13 @@ watch(
       :sending="sending"
       :send-error="sendError"
       :mention-candidates="roomMembers"
+      :attachments="imageAttachments.items.value"
+      :can-send="canSendMessage"
+      :image-notice="imageNotice"
       @submit="handleSubmit"
+      @add-images="handleAddImages"
+      @remove-image="handleRemoveImage"
+      @retry-image="handleRetryImage"
     />
 
     <div v-if="membersDrawerOpen" class="mx-chat-drawer-overlay" @click.self="membersDrawerOpen = false">

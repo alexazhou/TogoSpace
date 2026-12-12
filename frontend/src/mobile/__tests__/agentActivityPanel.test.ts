@@ -145,7 +145,7 @@ describe('运行活动面板', () => {
     await wrapper.find('.mx-composer__send').trigger('click');
     await flushPromises();
 
-    expect(superviseAgentMock).toHaveBeenCalledWith(AGENT_ID, '请先跑一遍单测');
+    expect(superviseAgentMock).toHaveBeenCalledWith(AGENT_ID, '请先跑一遍单测', true, []);
     expect((textarea.element as HTMLTextAreaElement).value).toBe('');
   });
 });

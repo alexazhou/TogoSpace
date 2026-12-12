@@ -1,9 +1,12 @@
 <script setup lang="ts">
-import { nextTick, onBeforeUnmount, onMounted, ref, type StyleValue } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, type StyleValue } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { isDropInsideRect } from '../../utils/dropHitTest';
 import { buildDropText, insertDroppedText } from '../../utils/dropText';
 import { isTauri } from '../../utils/platform';
+import type { PendingImageItem } from '../../composables/useChatImageAttachments';
+import { isImagePath, pickClipboardImages, pickImageFiles } from '../../utils/imageInput';
+import ChatImagePreviewStrip from './ChatImagePreviewStrip.vue';
 
 /**
  * 聊天输入区（含可拖拽分隔条）：从 `ChatPanel.vue` 抽出（P4）。
@@ -26,18 +29,36 @@ import { isTauri } from '../../utils/platform';
  */
 const { t } = useI18n();
 
-const props = defineProps<{
+const props = withDefaults(defineProps<{
   draft: string;
   dragging: boolean;
   composerStyle: StyleValue;
   notice: string;
-}>();
+  /** #527：待发送图片（状态由 `useChatImageAttachments` 持有，本组件只渲染）。 */
+  attachments?: PendingImageItem[];
+  /** #527：是否允许发送（有文字或有图片、且不在上传中）。缺省退化为「有文字才可发」。 */
+  canSend?: boolean;
+  /** #527：图片相关的即时提示（被拒原因 / 桌面端拖拽不支持等），空串不显示。 */
+  imageNotice?: string;
+}>(), {
+  // 三元显式给 `undefined`：Boolean 类型 prop 缺席时 Vue 会自动转成 `false`，
+  // 那样「未传 ⇒ 退化为有文字才可发」这条存量行为就永远走不到了。
+  attachments: undefined,
+  canSend: undefined,
+  imageNotice: undefined,
+});
 
 const emit = defineEmits<{
   updateDraft: [value: string];
   submit: [];
   resizeStart: [event: PointerEvent];
   composingChange: [value: boolean];
+  /** #527：粘贴 / 选图 / 拖拽得到的图片文件（校验与去重由共享 composable 负责）。 */
+  addImages: [files: File[]];
+  removeImage: [localId: string];
+  retryImage: [localId: string];
+  /** #527：桌面端拖入图片时拿不到文件内容（只能拿到路径），提示改用粘贴/选图。 */
+  imageDropUnsupported: [];
 }>();
 
 const textareaRef = ref<HTMLTextAreaElement | null>(null);
@@ -84,15 +105,43 @@ function insertDroppedItems(items: readonly string[]): void {
   });
 }
 
-function dragCarriesFiles(event: DragEvent): boolean {
-  return Array.from(event.dataTransfer?.types ?? []).includes('Files');
-}
+/**
+ * #527：粘贴图片。**只在剪贴板没有纯文本时** `preventDefault`——
+ * 设计要求「文本 + 图片同时存在时，文本照常插入光标处、图片进预览条」，
+ * 所以有文本时放行默认粘贴，只旁路取走图片文件。
+ */
+function handlePaste(event: ClipboardEvent): void {
+  const clipboard = event.clipboardData;
+  if (!clipboard) {
+    return;
+  }
+  const files = pickClipboardImages(clipboard);
+  if (files.length === 0) {
+    return;
+  }
 
-function handleDragOver(event: DragEvent): void {
-  // 不让浏览器接管拖放，否则 drop 不会触发、松手还会跳去打开文件。
-  if (dragCarriesFiles(event)) {
+  emit('addImages', files);
+  const hasPlainText = (clipboard.getData('text/plain') ?? '').length > 0;
+  if (!hasPlainText) {
+    // 纯图片粘贴：不让 textarea 产生多余换行/占位。
     event.preventDefault();
   }
+}
+
+const fileInputRef = ref<HTMLInputElement | null>(null);
+
+function openImagePicker(): void {
+  fileInputRef.value?.click();
+}
+
+function handleFileInputChange(event: Event): void {
+  const input = event.target as HTMLInputElement;
+  const files = Array.from(input.files ?? []);
+  if (files.length > 0) {
+    emit('addImages', files);
+  }
+  // 允许连续选同一张图（不清空 value 时第二次 change 不触发）。
+  input.value = '';
 }
 
 function handleDrop(event: DragEvent): void {
@@ -100,6 +149,8 @@ function handleDrop(event: DragEvent): void {
     return;
   }
   event.preventDefault();
+  dropActive.value = false;
+
   if (isTauri()) {
     // 桌面端插入交给 onDragDropEvent（DOM 层拿不到真实文件路径），这里只阻止默认行为。
     // 保留这个早退而不是「两条通道都插」：`dragDropEnabled = true`（默认）时 wry 的 drag_drop
@@ -108,9 +159,38 @@ function handleDrop(event: DragEvent): void {
     // 若将来要把 `dragDropEnabled` 设成 false，必须同时删掉这段早退并各自补真机验证。
     return;
   }
-  const names = Array.from(event.dataTransfer?.files ?? []).map((file) => file.name);
-  insertDroppedItems(names);
+
+  const dropped = Array.from(event.dataTransfer?.files ?? []);
+  const images = pickImageFiles(dropped);
+  if (images.length > 0) {
+    // #527：图片进待发列表，**不再**把文件名当文本插进草稿（那会污染用户正文）。
+    emit('addImages', images);
+  }
+  const rest = dropped.filter((file) => !images.includes(file));
+  if (rest.length > 0) {
+    insertDroppedItems(rest.map((file) => file.name));
+  }
 }
+
+function dragCarriesFiles(event: DragEvent): boolean {
+  return Array.from(event.dataTransfer?.types ?? []).includes('Files');
+}
+
+/** 拖拽悬停高亮（产品 §3.1.3「展示清晰的投放高亮提示」）。 */
+const dropActive = ref(false);
+
+function handleDragOver(event: DragEvent): void {
+  // 不让浏览器接管拖放，否则 drop 不会触发、松手还会跳去打开文件。
+  if (dragCarriesFiles(event)) {
+    event.preventDefault();
+    dropActive.value = true;
+  }
+}
+
+function handleDragLeave(): void {
+  dropActive.value = false;
+}
+
 
 onMounted(async () => {
   if (!isTauri()) {
@@ -129,7 +209,15 @@ onMounted(async () => {
       if (!isDropInsideComposer(event.payload.position)) {
         return;
       }
-      insertDroppedItems(event.payload.paths);
+      // #527：桌面端只能拿到绝对路径，读不到文件内容 ⇒ 图片走不通这条通道。
+      // 这里把图片路径**滤掉**（否则会把 `C:\\xxx\\a.png` 当文本插进草稿），
+      // 并抛事件让上层提示「请用粘贴或选图按钮」。
+      const imagePaths = event.payload.paths.filter((path) => isImagePath(path));
+      const restPaths = event.payload.paths.filter((path) => !isImagePath(path));
+      if (imagePaths.length > 0) {
+        emit('imageDropUnsupported');
+      }
+      insertDroppedItems(restPaths);
     });
   } catch (error) {
     console.warn('onDragDropEvent failed:', error);
@@ -144,6 +232,10 @@ onBeforeUnmount(() => {
 function handleInput(event: Event): void {
   emit('updateDraft', (event.target as HTMLTextAreaElement).value);
 }
+
+const submitDisabled = computed(() => (
+  props.canSend === undefined ? !props.draft.trim() : !props.canSend
+));
 
 function handleEnterKey(e: KeyboardEvent): void {
   // 输入法组合态下的回车用于选词，不能当发送；keyCode 229 是 Safari/旧 WebKit 的组合态标记。
@@ -171,14 +263,27 @@ function handleEnterKey(e: KeyboardEvent): void {
     >
       <span class="composer-drag-zone__grip"></span>
     </button>
-    <div class="composer-editor">
+    <div
+      class="composer-editor"
+      :class="{ 'is-drop-active': dropActive }"
+      @dragenter="handleDragOver"
+      @dragleave="handleDragLeave"
+    >
+      <div v-if="dropActive" class="composer-drop-hint">{{ t('chat.imageDropHint') }}</div>
+      <ChatImagePreviewStrip
+        :items="props.attachments ?? []"
+        @remove="emit('removeImage', $event)"
+        @retry="emit('retryImage', $event)"
+      />
       <textarea
         ref="textareaRef"
         :value="draft"
         :placeholder="t('chat.inputPlaceholder')"
         rows="2"
         @input="handleInput"
+        @paste="handlePaste"
         @dragover="handleDragOver"
+        @dragleave="handleDragLeave"
         @drop="handleDrop"
         @compositionstart="emit('composingChange', true)"
         @compositionend="emit('composingChange', false)"
@@ -186,7 +291,26 @@ function handleEnterKey(e: KeyboardEvent): void {
       ></textarea>
       <div class="composer-foot">
         <span>{{ t('chat.sendHint') }}</span>
-        <button type="submit" class="composer-submit" :disabled="!draft.trim()">{{ t('chat.send') }}</button>
+        <span v-if="props.imageNotice" class="composer-image-notice">{{ props.imageNotice }}</span>
+        <button
+          type="button"
+          class="composer-image-picker"
+          :title="t('chat.imagePick')"
+          :aria-label="t('chat.imagePick')"
+          @click="openImagePicker"
+        >
+          🖼
+        </button>
+        <input
+          ref="fileInputRef"
+          class="composer-image-input"
+          type="file"
+          accept="image/png,image/jpeg,image/webp,image/gif"
+          multiple
+          hidden
+          @change="handleFileInputChange"
+        />
+        <button type="submit" class="composer-submit" :disabled="submitDisabled">{{ t('chat.send') }}</button>
       </div>
     </div>
   </form>
@@ -341,6 +465,46 @@ function handleEnterKey(e: KeyboardEvent): void {
   font-weight: 700;
   cursor: pointer;
   font-size: 0.74rem;
+}
+
+.composer-editor.is-drop-active {
+  border-color: var(--input-focus-border);
+  box-shadow: 0 0 0 2px var(--input-focus-ring);
+}
+
+.composer-drop-hint {
+  padding: 6px 12px;
+  font-size: 0.72rem;
+  color: var(--text-secondary);
+  border-bottom: 1px dashed var(--border-subtle);
+}
+
+.composer-image-picker {
+  position: absolute;
+  right: 60px;
+  bottom: 9px;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--border-subtle);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.8rem;
+  line-height: 1;
+  cursor: pointer;
+}
+
+.composer-image-picker:hover {
+  color: var(--text-primary);
+  border-color: var(--border-default);
+}
+
+.composer-image-notice {
+  display: block;
+  margin-top: 4px;
+  color: #f59e0b;
+  line-height: 1.3;
 }
 
 .composer-submit:disabled {
