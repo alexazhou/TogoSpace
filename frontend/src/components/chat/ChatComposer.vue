@@ -299,7 +299,7 @@ function handleEnterKey(e: KeyboardEvent): void {
           :aria-label="t('chat.imagePick')"
           @click="openImagePicker"
         >
-          🖼
+          {{ t('chat.imagePick') }}
         </button>
         <input
           ref="fileInputRef"
@@ -414,7 +414,7 @@ function handleEnterKey(e: KeyboardEvent): void {
   display: block;
   flex-shrink: 0;
   margin-top: 0;
-  padding: 12px 64px 9px 12px;
+  padding: 12px 124px 9px 12px;
   font-size: 0.74rem;
   background: transparent;
 }
@@ -479,25 +479,26 @@ function handleEnterKey(e: KeyboardEvent): void {
   border-bottom: 1px dashed var(--border-subtle);
 }
 
+/* 与 Agent 督导输入区的「选择图片」文本按钮同形（#527 反馈：emoji 换成文本） */
 .composer-image-picker {
   position: absolute;
-  right: 60px;
+  right: 57px;
   bottom: 9px;
-  width: 26px;
-  height: 26px;
-  padding: 0;
+  padding: 1px 6px;
   border: 1px solid var(--border-subtle);
-  border-radius: 6px;
+  border-radius: 4px;
   background: transparent;
   color: var(--text-secondary);
-  font-size: 0.8rem;
-  line-height: 1;
+  font-size: 0.72rem;
+  font-family: inherit;
+  line-height: 1.4;
+  white-space: nowrap;
   cursor: pointer;
 }
 
-.composer-image-picker:hover {
+.composer-image-picker:hover:not(:disabled) {
   color: var(--text-primary);
-  border-color: var(--border-default);
+  border-color: var(--accent);
 }
 
 .composer-image-notice {

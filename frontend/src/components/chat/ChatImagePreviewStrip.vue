@@ -1,6 +1,8 @@
 <script setup lang="ts">
+import { computed, ref } from 'vue';
 import { useI18n } from 'vue-i18n';
 import type { PendingImageItem } from '../../composables/useChatImageAttachments';
+import ImageLightbox from './ImageLightbox.vue';
 
 /**
  * 待发送图片预览条（#527，设计 §3.2.1）。
@@ -20,6 +22,14 @@ const emit = defineEmits<{
 
 const { t } = useI18n();
 
+/** 点击缩略图放大预览（复用消息流同一套灯箱，交互契约一致） */
+const zoomIndex = ref<number | null>(null);
+const zoomImages = computed(() => props.items.map((item) => ({ url: item.previewUrl, filename: item.file.name })));
+
+function openZoom(index: number): void {
+  zoomIndex.value = index;
+}
+
 function statusLabel(item: PendingImageItem): string {
   if (item.status === 'uploading') {
     return t('chat.imageUploading');
@@ -34,14 +44,22 @@ function statusLabel(item: PendingImageItem): string {
 <template>
   <div v-if="props.items.length > 0" class="chat-image-strip" role="list">
     <div
-      v-for="item in props.items"
+      v-for="(item, index) in props.items"
       :key="item.localId"
       class="chat-image-strip__item"
       :class="`is-${item.status}`"
       role="listitem"
       :data-testid="`pending-image-${item.localId}`"
     >
-      <img class="chat-image-strip__thumb" :src="item.previewUrl" :alt="item.file.name" />
+      <button
+        type="button"
+        class="chat-image-strip__zoom"
+        :title="t('chat.imagePreview')"
+        :aria-label="t('chat.imagePreview')"
+        @click="openZoom(index)"
+      >
+        <img class="chat-image-strip__thumb" :src="item.previewUrl" :alt="item.file.name" />
+      </button>
       <span v-if="statusLabel(item)" class="chat-image-strip__status">{{ statusLabel(item) }}</span>
       <button
         v-if="item.status === 'failed'"
@@ -63,24 +81,42 @@ function statusLabel(item: PendingImageItem): string {
       </button>
     </div>
   </div>
+
+  <ImageLightbox
+    v-if="zoomIndex !== null"
+    :images="zoomImages"
+    :start-index="zoomIndex"
+    @close="zoomIndex = null"
+  />
 </template>
 
 <style scoped>
 .chat-image-strip {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  gap: 6px;
   padding: 8px 12px 0;
 }
 
 .chat-image-strip__item {
   position: relative;
-  width: 56px;
-  height: 56px;
-  border-radius: 8px;
+  width: 40px;
+  height: 40px;
+  border-radius: 6px;
   overflow: hidden;
   border: 1px solid var(--border-subtle);
   background: var(--surface-input);
+}
+
+/* 缩略图点击放大：按钮铺满格子，保留图片本身的点击语义 */
+.chat-image-strip__zoom {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: none;
+  background: transparent;
+  cursor: zoom-in;
 }
 
 .chat-image-strip__item.is-failed {
@@ -111,14 +147,14 @@ function statusLabel(item: PendingImageItem): string {
 
 .chat-image-strip__remove {
   position: absolute;
-  top: 2px;
-  right: 2px;
-  width: 16px;
-  height: 16px;
+  top: 1px;
+  right: 1px;
+  width: 14px;
+  height: 14px;
   padding: 0;
   border: none;
   border-radius: 50%;
-  font-size: 0.7rem;
+  font-size: 0.62rem;
   line-height: 1;
   color: #fff;
   background: color-mix(in srgb, #000 62%, transparent);
@@ -136,7 +172,7 @@ function statusLabel(item: PendingImageItem): string {
 }
 
 :global(html.bp-compact) .chat-image-strip__item {
-  width: 64px;
-  height: 64px;
+  width: 48px;
+  height: 48px;
 }
 </style>

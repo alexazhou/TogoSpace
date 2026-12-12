@@ -214,4 +214,48 @@ describe('ChatComposer 图片入口', () => {
     const wrapper = mountComposer({ imageNotice: 'a.heic 格式不支持' });
     expect(wrapper.find('.composer-image-notice').text()).toBe('a.heic 格式不支持');
   });
+
+  it('选图按钮是文本按钮（不再是 emoji），文案取 chat.imagePick', () => {
+    const wrapper = mountComposer();
+    const picker = wrapper.find('.composer-image-picker');
+    expect(picker.exists()).toBe(true);
+    expect(picker.text()).toBe('选图');
+    expect(picker.text()).not.toContain('🖼');
+  });
+
+  it('点击预览条缩略图打开灯箱，点关闭后灯箱消失（点击放大）', async () => {
+    const wrapper = mountComposer({
+      attachments: [
+        { localId: 'a', file: new File(['x'], 'a.png', { type: 'image/png' }), previewUrl: 'blob:a', status: 'uploaded' },
+        { localId: 'b', file: new File(['y'], 'b.png', { type: 'image/png' }), previewUrl: 'blob:b', status: 'uploaded' },
+      ],
+    });
+
+    expect(wrapper.find('.chat-image-lightbox').exists()).toBe(false);
+
+    await wrapper.find('[data-testid="pending-image-b"] .chat-image-strip__zoom').trigger('click');
+    const lightbox = wrapper.find('.chat-image-lightbox');
+    expect(lightbox.exists()).toBe(true);
+    // 点的是第 2 张，灯箱应从第 2 张开始（1/2 指示位）
+    expect(lightbox.text()).toContain('2 / 2');
+
+    await lightbox.find('.chat-image-lightbox__close').trigger('click');
+    expect(wrapper.find('.chat-image-lightbox').exists()).toBe(false);
+  });
+
+  it('灯箱切换能力沿用消息流同一组件：多图时可翻到上一张', async () => {
+    const wrapper = mountComposer({
+      attachments: [
+        { localId: 'a', file: new File(['x'], 'a.png', { type: 'image/png' }), previewUrl: 'blob:a', status: 'uploaded' },
+        { localId: 'b', file: new File(['y'], 'b.png', { type: 'image/png' }), previewUrl: 'blob:b', status: 'uploaded' },
+      ],
+    });
+
+    await wrapper.find('[data-testid="pending-image-b"] .chat-image-strip__zoom').trigger('click');
+    const lightbox = wrapper.find('.chat-image-lightbox');
+    expect(lightbox.text()).toContain('2 / 2');
+
+    await lightbox.find('.chat-image-lightbox__nav.is-prev').trigger('click');
+    expect(wrapper.find('.chat-image-lightbox').text()).toContain('1 / 2');
+  });
 });
