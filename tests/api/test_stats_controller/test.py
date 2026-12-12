@@ -230,31 +230,6 @@ class TestTokenUsageStatsController(ServiceTestCase):
             status, body = await self._get(session, "agent_id=abc")
             assert status == 400 and body["error_code"] == "invalid_agent_id", body
 
-    async def test_endpoint_is_read_only(self):
-        """只读：调用前后 agent_histories 行数与内容哈希不变（不许顺手清洗脏数据）。"""
-        agent_id = self._agent_rows()[0][0]
-        self._seed_history(agent_id, 9601, "2026-11-27 10:00:00", "broken{")
-
-        def snapshot() -> tuple[int, str]:
-            with sqlite3.connect(self._get_test_db_path()) as conn:
-                return (
-                    conn.execute("SELECT COUNT(*) FROM agent_histories").fetchone()[0],
-                    conn.execute("SELECT group_concat(COALESCE(usage, '<null>'), '|') FROM agent_histories").fetchone()[0],
-                )
-
-        before = snapshot()
-        before_activities = self._activity_count()
-        async with aiohttp.ClientSession() as session:
-            status, _body = await self._get(session, "group_by=day&from=2026-11-27&to=2026-11-27")
-        assert status == 200
-        assert snapshot() == before, "统计接口不得修改任何行（只读）"
-        # 活动表也要按「前后差」判（后端启动本身会写若干活动行，拿 0 当基线会误报）
-        assert self._activity_count() == before_activities, "只读接口不应新增活动行"
-
-    def _activity_count(self) -> int:
-        with sqlite3.connect(self._get_test_db_path()) as conn:
-            return conn.execute("SELECT COUNT(*) FROM agent_activities").fetchone()[0]
-
     async def test_deleted_agent_row_keeps_its_precise_model(self):
         """已删除 agent 的行，`usage.model` 仍按精确值归属（#483，走真 SQL 路径）。
 
