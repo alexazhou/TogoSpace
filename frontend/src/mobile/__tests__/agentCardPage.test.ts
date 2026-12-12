@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushPromises, mount } from '@vue/test-utils';
 import MobileAgentCardPage from '../pages/MobileAgentCardPage.vue';
 import i18n from '../../i18n';
+import { applyRealtimeEvent } from '../../realtime/runtimeStore';
 import type { AgentActivity, AgentDetail, AgentMemory, AgentTask } from '../../types';
 
 /**
@@ -327,5 +328,53 @@ describe('Agent 活动卡片页', () => {
     expect(titles).toContain('跟随系统');
     expect(titles).toContain('系统槽位');
     expect(titles).toContain('供应商 · openai');
+  });
+
+  it('头部展示活动绿点与只读上下文进度条，并随实时事件更新', async () => {
+    getAgentDetailMock.mockResolvedValue(detail({
+      status: 'active',
+      context_usage: {
+        used_tokens: 50000,
+        limit_tokens: 100000,
+        compact_trigger_tokens: 85000,
+        context_window_tokens: 128000,
+        ratio: 0.5,
+      },
+    }));
+
+    const wrapper = mountPage();
+    await flushPromises();
+
+    // 活动绿点、上下文标签与进度条
+    expect(wrapper.find('.mx-agent-card__dot--active').exists()).toBe(true);
+    expect(wrapper.find('.mx-agent-card__context-label').exists()).toBe(true);
+    expect(wrapper.find('.mx-agent-card__context-track').exists()).toBe(true);
+    expect((wrapper.find('.mx-agent-card__context-fill').element as HTMLElement).style.width).toBe('50%');
+
+    // WS 推送上下文更新与状态变为空闲
+    applyRealtimeEvent({
+      type: 'agent_context_usage',
+      teamId: 1,
+      agentId: AGENT_ID,
+      contextUsage: {
+        used_tokens: 90000,
+        limit_tokens: 100000,
+        compact_trigger_tokens: 85000,
+        context_window_tokens: 128000,
+        ratio: 0.9,
+      },
+    });
+    applyRealtimeEvent({
+      type: 'agent_status',
+      teamId: 1,
+      agentId: AGENT_ID,
+      agentName: 'mock_dev',
+      status: 'idle',
+    });
+    await flushPromises();
+
+    expect((wrapper.find('.mx-agent-card__context-fill').element as HTMLElement).style.width).toBe('90%');
+    expect(wrapper.find('.mx-agent-card__context-track').attributes('data-tier')).toBe('danger');
+    expect(wrapper.find('.mx-agent-card__dot').exists()).toBe(false);
   });
 });
