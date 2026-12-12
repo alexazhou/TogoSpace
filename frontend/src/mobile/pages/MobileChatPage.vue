@@ -245,6 +245,45 @@ function openAgentCard(agentId: number): void {
 let lastKeyboardOpen = false;
 let lastViewportHeight = 0;
 
+/**
+ * 取不随 iOS 软键盘缩小的布局基准高度。
+ *
+ * iOS WebKit 真机（尤其 PWA standalone）弹起键盘时，`window.innerHeight` 会随
+ * `visualViewport.height` 一同缩小（如整屏 896 → 两者都变为 480），单靠
+ * `window.innerHeight - viewport.height` 恒得 0，会导致键盘态漏判；
+ * 而 `documentElement.clientHeight`（848）与 `documentElement.offsetHeight`（100lvh = 896）
+ * 仍保留布局高度。取最大值同时兼容 iOS 真机、普通浏览器与单测环境。
+ */
+function getLayoutBaselineHeight(): number {
+  const docEl = document.documentElement;
+  return Math.max(
+    window.innerHeight,
+    docEl?.clientHeight ?? 0,
+    docEl?.offsetHeight ?? 0,
+  );
+}
+
+/**
+ * 复位被 iOS WebKit 聚焦输入框时推偏的外层文档滚动（如 scrollY=416 / offsetTop=368）。
+ * 对话页高度收缩到 `visualViewport.height` 后，顶栏与输入条已在 0..height 可见区内，
+ * 外层一旦滚偏就会把顶栏顶出屏幕外并在底部留白。
+ */
+function resetWindowScroll(viewport?: VisualViewport | null): void {
+  const hasWindowScroll = window.scrollY !== 0 || window.scrollX !== 0;
+  const hasViewportOffset = Boolean(
+    viewport && ((viewport.offsetTop ?? 0) > 0 || (viewport.pageTop ?? 0) > 0),
+  );
+  if (hasWindowScroll || hasViewportOffset) {
+    window.scrollTo(0, 0);
+  }
+}
+
+function handleWindowScroll(): void {
+  if (lastKeyboardOpen && (window.scrollY !== 0 || window.scrollX !== 0)) {
+    window.scrollTo(0, 0);
+  }
+}
+
 function syncViewportHeight(): void {
   const element = pageRef.value;
   const viewport = window.visualViewport;
@@ -252,7 +291,7 @@ function syncViewportHeight(): void {
     return;
   }
   const height = Math.round(viewport.height);
-  const keyboardOpen = window.innerHeight - height > 80;
+  const keyboardOpen = getLayoutBaselineHeight() - height > 80;
   if (!keyboardOpen) {
     if (!lastKeyboardOpen) {
       return;
@@ -262,9 +301,12 @@ function syncViewportHeight(): void {
     element.style.removeProperty('--mx-vv-height');
     // 键盘收起后 home indicator 重新露出来，底部安全区要还回去。
     element.style.removeProperty('--mx-composer-inset-bottom');
+    resetWindowScroll(viewport);
     return;
   }
   if (lastKeyboardOpen && height === lastViewportHeight) {
+    // 同高度动画帧不重写 CSS 变量、不抢列表滚动，但若外层文档被 iOS 推偏仍需拉回 (0, 0)。
+    resetWindowScroll(viewport);
     return;
   }
   lastKeyboardOpen = true;
@@ -273,6 +315,7 @@ function syncViewportHeight(): void {
   // 键盘已盖住 home indicator：PWA standalone 下 env(safe-area-inset-bottom) 仍是 34px，
   // 输入条再垫这段安全区就多出 34pt 空隙，所以展开期间把它压成 0（收起时移除该变量复原）。
   element.style.setProperty('--mx-composer-inset-bottom', '0px');
+  resetWindowScroll(viewport);
   // 键盘弹出后列表可视高度变小：贴回底部，避免用户要在盲区里手动找最后一条。
   void listRef.value?.scrollToBottom();
 }
@@ -280,6 +323,8 @@ function syncViewportHeight(): void {
 onMounted(() => {
   window.visualViewport?.addEventListener('resize', syncViewportHeight);
   window.visualViewport?.addEventListener('scroll', syncViewportHeight);
+  window.addEventListener('scroll', handleWindowScroll, { passive: true });
+  syncViewportHeight();
 });
 
 onBeforeUnmount(() => {
@@ -287,6 +332,7 @@ onBeforeUnmount(() => {
   imageAttachments.dispose();
   window.visualViewport?.removeEventListener('resize', syncViewportHeight);
   window.visualViewport?.removeEventListener('scroll', syncViewportHeight);
+  window.removeEventListener('scroll', handleWindowScroll);
   // 离开房间后不再把新消息算到这个房间的未读上。
   setActiveRealtimeContext(teamId.value, null);
 });

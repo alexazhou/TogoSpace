@@ -348,4 +348,77 @@ describe('mobile/pages/MobileChatPage', () => {
     wrapper.unmount();
     Reflect.deleteProperty(window, 'visualViewport');
   });
+
+  it('iOS PWA 真机场景：innerHeight 随键盘同缩时仍能识别展开态并复位外层 scrollY', async () => {
+    const listeners = new Map<string, () => void>();
+    const viewport = {
+      height: 896,
+      offsetTop: 0,
+      pageTop: 0,
+      addEventListener: (type: string, handler: () => void) => listeners.set(type, handler),
+      removeEventListener: (type: string) => listeners.delete(type),
+    };
+    const origClientHeight = Object.getOwnPropertyDescriptor(document.documentElement, 'clientHeight');
+    const origOffsetHeight = Object.getOwnPropertyDescriptor(document.documentElement, 'offsetHeight');
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 896 });
+    Object.defineProperty(window, 'scrollY', { configurable: true, value: 0 });
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, get: () => 848 });
+    Object.defineProperty(document.documentElement, 'offsetHeight', { configurable: true, get: () => 896 });
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
+    const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {
+      Object.defineProperty(window, 'scrollY', { configurable: true, value: 0 });
+      viewport.offsetTop = 0;
+      viewport.pageTop = 0;
+    });
+
+    try {
+      const wrapper = await mountPage();
+      const page = wrapper.find('.mx-chat-page').element as HTMLElement;
+      const setSpy = vi.spyOn(page.style, 'setProperty');
+
+      // 复现真机读数：键盘弹起时 innerHeight 与 visualViewport.height 一同缩到 480，
+      // 同时 WebKit 把外层滚偏到 scrollY=416 / offsetTop=368。
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 480 });
+      Object.defineProperty(window, 'scrollY', { configurable: true, value: 416 });
+      viewport.height = 480;
+      viewport.offsetTop = 368;
+      viewport.pageTop = 416;
+      listeners.get('resize')?.();
+
+      expect(page.style.getPropertyValue('--mx-vv-height')).toBe('480px');
+      expect(page.style.getPropertyValue('--mx-composer-inset-bottom')).toBe('0px');
+      expect(scrollToSpy).toHaveBeenCalledWith(0, 0);
+      expect(setSpy).toHaveBeenCalledTimes(2);
+
+      // 后续动画帧高度仍为 480 但 WebKit 再次尝试滚偏外层：不重写 CSS 变量，但仍拉回 (0, 0)。
+      Object.defineProperty(window, 'scrollY', { configurable: true, value: 120 });
+      viewport.pageTop = 120;
+      listeners.get('scroll')?.();
+      expect(setSpy).toHaveBeenCalledTimes(2);
+      expect(scrollToSpy).toHaveBeenCalledTimes(2);
+
+      // 键盘收起：恢复全屏并清掉两个变量。
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 896 });
+      viewport.height = 896;
+      listeners.get('resize')?.();
+      expect(page.style.getPropertyValue('--mx-vv-height')).toBe('');
+      expect(page.style.getPropertyValue('--mx-composer-inset-bottom')).toBe('');
+
+      wrapper.unmount();
+    } finally {
+      scrollToSpy.mockRestore();
+      Reflect.deleteProperty(window, 'visualViewport');
+      Object.defineProperty(window, 'scrollY', { configurable: true, value: 0 });
+      if (origClientHeight) {
+        Object.defineProperty(document.documentElement, 'clientHeight', origClientHeight);
+      } else {
+        Reflect.deleteProperty(document.documentElement, 'clientHeight');
+      }
+      if (origOffsetHeight) {
+        Object.defineProperty(document.documentElement, 'offsetHeight', origOffsetHeight);
+      } else {
+        Reflect.deleteProperty(document.documentElement, 'offsetHeight');
+      }
+    }
+  });
 });
