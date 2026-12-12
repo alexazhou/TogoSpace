@@ -237,19 +237,37 @@ function openAgentCard(agentId: number): void {
  * 键盘/可见区域同步：`visualViewport` 在 iOS 上会随键盘缩放，布局视口不会。
  * 只在键盘真的挡住内容时（可见高度比布局高度小 80px 以上）收紧页面高度，
  * 其余情况清掉变量交回 100%，避免 PWA standalone 下把安全区算错。
+ *
+ * #533：`scroll` 事件在键盘动画期间会连续触发（每帧一次），因此这里记住上一次的
+ * 键盘态与高度，**值没变就不重设变量、也不抢滚动** —— 重复 setProperty 会让 iOS 在
+ * 键盘动画中重排，表现为输入条抖动 / 页面被顶飞；抢 `scrollToBottom` 还会和用户手指抢滚动。
  */
+let lastKeyboardOpen = false;
+let lastViewportHeight = 0;
+
 function syncViewportHeight(): void {
   const element = pageRef.value;
   const viewport = window.visualViewport;
   if (!element || !viewport) {
     return;
   }
-  const keyboardOpen = window.innerHeight - viewport.height > 80;
+  const height = Math.round(viewport.height);
+  const keyboardOpen = window.innerHeight - height > 80;
   if (!keyboardOpen) {
+    if (!lastKeyboardOpen) {
+      return;
+    }
+    lastKeyboardOpen = false;
+    lastViewportHeight = 0;
     element.style.removeProperty('--mx-vv-height');
     return;
   }
-  element.style.setProperty('--mx-vv-height', `${Math.round(viewport.height)}px`);
+  if (lastKeyboardOpen && height === lastViewportHeight) {
+    return;
+  }
+  lastKeyboardOpen = true;
+  lastViewportHeight = height;
+  element.style.setProperty('--mx-vv-height', `${height}px`);
   // 键盘弹出后列表可视高度变小：贴回底部，避免用户要在盲区里手动找最后一条。
   void listRef.value?.scrollToBottom();
 }
@@ -333,6 +351,7 @@ watch(
 
     <MobileChatComposer
       v-model="draft"
+      chrome="wechat"
       :sending="sending"
       :send-error="sendError"
       :mention-candidates="roomMembers"

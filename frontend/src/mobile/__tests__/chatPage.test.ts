@@ -301,4 +301,43 @@ describe('mobile/pages/MobileChatPage', () => {
     expect(loadRoomMessagesStateMock).toHaveBeenCalledTimes(2);
     expect(renderedContents(wrapper)).toHaveLength(2);
   });
+
+  it('键盘动画期间同一可见高度反复派发 resize/scroll：只写一次变量（#533 防抖动）', async () => {
+    const listeners = new Map<string, () => void>();
+    const viewport = {
+      height: 852,
+      addEventListener: (type: string, handler: () => void) => listeners.set(type, handler),
+      removeEventListener: (type: string) => listeners.delete(type),
+    };
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 852 });
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
+
+    const wrapper = await mountPage();
+    const page = wrapper.find('.mx-chat-page').element as HTMLElement;
+    const setSpy = vi.spyOn(page.style, 'setProperty');
+
+    // iOS 键盘动画期间 resize/scroll 每帧都派发一次，但可见高度可能还是同一档。
+    viewport.height = 532;
+    listeners.get('resize')?.();
+    listeners.get('scroll')?.();
+    listeners.get('resize')?.();
+    expect(setSpy).toHaveBeenCalledTimes(1);
+    expect(page.style.getPropertyValue('--mx-vv-height')).toBe('532px');
+
+    // 高度真的变了（键盘还在弹/收）就必须跟进。
+    viewport.height = 500;
+    listeners.get('resize')?.();
+    expect(setSpy).toHaveBeenCalledTimes(2);
+    expect(page.style.getPropertyValue('--mx-vv-height')).toBe('500px');
+
+    // 收起：清变量（removeProperty）不再写 setProperty，重复事件也不重复清。
+    viewport.height = 852;
+    listeners.get('resize')?.();
+    listeners.get('scroll')?.();
+    expect(page.style.getPropertyValue('--mx-vv-height')).toBe('');
+    expect(setSpy).toHaveBeenCalledTimes(2);
+
+    wrapper.unmount();
+    Reflect.deleteProperty(window, 'visualViewport');
+  });
 });
