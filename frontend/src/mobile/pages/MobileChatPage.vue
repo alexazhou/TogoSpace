@@ -9,7 +9,13 @@ import { describeRejectedImages } from '../components/chat/imageNotice';
 import { useKeyboardViewport } from '../composables/useKeyboardViewport';
 import { useMobileBack } from '../composables/useMobileBack';
 import { useMobileRuntime } from '../composables/useMobileRuntime';
-import { useRoomMessageHistory, useRoomMessages, useTeamAgents, useTeamRooms } from '../../realtime/selectors';
+import {
+  useAgentStatus,
+  useRoomMessageHistory,
+  useRoomMessages,
+  useTeamAgents,
+  useTeamRooms,
+} from '../../realtime/selectors';
 import { loadOlderRoomMessagesState, loadRoomMessagesState } from '../../realtime/runtimeActions';
 import { setActiveRealtimeContext } from '../../realtime/runtimeStore';
 import { postRoomMessage } from '../../api';
@@ -107,6 +113,29 @@ const headerAgent = computed(() => {
 
 const memberCount = computed(() => room.value?.agents.length ?? 0);
 const membersDrawerOpen = ref(false);
+
+/**
+ * #536：「处理中」标记 —— 判定口径**照抄 PC**（`ChatPanel.workingAgent`）：
+ * 房间在调度中（`state === 'scheduling'`）+ 当前轮到某 Agent（`current_turn_agent_id`）
+ * + 该 Agent 状态为 `active`，三者同时成立才显示。
+ *
+ * 为什么不在手机端另发明一套：两端同一房间出现「PC 显示处理中、手机端不显示」正是本单要消除的形态，
+ * 判定必须同源（同一个 `room.state` / `current_turn_agent_id` / `useAgentStatus`）。
+ */
+const isScheduling = computed(() => room.value?.state === 'scheduling');
+const currentTurnAgentId = computed(() => room.value?.current_turn_agent_id ?? null);
+const turnAgentStatus = useAgentStatus(currentTurnAgentId);
+const workingAgent = computed(() => {
+  if (!isScheduling.value) {
+    return null;
+  }
+  const agentId = currentTurnAgentId.value;
+  if (agentId === null || turnAgentStatus.value !== 'active') {
+    return null;
+  }
+  // 成员表里查不到就不显示（PC 同样用 memberProfiles.find，取不到即 null）。
+  return roomMembers.value.find((member) => member.id === agentId) ?? null;
+});
 
 const pageRef = useTemplateRef<HTMLElement>('pageRef');
 const listRef = useTemplateRef<InstanceType<typeof MobileMessageList>>('listRef');
@@ -315,6 +344,29 @@ watch(
       @open-agent="openAgentCard"
     />
 
+    <!-- #536：处理中标记。放在列表与输入条之间（不入滚动内容）：
+         列表高度变化时不会挤动用户正在看的历史，键盘展开态下也始终在输入条上方可见。 -->
+    <button
+      v-if="workingAgent"
+      type="button"
+      class="mx-working"
+      :aria-label="t('chat.processing', { name: workingAgent.name })"
+      @click="openAgentCard(workingAgent.id)"
+    >
+      <img
+        class="mx-working__avatar"
+        :src="workingAgent.avatarUrl"
+        :alt="workingAgent.name"
+        width="22"
+        height="22"
+      >
+      <span class="mx-working__text">{{ t('chat.processing', { name: workingAgent.name }) }}</span>
+      <span class="mx-working__dots" aria-hidden="true">
+        <i></i><i></i><i></i>
+      </span>
+      <span class="mx-working__chevron" aria-hidden="true">›</span>
+    </button>
+
     <MobileChatComposer
       v-model="draft"
       chrome="wechat"
@@ -364,6 +416,89 @@ watch(
   height: 44px;
   border-radius: 13px;
   object-fit: cover;
+}
+
+/* #536：「处理中」标记。放在消息列表与输入条之间（不进滚动内容）：
+ * 它出现/消失只改这一行自身的高度，不会挤动用户正在看的历史消息；键盘展开时也在输入条上方。 */
+.mx-working {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 10px 4px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--surface-panel);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  text-align: left;
+  animation: mx-working-in 0.18s ease-out;
+}
+
+.mx-working:active {
+  opacity: 0.72;
+}
+
+.mx-working__avatar {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  object-fit: cover;
+}
+
+.mx-working__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.mx-working__dots {
+  flex: 0 0 auto;
+  display: inline-flex;
+  gap: 3px;
+}
+
+.mx-working__dots i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.3;
+  animation: mx-working-dot 1.1s ease-in-out infinite;
+}
+
+.mx-working__dots i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.mx-working__dots i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+.mx-working__chevron {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+  font-size: 1rem;
+  line-height: 1;
+}
+
+@keyframes mx-working-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes mx-working-dot {
+  0%, 80%, 100% { opacity: 0.25; }
+  40% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mx-working { animation: none; }
+  .mx-working__dots i { animation: none; opacity: 0.6; }
 }
 
 /* 键盘弹起时页面收到可见区域高度（--mx-vv-height），没有键盘时 100% 跟随应用壳。
