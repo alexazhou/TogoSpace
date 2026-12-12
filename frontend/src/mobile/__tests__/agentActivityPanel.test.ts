@@ -159,4 +159,35 @@ describe('运行活动面板', () => {
       /\.mx-activity\[data-type='llm_infer'\]\s*:deep\(\.agent-activity-item__chip\)\s*\{[^}]*flex:\s*0 1 auto/,
     );
   });
+
+  it('思考条目在手机端保持单行：按 data-type 定向覆盖 flex-wrap（#537）', () => {
+    const source = readFileSync('src/mobile/components/agent/MobileAgentActivityPanel.vue', 'utf8');
+    // 只对 reasoning 定向覆盖，不删掉其它类型共用的 wrap
+    expect(source).toMatch(
+      /\.mx-activity\[data-type='reasoning'\]\s*:deep\(\.agent-activity-item__row\)\s*\{[^}]*flex-wrap:\s*nowrap/,
+    );
+    // 共用 wrap 仍在（其它类型的长 chip / summary 依赖它）
+    expect(source).toMatch(
+      /\.mx-activity\s*:deep\(\.agent-activity-item__row\)\s*\{[^}]*flex-wrap:\s*wrap/,
+    );
+  });
+
+  it('思考条目续行与首行文字对齐：手机端悬挂缩进，且公共组件零改动（#537）', () => {
+    const panel = readFileSync('src/mobile/components/agent/MobileAgentActivityPanel.vue', 'utf8');
+    // 容器左内边距 = 标记列宽，首行反向缩进同样宽度 ⇒ 续行与 💭 之后的正文同一竖线
+    expect(panel).toMatch(
+      /\.mx-activity\[data-type='reasoning'\]\s*:deep\(\.agent-activity-item__reasoning\)\s*\{[^}]*padding-left:\s*calc\(var\(--reasoning-mark-width\)\s*\+\s*var\(--reasoning-mark-gap\)\)/,
+    );
+    expect(panel).toMatch(
+      /\.mx-activity\[data-type='reasoning'\]\s*:deep\(\.agent-activity-item__reasoning\)\s*\{[^}]*text-indent:\s*calc\(-1\s*\*\s*\(var\(--reasoning-mark-width\)\s*\+\s*var\(--reasoning-mark-gap\)\)\)/,
+    );
+    // 标记列宽固定，不靠字形宽度撑（否则换平台列宽漂移、续行又错位）
+    expect(panel).toMatch(
+      /\.mx-activity\[data-type='reasoning'\]\s*:deep\(\.agent-activity-item__reasoning-mark\)\s*\{[^}]*width:\s*var\(--reasoning-mark-width\)/,
+    );
+    // PC 零变化的结构保证：公共组件里不得再出现「正文独立成块」那套两列结构
+    const item = readFileSync('src/components/agent/AgentActivityItem.vue', 'utf8');
+    expect(item).not.toMatch(/agent-activity-item__reasoning-body/);
+    expect(item).not.toMatch(/\.agent-activity-item__reasoning\s*\{[^}]*display:\s*flex/);
+  });
 });
