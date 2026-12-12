@@ -497,29 +497,25 @@ class TestMarkAllRead:
 
 
 # --------------------------------------------------------------------------- #
-# 4. 附件透传（#526）：`attachments_json` 必须原样送到落库层
+# 4. 附件透传（#526 引入 / #530 改列名）：结构化 `attachments` 必须原样送到落库层
 # --------------------------------------------------------------------------- #
 class TestAttachmentPassthrough:
     """消息附件只在模型层序列化一次，store 只做透传（不得二次加工或丢弃）。"""
 
-    async def test_passes_attachments_json_to_db(self, mock_room, mock_db_manager):
-        from model.dbModel.gtRoomMessage import dump_attachments
-
+    async def test_passes_attachments_to_db(self, mock_room, mock_db_manager):
         store = RoomMessageStore(gt_room=mock_room)
-        attachments_json = dump_attachments([
-            {"resource_id": 42, "filename": "screenshot.png", "mime_type": "image/png"},
-        ])
+        attachments = [{"resource_id": 42, "filename": "screenshot.png", "mime_type": "image/png"}]
         m = _msg(content="")
-        m.attachments_json = attachments_json
+        m.attachments = attachments
 
         await store.append_and_assign_seq(m)
 
         kwargs = mock_db_manager.append_room_message.await_args.kwargs
-        assert kwargs["attachments_json"] == attachments_json
+        assert kwargs["attachments"] == attachments
 
     async def test_without_attachments_writes_null(self, mock_room, mock_db_manager):
         """无附件的普通消息写 `None`（老消息全是 NULL，两种「无附件」写法不能混）。"""
         store = RoomMessageStore(gt_room=mock_room)
         await store.append_and_assign_seq(_msg(content="plain"))
 
-        assert mock_db_manager.append_room_message.await_args.kwargs["attachments_json"] is None
+        assert mock_db_manager.append_room_message.await_args.kwargs["attachments"] is None

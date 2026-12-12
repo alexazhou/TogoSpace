@@ -677,10 +677,8 @@ def test_system_prompt_template_structure_and_placeholders():
 
 
 def _msg_with_attachments(agent_id: int, display_name: str, content: str, attachments: list[dict]) -> GtRoomMessage:
-    from model.dbModel.gtRoomMessage import dump_attachments
-
     m = _msg(agent_id, display_name, content, send_time=datetime(2024, 1, 1, 9, 30, 15))
-    m.attachments_json = dump_attachments(attachments)
+    m.attachments = attachments
     return m
 
 

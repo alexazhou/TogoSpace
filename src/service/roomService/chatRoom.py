@@ -8,7 +8,7 @@ from dal.db import gtRoomManager, gtRoomMessageManager, gtAgentManager
 from service import messageBus
 from util import configUtil, i18nUtil
 from util import assertUtil
-from model.dbModel.gtRoomMessage import GtRoomMessage, dump_attachments
+from model.dbModel.gtRoomMessage import GtRoomMessage
 from model.dbModel.gtTeam import GtTeam
 from model.dbModel.gtAgent import GtAgent
 from model.dbModel.gtRoom import GtRoom
@@ -245,7 +245,7 @@ class ChatRoom:
         message = GtRoomMessage(room_id=self.room_id, sender_id=sender_id,
                                 content=content, send_time=send_time or datetime.now(),
                                 insert_immediately=insert_immediately)
-        message.attachments_json = dump_attachments(attachments)
+        message.attachments = list(attachments) if attachments else None
         message.sender_display_name = agent.display_name
 
         # 唯一写入路径：插入即分配 seq，无论 insert_immediately 与房间状态。

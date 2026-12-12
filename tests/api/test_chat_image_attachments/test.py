@@ -1,7 +1,7 @@
 """对话图片附件的后端端到端（真后端子进程 + 真 multipart 上传 + 真 WS 推送，#526）。
 
 **为什么必须在 `tests/api`**：本单的核心判据有两条只能在真 HTTP / 真 WS 上验证 ——
-「历史接口与 WS 推送拿到的都是结构化 `attachments` 而不是 `attachments_json` 原始字符串」
+「历史接口与 WS 推送拿到的都是结构化 `attachments` 数组，不夹带原始 JSON 列」
 （两条路径都走 `to_json()`，但只有跑一遍才知道确实如此），以及「服务端校验生效且给出
 可读原因」（错误码要真的出现在 JSON 响应体里）。
 
@@ -133,7 +133,7 @@ class TestChatImageAttachmentsApi(ServiceTestCase):
                 "filename": image["resource_path"].rsplit("/", 1)[-1],
                 "mime_type": image["mime_type"],
             }]
-            assert "attachments_json" not in pushed, "WS 不得推原始字符串列"
+            assert not [key for key in pushed if key.endswith("_json")], "WS 不得推原始字符串列"
 
             # 历史接口：同一份结构化数组（纯图片消息正文为空，靠 attachments 才看得见）
             messages = await self._messages(client, room_id)
@@ -144,14 +144,14 @@ class TestChatImageAttachmentsApi(ServiceTestCase):
             )
             assert stored["content"] == ""
             assert stored["attachments"][0]["filename"] == image["resource_path"].rsplit("/", 1)[-1]
-            assert "attachments_json" not in stored
+            assert not [key for key in stored if key.endswith("_json")]
 
             # 历史消息（含 0029 之前写入的、以及其它用例造的）一律带 `attachments` 键：
             # 没有附件的必须是 `[]` 而不是缺失/`None`，也不是原始字符串列。
             assert messages, "房间里应有历史消息"
             for message in messages:
                 assert isinstance(message.get("attachments"), list), message
-                assert "attachments_json" not in message
+                assert not [key for key in message if key.endswith("_json")]
             assert any(message["attachments"] == [] for message in messages), "应存在无附件的历史消息"
 
     async def test_text_plus_multiple_images_keeps_both(self):
@@ -296,4 +296,4 @@ class TestChatImageAttachmentsApi(ServiceTestCase):
         )
         assert stored["content"] == ""
         assert stored["attachments"][0]["mime_type"] == "image/png"
-        assert "attachments_json" not in stored
+        assert not [key for key in stored if key.endswith("_json")]
