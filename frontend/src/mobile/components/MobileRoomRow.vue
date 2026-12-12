@@ -102,8 +102,13 @@ function avatarTitle(agent: AgentInfo): string {
   return displayName(agent);
 }
 
+/**
+ * #535：头像按**内部名** `agent.name` 取，与 PC 同口径。
+ * 原先传的是 `avatarTitle()`（展示名，随语言变）⇒ 内部名 ≠ 展示名的成员两端头像不同；
+ * 展示名仍用于 `alt`（可读性），不影响取图。
+ */
 function avatarUrl(agent: AgentInfo): string {
-  return getAgentAvatarUrl(avatarTitle(agent));
+  return getAgentAvatarUrl(agent.name);
 }
 </script>
 

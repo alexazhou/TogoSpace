@@ -68,7 +68,11 @@ const { teamId, switchTeam } = useMobileRuntime();
 const { authRequired, signOut } = useMobileAuth();
 const { mode: themeMode, isDark, setMode: setThemeMode } = useMobileTheme();
 
-const operatorAvatar = getAgentAvatarUrl('operator');
+/**
+ * #535：操作者头像用 `'OPERATOR'`（大写）—— 与 PC 端 `useAgentPendingMessages` 同一口径。
+ * 原先这里传小写 `'operator'`，哈希结果与 PC 不同 ⇒ 同一个「操作者」在两端是两张图。
+ */
+const operatorAvatar = getAgentAvatarUrl('OPERATOR');
 
 // ── 页内二级层（不新增路由）──
 type Panel =

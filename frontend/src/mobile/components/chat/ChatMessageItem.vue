@@ -26,10 +26,19 @@ const props = withDefaults(defineProps<{
    * 缺省 `null` 时不发请求、只显示占位（团队未就绪 / 单元测试不关心图片）。
    */
   teamId?: number | null;
+  /**
+   * #535：该条消息发送者的**头像稳定名**（内部名 `agent.name`），由列表层按成员表解析后传入。
+   *
+   * 头像默认按名字哈希取图（`avatar.ts`），PC 传内部名、手机端原先传 `sender_display_name`
+   * （展示名）⇒ 内部名 ≠ 展示名的成员两端头像不同。这里优先用稳定名，取不到（未传）时才
+   * 退回展示名——**不要**在这里拿展示名当主口径。
+   */
+  avatarName?: string;
 }>(), {
   showSender: true,
   showAvatar: true,
   teamId: null,
+  avatarName: '',
 });
 
 const emit = defineEmits<{
@@ -47,7 +56,8 @@ const attachments = computed(() => props.message.attachments ?? []);
 const side = computed(() => bubbleSide(props.message.sender_id));
 const senderName = computed(() => props.message.sender_display_name || '—');
 const timeText = computed(() => formatTime(props.message.time));
-const avatarUrl = computed(() => getAgentAvatarUrl(senderName.value));
+/** #535：头像优先用「内部名」（与 PC 同口径），拿不到才退回展示名。 */
+const avatarUrl = computed(() => getAgentAvatarUrl(props.avatarName || senderName.value));
 
 /**
  * 只有「Agent 发的、靠左的气泡」才有活动卡片可看（#514 入口）。

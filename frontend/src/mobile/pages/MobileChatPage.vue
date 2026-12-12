@@ -62,10 +62,23 @@ const roomMembers = computed(() => {
     ))
     .map((agent) => ({
       id: agent.id,
+      /** 展示名：给界面显示（成员抽屉、标题）。 */
       name: displayName(agent),
+      /** #535：内部名 `agent.name` —— 头像哈希只认它，才与 PC 端同一张图。 */
+      stableName: agent.name,
       avatarUrl: getAgentAvatarUrl(agent.name),
     }));
 });
+
+/**
+ * #535：给消息流用的 `sender_id → 内部名` 表。
+ * 头像按名字哈希取图，PC 传 `agent.name`；手机端消息原先只带 `sender_display_name`（展示名），
+ * 于是内部名 ≠ 展示名的成员（18 个里 14 个）两端头像不同。这里把内部名传下去。
+ */
+const memberNames = computed(() => roomMembers.value.map((member) => ({
+  id: member.id,
+  name: member.stableName,
+})));
 
 // 头像取图复用 src/avatar.ts（与 PC 同一条规则：/avatars/NNN.png，由 agent 名哈希得出）。
 // 1:1 聊天优先取房间内非操作者 Agent（避免轮次指针命中操作者时显示成操作者头像）。
@@ -296,6 +309,7 @@ watch(
       :loading-initial="loadingInitial"
       :load-error="loadError"
       :team-id="teamId"
+      :member-names="memberNames"
       @load-older="handleLoadOlder"
       @retry-load="loadInitial"
       @open-agent="openAgentCard"
