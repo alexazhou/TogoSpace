@@ -296,12 +296,13 @@ watch(() => props.agentId, () => void load());
 
     <MobileChatComposer
       v-model="superviseDraft"
+      chrome="wechat"
       :sending="supervising"
       :send-error="superviseError"
       :attachments="superviseImages.items.value"
       :can-send="superviseCanSend"
       :image-notice="superviseImageNotice"
-      :placeholder="t('agent.supervise.placeholder')"
+      :placeholder="t('agent.supervise.mobilePlaceholder')"
       :send-label="t('agent.supervise.send')"
       @submit="sendSupervise"
       @add-images="handleAddImages"

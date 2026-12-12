@@ -124,13 +124,13 @@ describe('MobileChatComposer 微信形态（#533）', () => {
     expect(send).toMatch(/border-radius:\s*999px/);
   });
 
-  it('对话页接的是微信形态、督导区仍用默认形态（静态接线断言）', () => {
+  it('对话页与督导区均接微信形态（静态接线断言）', () => {
     const page = readFileSync('src/mobile/pages/MobileChatPage.vue', 'utf8');
     expect(page).toContain('chrome="wechat"');
 
     const panel = readFileSync('src/mobile/components/agent/MobileAgentActivityPanel.vue', 'utf8');
     const composerTag = /<MobileChatComposer[\s\S]*?\/>/.exec(panel)?.[0] ?? '';
     expect(composerTag).not.toBe('');
-    expect(composerTag).not.toContain('chrome');
+    expect(composerTag).toContain('chrome="wechat"');
   });
 });
