@@ -57,8 +57,10 @@ describe('mobile 列表行', () => {
     expect(wrapper.find('.mx-row__group-badge').exists()).toBe(false);
   });
 
-  // 口径（小马哥 2026-12-06）：绿点 = **当前活动**，空闲不亮，不许写死常亮。
-  it('房间正在回合中（current_turn_agent_id 非空）→ 绿点', () => {
+  // 口径（#538 起**与 PC 一致**，Operator 2026-12-12 拍板；旧口径是 2026-12-06 的
+  // 「房间 current_turn_agent_id 非空才亮」，已被覆盖——详见 roomRowStatusDotPcParity.test.ts）。
+  // 这三条断言本身在新口径下依然成立，未放宽：active→绿、idle→不亮、failed→红。
+  it('单聊对方 active（房间恰好在跑回合）→ 绿点', () => {
     const target = room({
       room_id: 2,
       room_name: '前端',
@@ -70,13 +72,13 @@ describe('mobile 列表行', () => {
     expect(wrapper.find('.mx-row__dot--active').exists()).toBe(true);
   });
 
-  it('房间空闲（current_turn_agent_id 为 null）→ 不亮点，即使 agent 是 idle', () => {
+  it('单聊对方 idle → 不亮点（不写死常亮）', () => {
     const target = room({ room_id: 3, room_name: '空闲成员', room_type: 'private', agents: [103], current_turn_agent_id: null });
     const wrapper = mountRow(target, [agent(103, '空闲成员', 'idle')]);
     expect(wrapper.find('.mx-row__dot').exists()).toBe(false);
   });
 
-  it('单聊对方失败且当前无活动 → 红点', () => {
+  it('单聊对方失败 → 红点', () => {
     const target = room({ room_id: 31, room_name: '异常成员', room_type: 'private', agents: [104], current_turn_agent_id: null });
     const wrapper = mountRow(target, [agent(104, '异常成员', 'failed')]);
     expect(wrapper.find('.mx-row__dot--failed').exists()).toBe(true);
