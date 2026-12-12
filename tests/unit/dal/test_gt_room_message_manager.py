@@ -127,3 +127,55 @@ async def test_legacy_null_row_serializes_to_empty_list(message_db):
 
     assert message.attachments is None
     assert message.to_json()["attachments"] == []
+
+
+async def _insert_raw_attachments(message_db, raw_sql_literal: str) -> GtRoomMessage:
+    """绕过写路径校验，手写 SQL 把脏值塞进 `attachments` 列（模拟人工改库 / 历史遗留）。"""
+
+    async def _fetch(cursor):
+        return await cursor.fetchall()
+
+    await message_db.aio_execute_sql(
+        "INSERT INTO room_messages (room_id, sender_id, content, send_time, insert_immediately,"
+        " seq, attachments, created_at, updated_at)"
+        " VALUES (1, -1, '纯图片', '2026-12-12 10:00:00.000000', 0, 0,"
+        f" {raw_sql_literal}, '2026-12-12 10:00:00.000000', '2026-12-12 10:00:00.000000')",
+        fetch_results=_fetch,
+    )
+    rows = await GtRoomMessage.select().order_by(GtRoomMessage.id.desc()).limit(1).aio_execute()
+    return list(rows)[0]
+
+
+async def test_dirty_attachments_degrade_to_empty_list_on_read(message_db):
+    """#532 复现路径：`attachments='[1,2,3]'` / JSON 对象行读出来必须退化成 `[]`，而不是原样透出。
+
+    原样透出会让 `build_turn_update_prompt` → `_format_attachment_line` 调
+    `item.get(...)` 抛 `AttributeError`，把整轮 prompt 渲染打挂。
+    """
+    from service.agentService.promptBuilder import build_turn_update_prompt
+
+    for raw in ("'[1,2,3]'", """'{"resource_id": 7}'"""):
+        message = await _insert_raw_attachments(message_db, raw)
+
+        assert message.attachments == [], f"非 dict 元素/非数组必须在读边界被过滤：{raw}"
+        assert message.to_json()["attachments"] == []
+        prompt = build_turn_update_prompt("测试房间", [message], exclude_agent_id=0)
+        assert "[附件:" not in prompt, f"全是脏元素时等价于「无附件」，不得渲染附件行：{raw}"
+
+
+async def test_mixed_dirty_and_valid_elements_keep_only_dicts(message_db):
+    """脏元素不得连累同一条消息里的真附件：过滤后形状仍是 `list[dict]`，prompt 正常出附件行。"""
+    from service.agentService.promptBuilder import build_turn_update_prompt
+
+    message = await _insert_raw_attachments(
+        message_db,
+        """'[{"resource_id": 7, "filename": "脏行里的真图.png", "mime_type": "image/png"}, 1, "x", null]'""",
+    )
+
+    assert message.attachments == [
+        {"resource_id": 7, "filename": "脏行里的真图.png", "mime_type": "image/png"}
+    ]
+    assert all(isinstance(item, dict) for item in message.attachments)
+    prompt = build_turn_update_prompt("测试房间", [message], exclude_agent_id=0)
+    assert "[附件: resource_id=7" in prompt
+    assert "脏行里的真图.png" in prompt

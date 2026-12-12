@@ -10,6 +10,31 @@ from .base import DbModelBase, JsonField
 logger = logging.getLogger(__name__)
 
 
+class AttachmentListField(JsonField):
+    """`attachments` 列的**读边界**收口（#532）：只放行 dict 元素。
+
+    #530 把裸 `TextField` 换成 `JsonField` 后，读值直接透传 JSON，原先手写
+    `parse_attachments_json` 的「逐条收敛」能力随之消失：`attachments='[1,2,3]'`
+    这类脏行（只能人工改库 / 历史遗留产生）会原样透出，`promptBuilder._format_attachment_line`
+    调 `item.get(...)` 直接抛 `AttributeError`，把整轮 prompt 渲染打挂。
+
+    写路径（`build_chat_attachments`）已有严格校验，所以**不在写侧再 normalize**，
+    只在读这一处收口：
+
+    - 非 list（对象 / 解析出的 dict）→ `[]`，等价「无附件」；
+    - list 内非 dict 元素丢弃，合法元素保留（脏元素不连累同一条消息里的真附件）；
+    - `NULL` 仍返回 `None`，由 `to_json()` 统一兜成 `[]`（「无附件存 NULL」这条契约不变）。
+    """
+
+    def python_value(self, value):
+        data = super().python_value(value)
+        if data is None:
+            return None
+        if not isinstance(data, list):
+            return []
+        return [item for item in data if isinstance(item, dict)]
+
+
 class GtRoomMessage(DbModelBase):
     room_id: int = peewee.IntegerField(null=False)
     sender_id: int = peewee.IntegerField(null=True)
@@ -29,7 +54,10 @@ class GtRoomMessage(DbModelBase):
     # 只存 `resource_id` / `filename` / `mime_type`，不 JOIN `resources` 表：消息列表是最高频
     # 的读路径，为展示文件名去 JOIN 一次资源表并不划算，而资源被物理删除后「知道这里原本
     # 有一张图」反而是有用信息（前端据此渲染占位图，设计 step2 §2.1）。
-    attachments: list[dict] | None = JsonField(null=True)
+    #
+    # 读边界用 `AttachmentListField`（#532）：脏行里的非 dict 元素在**读**时被过滤，
+    # 不让 `[1,2,3]` 这种人工改库产生的行把 prompt 渲染打挂。
+    attachments: list[dict] | None = AttachmentListField(null=True)
 
     # 非数据库字段，不持久化；由业务代码在创建或恢复消息时手动赋值
     sender_display_name: str = ""
