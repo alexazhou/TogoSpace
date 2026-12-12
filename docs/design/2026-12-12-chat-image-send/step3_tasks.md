@@ -25,7 +25,7 @@ T1 后端模型与迁移 ──► T2 发送接口与校验 ──► T3 Agent P
 
 | 编号 | 任务 | 涉及文件 / 模块 | 关键交付物 | 依赖 |
 |------|------|----------------|------------|------|
-| **T1** | 后端消息模型、迁移与序列化 | `src/model/dbModel/gtRoomMessage.py`、`assets/migrate/0029_add_room_message_attachments.sql`、`messageStore.py` | 新增 `0029` 迁移文件为 `room_messages` 增加 `attachments_json`；重写 `GtRoomMessage.to_json()` 解析输出 `attachments: list[dict]` 并将 `attachments_json` 加入 `JSON_EXCLUDE` | — |
+| **T1** | 后端消息模型、迁移与序列化 | `src/model/dbModel/gtRoomMessage.py`、`assets/migrate/0029_add_room_message_attachments.sql`、`messageStore.py` | 新增 `0029` 迁移文件为 `room_messages` 增加 `attachments`（`JsonField`）；`GtRoomMessage.to_json()` 对 `None`/非数组兜底输出 `attachments: []` | — |
 | **T2** | 发送接口扩展、校验与系统前缀隔离 | `src/controller/roomController.py`、`src/controller/superviseController.py`、`src/service/resourceService.py`、`src/util/resourceUtil.py` | `SendMessageRequest` 与 `SuperviseRequest` 新增 `resource_ids`；允许空 `content` + 非空 `resource_ids`；校验数量上限（≤4）、同团队与图片 MIME；`list_resources`/`count_resources` 默认排除 `/.system/%` 并校验保留前缀 | T1 |
 | **T3** | Agent Prompt 透传与读图权限确认 | `src/service/agentService/promptBuilder.py`、`src/service/agentService/toolRegistry.py` | `build_turn_begin_prompt_from_messages` 与 `build_turn_update_prompt` 在渲染层追加 `[附件: resource_id=..., filename="...", mime_type="..."]`（不改 `msg.content`）；核查 `download_resource` 工具权限档位 | T1 |
 | **T4** | 前端 API、归一化与共享附件 Composable | `frontend/src/api/types/raw.ts`、`frontend/src/types/`、`frontend/src/realtime/runtimeStore.ts`、`frontend/src/realtime/roomPreview.ts`、`frontend/src/api/rooms.ts`、`frontend/src/api/agents.ts`、新增 `useChatImageAttachments.ts` | `RawMessageInfo`、`normalizeMessage`、`MessageInfo` 同步加 `attachments`；`messageIdentity` 纳入附件摘要；`resolveRoomPreview` 空正文返回 `[图片]`；`useChatImageAttachments` 本地 `ObjectURL` 预览、发送时上传到 `/.system/chat/`（`uploadedResource` 缓存防重传）及 Blob URL 缓存 | T2 |
@@ -46,8 +46,8 @@ T1 后端模型与迁移 ──► T2 发送接口与校验 ──► T3 Agent P
 ## 4. 测试检查清单
 
 ### 4.1 后端测试（`./scripts/run_tests.sh` + `tests/api`）
-- [ ] **数据库迁移**：无 `attachments_json` 列的旧库升级后 `_migrations` 记录 `0029_*`、历史消息可读（`attachments` 为 `[]`）、重启幂等。
-- [ ] **正常发送与实时广播**：纯图片（`content=""` + `resource_ids`）与图文混排在 `POST /rooms/{id}/messages.json`、`POST /agents/{id}/supervise.json` 均成功落库并经 WS 广播 `attachments`（而非原始 `attachments_json` 字符串）。
+- [ ] **数据库迁移**：无 `attachments` 列的旧库升级后 `_migrations` 记录 `0029_*`、历史消息可读（`attachments` 为 `[]`）、重启幂等。
+- [ ] **正常发送与实时广播**：纯图片（`content=""` + `resource_ids`）与图文混排在 `POST /rooms/{id}/messages/send.json`、`POST /agents/{id}/supervise.json` 均成功落库并经 WS 广播 `attachments` 为结构化数组。
 - [ ] **校验拦截与目录隔离**：`content` 与 `resource_ids` 同空、超过 4 张、引用其他团队资源 ID、引用非图片 MIME 资源（如 PDF，不信任前端 MIME）均被服务端拒绝；`/.system/chat/` 图片不出现在默认 `list_resources` 与 `total` 中，且普通上传不能写入 `/.system/`。
 - [ ] **Prompt 构造**：`promptBuilder` 对带附件消息正确输出 `[附件: resource_id=..., filename="...", mime_type="..."]`，不污染 `msg.content`，纯图片消息不丢失发送者与时间上下文。
 

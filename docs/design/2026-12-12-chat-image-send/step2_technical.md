@@ -17,12 +17,12 @@
 [点击发送] 并发上传尚未上传的图片：POST /teams/{team_id}/resources/upload.json
        │  (已成功上传的项缓存 resource_id；若部分失败则保留草稿与缓存，重试只补传失败项)
        ▼
-[发送消息] POST /rooms/{room_id}/messages.json  或  POST /agents/{agent_id}/supervise.json
+[发送消息] POST /rooms/{room_id}/messages/send.json  或  POST /agents/{agent_id}/supervise.json
        │  请求体：{ content, resource_ids, insert_immediately }
        ▼
 [后端持久化 & 广播]
   ├─ 校验 resource_ids 归属当前 team 且为图片类型
-  ├─ GtRoomMessage 持久化 content + attachments_json（resource_id / filename / mime_type）
+  ├─ GtRoomMessage 持久化 content + attachments（resource_id / filename / mime_type）
   ├─ WebSocket 推送 room_message（含 attachments）给 PC / 手机端
   └─ Agent 轮次构造 Prompt 时在消息文本附带 [附件: resource_id=..., filename=..., mime_type=...]
 ```
@@ -36,7 +36,7 @@
 ### 2.1 数据模型与迁移（`model` / `dal`）
 
 1. **`GtRoomMessage`**（[gtRoomMessage.py](file:///Volumes/PDATA/GitDB/TeamAgent/src/model/dbModel/gtRoomMessage.py)）：
-   - 表 `room_messages` 新增可空文本列 `attachments_json: str | None = peewee.TextField(null=True, default=None)`，存储结构化附件元信息数组，包含 `resource_id`、`filename` 与 `mime_type`（便于 Agent 在获取资源前识别类型与文件名，也避免列表查询 N+1 JOIN `resources` 表）：
+   - 表 `room_messages` 新增可空 JSON 列 `attachments: list[dict] | None = JsonField(null=True)`（`src/model/dbModel/base.py` 的 `JsonField`，底层是 TEXT，读写自动与 JSON 互转；列名沿用仓内约定「名词本身」，不带 `_json` 后缀），存储结构化附件元信息数组，包含 `resource_id`、`filename` 与 `mime_type`（便于 Agent 在获取资源前识别类型与文件名，也避免列表查询 N+1 JOIN `resources` 表）：
      ```json
      [
        {
@@ -48,12 +48,12 @@
      ```
    - **数据库迁移**：遵循项目唯一迁移机制（`src/db.py` `migrate_database`），新增 `assets/migrate/0029_add_room_message_attachments.sql`：
      ```sql
-     ALTER TABLE room_messages ADD COLUMN attachments_json TEXT;
+     ALTER TABLE room_messages ADD COLUMN attachments TEXT;
      ```
-   - **能力边界说明**：选用 `attachments_json` 列存储意味着不提供基于 SQL JOIN 的反向引用计数（如「删除资源前提示被 N 条消息引用」），资源被物理删除后相关消息展示占位图。
+   - **能力边界说明**：选用 `attachments` 列存储意味着不提供基于 SQL JOIN 的反向引用计数（如「删除资源前提示被 N 条消息引用」），资源被物理删除后相关消息展示占位图。
 
 2. **消息序列与 API 响应**：
-   - `GtRoomMessage` 基类 `to_json()` 默认调用 `model_to_dict` 会直接输出原始字符串列 `attachments_json`。因此必须在 `GtRoomMessage` 上重写 `to_json()`：将 `attachments_json` 解析为 `attachments: list[dict]`（`None` 或坏数据返回 `[]`），并将 `attachments_json` 加入 `JSON_EXCLUDE`。
+   - `attachments` 列用 `JsonField` 后，`to_json()` 拿到的已是 `list[dict] | None`。仍需在 `GtRoomMessage.to_json()` 上兜一层：`None` 或非数组一律输出 `attachments: []`（存量行为 `NULL`），保证老消息、无附件消息对外恒为数组。
    - HTTP 历史接口与 WebSocket `ROOM_MSG_ADDED` / `ROOM_MSG_CHANGED` 均经由 `to_json()` 序列化，改此一处即可两端同步。
 
 ### 2.2 接口变更（`controller`）
@@ -65,7 +65,7 @@
      - `resourceService.list_resources` 与 `count_resources` 默认排除 `resource_path LIKE '/.system/%'`（保留 `include_system=True` 参数供内部按需查询），避免聊天截图淹没「设置 → 资源管理」列表。
      - 在 `normalize_resource_path`（或上传 service 入口）增加保留前缀校验：普通用户手动上传拒绝写入 `/.system/`，仅内部系统功能入口（或显式系统标记）允许写入。
 
-2. **房间发消息**：`RoomMessagesHandler.post`（`POST /rooms/{id}/messages.json`，见 [roomController.py](file:///Volumes/PDATA/GitDB/TeamAgent/src/controller/roomController.py)）
+2. **房间发消息**：`RoomMessagesHandler.post`（`POST /rooms/{id}/messages/send.json`，见 [roomController.py](file:///Volumes/PDATA/GitDB/TeamAgent/src/controller/roomController.py)）
    - `SendMessageRequest` 新增可选字段 `resource_ids: list[int] = Field(default_factory=list)`。
    - `content` 允许为空字符串 `""`，改为校验 `bool((content and content.strip()) or resource_ids)`，任一非空即可发送。
 
@@ -134,4 +134,4 @@
 1. **内存与对象 URL 释放**：预览条本地缩略图和消息流拉取的 Blob URL 需在移除或组件卸载时调用 `URL.revokeObjectURL`，防止长时间停留页面内存泄漏。
 2. **防重传与防连点**：点击发送即进入 `sending` 态禁用发送按钮；`uploadAll` 缓存已成功图片的 `uploadedResource`，避免部分失败重试时重复上传同一张图。
 3. **跨团队隔离**：后端校验 `resource_ids` 必须属于 `gt_room.team_id`，不信任前端传入的 `resource_path` 或 `mime_type`（全部以服务端 `resources` 表记录为准）。
-4. **向后兼容**：老消息 `attachments_json` 为 `NULL` 时序列化为 `[]`，现有房间消息接口、WS 推送与 Agent Prompt 逻辑无需额外兼容分支。
+4. **向后兼容**：老消息 `attachments` 为 `NULL` 时序列化为 `[]`，现有房间消息接口、WS 推送与 Agent Prompt 逻辑无需额外兼容分支。
