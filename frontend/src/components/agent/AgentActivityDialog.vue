@@ -881,11 +881,12 @@ watch(
   outline-offset: -1px;
 }
 
-/* 选图按钮放在输入框内部右侧（不占行、不抬高输入区）；textarea 右侧留出它的位置 */
+/* 选图按钮放在输入框内部右侧、垂直居中（不占行、不贴底）；textarea 右侧留出它的位置 */
 .agent-supervise-section__actions {
   position: absolute;
   right: 6px;
-  bottom: 4px;
+  top: 50%;
+  transform: translateY(-50%);
   display: flex;
   align-items: center;
   gap: 6px;
