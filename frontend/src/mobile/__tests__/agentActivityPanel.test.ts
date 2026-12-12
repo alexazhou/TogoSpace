@@ -1,5 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ref } from 'vue';
+import { readFileSync } from 'node:fs';
 import { flushPromises, mount } from '@vue/test-utils';
 import MobileAgentActivityPanel from '../components/agent/MobileAgentActivityPanel.vue';
 import i18n from '../../i18n';
@@ -147,5 +148,15 @@ describe('运行活动面板', () => {
 
     expect(superviseAgentMock).toHaveBeenCalledWith(AGENT_ID, '请先跑一遍单测', true, []);
     expect((textarea.element as HTMLTextAreaElement).value).toBe('');
+  });
+
+  it('模型推理行保持单行并在空间不足时压缩中间模型徽标', () => {
+    const source = readFileSync('src/mobile/components/agent/MobileAgentActivityPanel.vue', 'utf8');
+    expect(source).toMatch(
+      /\.mx-activity\[data-type='llm_infer'\]\s*:deep\(\.agent-activity-item__row\)\s*\{[^}]*flex-wrap:\s*nowrap/,
+    );
+    expect(source).toMatch(
+      /\.mx-activity\[data-type='llm_infer'\]\s*:deep\(\.agent-activity-item__chip\)\s*\{[^}]*flex:\s*0 1 auto/,
+    );
   });
 });

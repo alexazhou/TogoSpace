@@ -342,6 +342,18 @@ watch(() => props.agentId, () => void load());
   flex-wrap: wrap;
 }
 
+/* 模型推理行保持单行：空间不足时压缩中间的模型名徽标（省略号截断），避免 token 数换行。 */
+.mx-activity[data-type='llm_infer'] :deep(.agent-activity-item__row) {
+  flex-wrap: nowrap;
+}
+
+.mx-activity[data-type='llm_infer'] :deep(.agent-activity-item__chip) {
+  display: inline-block;
+  flex: 0 1 auto;
+  min-width: 0;
+  line-height: 17px;
+}
+
 .mx-activity :deep(.agent-activity-item__chat-reply-toggle) {
   min-height: 32px;
   padding: 4px 10px;
