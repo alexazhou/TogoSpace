@@ -584,27 +584,27 @@ watch(
               @compositionend="superviseComposing = false"
               @keydown.enter.exact="handleSuperviseEnter"
             />
-          </div>
-          <div class="agent-supervise-section__actions">
-            <input
-              ref="superviseFileInputRef"
-              class="agent-supervise-section__file-input"
-              type="file"
-              accept="image/png,image/jpeg,image/webp,image/gif"
-              multiple
-              :disabled="supervising"
-              @change="handleSuperviseFileInput"
-            />
-            <button
-              type="button"
-              class="agent-supervise-section__attach"
-              :title="t('chat.imagePick')"
-              :aria-label="t('chat.imagePick')"
-              :disabled="supervising"
-              @click="openSuperviseImagePicker"
-            >
-              {{ t('chat.imagePick') }}
-            </button>
+            <div class="agent-supervise-section__actions">
+              <input
+                ref="superviseFileInputRef"
+                class="agent-supervise-section__file-input"
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                multiple
+                :disabled="supervising"
+                @change="handleSuperviseFileInput"
+              />
+              <button
+                type="button"
+                class="agent-supervise-section__attach"
+                :title="t('chat.imagePick')"
+                :aria-label="t('chat.imagePick')"
+                :disabled="supervising"
+                @click="openSuperviseImagePicker"
+              >
+                {{ t('chat.imagePick') }}
+              </button>
+            </div>
           </div>
           <button
             type="button"
@@ -842,6 +842,7 @@ watch(
 .agent-supervise-section__editor {
   flex: 1;
   min-width: 0;
+  position: relative;
   background: var(--surface-input);
   border: 1px solid color-mix(in srgb, var(--border-subtle) 78%, var(--border-default) 22%);
   border-radius: 8px;
@@ -862,7 +863,8 @@ watch(
   resize: none;
   border: none;
   border-radius: 0;
-  padding: 7px 10px;
+  /* 右侧留出选图按钮的宽度，正文不会压到按钮下面 */
+  padding: 7px 62px 7px 10px;
   font-size: 0.8rem;
   font-family: inherit;
   background: transparent;
@@ -879,12 +881,14 @@ watch(
   outline-offset: -1px;
 }
 
-/* 选图按钮与发送按钮同排靠右，不再单独占一行（否则输入区被抬高一行） */
+/* 选图按钮放在输入框内部右侧（不占行、不抬高输入区）；textarea 右侧留出它的位置 */
 .agent-supervise-section__actions {
+  position: absolute;
+  right: 6px;
+  bottom: 4px;
   display: flex;
   align-items: center;
   gap: 6px;
-  flex-shrink: 0;
 }
 
 .agent-supervise-section__file-input {
