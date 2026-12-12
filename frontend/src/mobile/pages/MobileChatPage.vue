@@ -273,6 +273,36 @@ useKeyboardViewport(pageRef, {
   },
 });
 
+/**
+ * #539：处理中标记出现/消失时，**原本贴底**的用户要跟着贴回底部。
+ *
+ * 补的是 #536 漏掉的那一步：标记（`.mx-working`）在消息流**之外**（列表与输入条之间），
+ * 它一出现列表可视高度就少掉这一行（真页面实测 −40px = 标记 36 + 间距 4），
+ * 原本停在底部的人最后一条会被裁掉一截，直到再滚动或收到新消息。PC 侧对应实现是
+ * `MessageStream.vue` 的 `watch(() => props.workingAgent)`：先取「是否贴底」→ `nextTick()` → `scrollToBottom()`。
+ *
+ * 三个口径说明：
+ * 1. **只跟随贴底的人**：用列表自己的 `isNearBottom()`（96px 内，见 `MobileMessageList`），
+ *    正在往上翻历史的人一律不动——「一律滚到底」会把人的阅读位置抢走，PC 也不是这么做的。
+ * 2. **只在「有 ↔ 无」切换时动作**：watch 的是 `Boolean(workingAgent)`，换人（A→B）不触发。
+ *    换人不改变标记高度、贴底的人本来就在底部，滚与不滚结果相同，省掉一次无意义的吸附。
+ * 3. **`flush: 'pre'` 是判据的一部分**：回调跑在 DOM 更新之前，此刻 `isNearBottom()`
+ *    读到的还是**标记出现前**的几何；放到更新后就变成「已经被裁掉 36px 之后」的位置，
+ *    贴底的人会被误判成「不在底部」从而永远不跟随（与 PC 先读 `stickToBottom` 再 `nextTick` 同序）。
+ */
+watch(
+  () => Boolean(workingAgent.value),
+  async () => {
+    const stickToBottom = listRef.value?.isNearBottom() ?? false;
+    if (!stickToBottom) {
+      return;
+    }
+    await nextTick();
+    await listRef.value?.scrollToBottom();
+  },
+  { flush: 'pre' },
+);
+
 onBeforeUnmount(() => {
   // 预览用的 blob: 地址必须显式释放，#528 §4.1。
   imageAttachments.dispose();
