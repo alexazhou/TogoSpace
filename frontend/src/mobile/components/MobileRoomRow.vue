@@ -56,26 +56,39 @@ const isDeptRoom = computed(() => (props.room.tags ?? []).includes(ROOM_TAG.DEPT
 const collageMembers = computed(() => members.value.slice(0, 4));
 
 /**
- * 状态点 = **当前活动标记**（口径由小马哥 2026-12-06 定，不写死常亮）：
- * - 房间有正在进行的回合（`current_turn_agent_id` 非空，后端内存态、随 WS 实时变）→ 绿点；
- * - 空闲（`current_turn_agent_id === null`）→ **不亮点**；
- * - 单聊对方 `status === 'failed'` 且当前无活动 → 红点（与 PC 同一处语义：`status-failed`）。
+ * 状态点口径**与 PC 一致**（#538，Operator 2026-12-12 21:18 拍板「绿点对齐 PC 端口径」）。
  *
- * 为什么不用 `agent.status` 当绿点：仓库里**没有**网络在线字段（`grep online|presence` 在
- * `src/*.py` 0 命中），`idle` 只代表「实例已装载」，拿它当在线会变成一个几乎恒亮的假指示灯。
- * 群聊不画点：一个点无法表达多成员状态（活动是房间维度的，群聊也有 `current_turn_agent_id`，
- * 但设计稿的群聊行本就没有点）。
+ * 参照实现：`components/console/RoomListSection.vue` 的 `privateRoomAgent()` +
+ * 模板里的 `.room-avatar-status`，即**只认单聊房（`room_type === 'private'` 且恰好 1 名成员）**，
+ * 按这名成员自身的 `agent.status` 决定：
+ * - `active` → 绿点（带脉冲）；
+ * - `failed` → 红点；
+ * - 其余（`idle` / `closed`）→ 不画点；
+ * - 群聊无论成员什么状态都不画点（PC 群聊也不画）。
+ *
+ * 旧口径（2026-12-06 定，本单已覆盖）：房间 `current_turn_agent_id` 非空才亮。它的语义是
+ * 「这个房间正在跑回合」，比 PC 的「这名 Agent 在干活」窄一层——Agent 在别的房间/任务上
+ * 干活时 PC 亮、手机不亮，就是 Operator 报的现象。
+ *
+ * **已知风险（本单要求照实上报，不许自行折中）**：`active` 的语义是「该 Agent 的消费循环
+ * 正在处理 job」，不是「网络在线」。已核后端 `agentService/jobConsumer.py`：循环体每次迭代
+ * 先 `_set_status(ACTIVE)`，退出（含 `job is None` break）后走「清理逻辑」`_set_status(IDLE)`，
+ * 异常路径置 `FAILED` 后 break ⇒ **不会常亮**。`failed` 则会一直保持到该 Agent 下次开跑或
+ * 状态被更新，这是 PC 现有表现，手机对齐后同样如此（不是本单引入）。
  */
 const statusDot = computed<'active' | 'failed' | null>(() => {
-  // 群聊行不画点（设计稿两版群聊行都没有点）：先判群聊，再判活动。
-  if (isGroup.value) {
+  // 与 PC `privateRoomAgent()` 同口径：非单聊房（含群聊）一律不画点。
+  if (props.room.room_type !== 'private' || members.value.length !== 1) {
     return null;
   }
-  if (props.room.current_turn_agent_id !== null && props.room.current_turn_agent_id !== undefined) {
+  const agent = members.value[0];
+  if (!agent) {
+    return null;
+  }
+  if (agent.status === 'active') {
     return 'active';
   }
-  const agent = members.value[0];
-  return agent && agent.status === 'failed' ? 'failed' : null;
+  return agent.status === 'failed' ? 'failed' : null;
 });
 
 const statusLabel = computed(() => {
@@ -261,38 +274,54 @@ function avatarUrl(agent: AgentInfo): string {
   color: var(--text-secondary);
 }
 
-/* 状态点：贴头像右下角，描边用**行底色**把点从头像上「抠」出来。
- * 底色必须是 `--mx-page-bg`（页面白/深底）——用 PC 的 `--surface-page` 会在白底行上
- * 画出一圈 #f2f2f2 灰边。选中行是 #eaf4fe 卡片，两者差一点点，这里按页面底色取。 */
+/* 状态点：#538 起来与 PC `.room-avatar-status` 对齐规格。
+ *
+ * **尺寸 7px + 2.5px 光环**（改前是本端自己定的 13px + 2px 行底色描边）：Operator 明确要求
+ * 「点位、大小、颜色语义（7px + 2.5px 光环 + active 脉冲）也要对齐 PC」，所以描边不再是
+ * `border`（会把 7px 吃成 3px 芯），改用 PC 那套外扩 `box-shadow` 光环。
+ *
+ * 点位**保留本端的头像右下角贴边（absolute）**，没有复制 PC 的流内定位：PC 的
+ * `.room-avatar-status` 在 `.room-avatar-slot` 里是**流式子元素**（`position` 未声明），
+ * 会换行落到 36px 头像**下方**——那是布局副产品，不是可复用的设计规格；手机端头像是 58px
+ * 圆形，右下角贴边才是设计稿要的效果。这一条属「保留本端点位」，已在交付说明里写明。 */
 .mx-row__dot {
   position: absolute;
-  right: -1px;
-  bottom: -1px;
-  width: 13px;
-  height: 13px;
+  right: 0;
+  bottom: 0;
+  width: 7px;
+  height: 7px;
   border-radius: 50%;
-  border: 2px solid var(--mx-page-bg);
 }
 
+/* 与 PC 完全同参：绿 + 24% 绿光环 + `room-avatar-pulse` 1.6s（opacity 1→0.65 / scale 1→0.86）。 */
 .mx-row__dot--active {
   background: var(--state-success);
-  /* 活动标记给一点呼吸感（与 PC `.room-avatar-status.status-active` 同语义） */
-  animation: mx-row-dot-pulse 1.8s ease-in-out infinite;
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--state-success) 24%, transparent);
+  animation: mx-row-dot-pulse 1.6s ease-in-out infinite;
 }
 
 @keyframes mx-row-dot-pulse {
   0%,
   100% {
     opacity: 1;
+    transform: scale(1);
   }
 
   50% {
-    opacity: 0.45;
+    opacity: 0.65;
+    transform: scale(0.86);
   }
 }
 
 .mx-row__dot--failed {
   background: var(--state-danger);
+  box-shadow: 0 0 0 2.5px color-mix(in srgb, var(--state-danger) 24%, transparent);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mx-row__dot--active {
+    animation: none;
+  }
 }
 
 .mx-row__body {
@@ -320,11 +349,15 @@ function avatarUrl(agent: AgentInfo): string {
   white-space: nowrap;
 }
 
+/* #538：与 PC `.room-pin-mark svg` 同为 45°（正视图钉像「向上箭头」，转成斜插进桌面的样子
+   才读得出「被钉住了」；PC 那侧的完整理由写在 `RoomListSection.vue` 的 `.room-pin-mark` 注释里）。
+   尺寸/颜色沿用本端：13px / `--text-tertiary`（PC 是 12px / `--text-secondary`，本单只对齐倾角）。 */
 .mx-row__pin {
   flex: 0 0 auto;
   width: 13px;
   height: 13px;
   color: var(--text-tertiary);
+  transform: rotate(45deg);
 }
 
 .mx-row__group-badge {
