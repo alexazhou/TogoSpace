@@ -309,6 +309,7 @@
     "supervise": {
       "title": "Supervise",
       "placeholder": "Enter instruction… (Enter to send, Shift + Enter for a new line)",
+      "mobilePlaceholder": "Enter instruction...",
       "send": "Send",
       "sending": "Sending…"
     },

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
+import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { getSystemStatus, setLanguage, updateSystemConfig } from '../../api';
 import { isAppLocale } from '../../i18n';
@@ -21,6 +21,7 @@ import {
   type ThemePresetMeta,
 } from '../../theme/presets';
 import { isRealtimeConnected } from '../../realtime/wsClient';
+import { useKeyboardViewport } from '../composables/useKeyboardViewport';
 import { useMobileRuntime } from '../composables/useMobileRuntime';
 import { useMobileAuth } from '../composables/useMobileAuth';
 import { useMobileTheme, type MobileThemeMode, type ResolvedThemeMode } from '../composables/useMobileTheme';
@@ -67,7 +68,11 @@ const { teamId, switchTeam } = useMobileRuntime();
 const { authRequired, signOut } = useMobileAuth();
 const { mode: themeMode, isDark, setMode: setThemeMode } = useMobileTheme();
 
-const operatorAvatar = getAgentAvatarUrl('operator');
+/**
+ * #535：操作者头像用 `'OPERATOR'`（大写）—— 与 PC 端 `useAgentPendingMessages` 同一口径。
+ * 原先这里传小写 `'operator'`，哈希结果与 PC 不同 ⇒ 同一个「操作者」在两端是两张图。
+ */
+const operatorAvatar = getAgentAvatarUrl('OPERATOR');
 
 // ── 页内二级层（不新增路由）──
 type Panel =
@@ -471,10 +476,11 @@ onMounted(async () => {
     backendMessage.value = '';
   }
 });
+  useKeyboardViewport(useTemplateRef<HTMLElement>('pageRef'));
 </script>
 
 <template>
-  <section class="mx-page" :class="{ 'mx-page--detail': panel !== 'root' }">
+  <section ref="pageRef" class="mx-page" :class="{ 'mx-page--detail': panel !== 'root' }">
     <!-- 二级层：返回按钮 + 该面板标题 -->
     <header v-if="panel !== 'root'" class="mx-page__header mx-page__header--detail">
       <MobileBackButton @click="handleTopBack" />

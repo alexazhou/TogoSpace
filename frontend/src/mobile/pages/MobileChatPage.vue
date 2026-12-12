@@ -1,14 +1,21 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, useTemplateRef, watch } from 'vue';
 import { useI18n } from 'vue-i18n';
 import { useRouter } from 'vue-router';
 import MobileChatComposer from '../components/chat/MobileChatComposer.vue';
 import MobileBackButton from '../components/MobileBackButton.vue';
 import MobileMessageList from '../components/chat/MobileMessageList.vue';
 import { describeRejectedImages } from '../components/chat/imageNotice';
+import { useKeyboardViewport } from '../composables/useKeyboardViewport';
 import { useMobileBack } from '../composables/useMobileBack';
 import { useMobileRuntime } from '../composables/useMobileRuntime';
-import { useRoomMessageHistory, useRoomMessages, useTeamAgents, useTeamRooms } from '../../realtime/selectors';
+import {
+  useAgentStatus,
+  useRoomMessageHistory,
+  useRoomMessages,
+  useTeamAgents,
+  useTeamRooms,
+} from '../../realtime/selectors';
 import { loadOlderRoomMessagesState, loadRoomMessagesState } from '../../realtime/runtimeActions';
 import { setActiveRealtimeContext } from '../../realtime/runtimeStore';
 import { postRoomMessage } from '../../api';
@@ -61,10 +68,23 @@ const roomMembers = computed(() => {
     ))
     .map((agent) => ({
       id: agent.id,
+      /** 展示名：给界面显示（成员抽屉、标题）。 */
       name: displayName(agent),
+      /** #535：内部名 `agent.name` —— 头像哈希只认它，才与 PC 端同一张图。 */
+      stableName: agent.name,
       avatarUrl: getAgentAvatarUrl(agent.name),
     }));
 });
+
+/**
+ * #535：给消息流用的 `sender_id → 内部名` 表。
+ * 头像按名字哈希取图，PC 传 `agent.name`；手机端消息原先只带 `sender_display_name`（展示名），
+ * 于是内部名 ≠ 展示名的成员（18 个里 14 个）两端头像不同。这里把内部名传下去。
+ */
+const memberNames = computed(() => roomMembers.value.map((member) => ({
+  id: member.id,
+  name: member.stableName,
+})));
 
 // 头像取图复用 src/avatar.ts（与 PC 同一条规则：/avatars/NNN.png，由 agent 名哈希得出）。
 // 1:1 聊天优先取房间内非操作者 Agent（避免轮次指针命中操作者时显示成操作者头像）。
@@ -94,6 +114,29 @@ const headerAgent = computed(() => {
 const memberCount = computed(() => room.value?.agents.length ?? 0);
 const membersDrawerOpen = ref(false);
 
+/**
+ * #536：「处理中」标记 —— 判定口径**照抄 PC**（`ChatPanel.workingAgent`）：
+ * 房间在调度中（`state === 'scheduling'`）+ 当前轮到某 Agent（`current_turn_agent_id`）
+ * + 该 Agent 状态为 `active`，三者同时成立才显示。
+ *
+ * 为什么不在手机端另发明一套：两端同一房间出现「PC 显示处理中、手机端不显示」正是本单要消除的形态，
+ * 判定必须同源（同一个 `room.state` / `current_turn_agent_id` / `useAgentStatus`）。
+ */
+const isScheduling = computed(() => room.value?.state === 'scheduling');
+const currentTurnAgentId = computed(() => room.value?.current_turn_agent_id ?? null);
+const turnAgentStatus = useAgentStatus(currentTurnAgentId);
+const workingAgent = computed(() => {
+  if (!isScheduling.value) {
+    return null;
+  }
+  const agentId = currentTurnAgentId.value;
+  if (agentId === null || turnAgentStatus.value !== 'active') {
+    return null;
+  }
+  // 成员表里查不到就不显示（PC 同样用 memberProfiles.find，取不到即 null）。
+  return roomMembers.value.find((member) => member.id === agentId) ?? null;
+});
+
 const pageRef = useTemplateRef<HTMLElement>('pageRef');
 const listRef = useTemplateRef<InstanceType<typeof MobileMessageList>>('listRef');
 
@@ -115,14 +158,6 @@ const imageNotice = computed(() => describeRejectedImages(
   t,
   MAX_CHAT_IMAGE_SIZE_MB,
 ));
-
-function handleAddImages(files: File[]): void {
-  imageAttachments.addFiles(files);
-}
-
-function handleRemoveImage(localId: string): void {
-  imageAttachments.remove(localId);
-}
 
 function handleRetryImage(localId: string): void {
   const currentTeamId = teamId.value;
@@ -183,27 +218,25 @@ async function handleSubmit(): Promise<void> {
   sending.value = true;
   sendError.value = '';
 
-  // 上传在发送时机统一做（设计 §1）：已成功的项有 `uploadedResource` 缓存，
-  // 失败后重试只补传没成功的那几张。
-  let resourceIds: number[] = [];
-  if (hasImages) {
-    const currentTeamId = teamId.value;
-    if (currentTeamId === null) {
-      sendError.value = t('chat.imageUploadFailed');
-      sending.value = false;
-      return;
-    }
-    const uploaded = await imageAttachments.uploadAll(currentTeamId);
-    if (uploaded.failed.length > 0) {
-      // 上传失败：**草稿与已选图片都留着**，用户直接再按发送就是重试。
-      sendError.value = t('chat.imageUploadFailed');
-      sending.value = false;
-      return;
-    }
-    resourceIds = uploaded.resourceIds;
-  }
-
   try {
+    // 上传在发送时机统一做（设计 §1）：已成功的项有 `uploadedResource` 缓存，
+    // 失败后重试只补传没成功的那几张。
+    let resourceIds: number[] = [];
+    if (hasImages) {
+      const currentTeamId = teamId.value;
+      if (currentTeamId === null) {
+        sendError.value = t('chat.imageUploadFailed');
+        return;
+      }
+      const uploaded = await imageAttachments.uploadAll(currentTeamId);
+      if (uploaded.failed.length > 0) {
+        // 上传失败：**草稿与已选图片都留着**，用户直接再按发送就是重试。
+        sendError.value = t('chat.imageUploadFailed');
+        return;
+      }
+      resourceIds = uploaded.resourceIds;
+    }
+
     await postRoomMessage(props.roomId, content, false, resourceIds);
     draft.value = '';
     imageAttachments.clear();
@@ -233,37 +266,16 @@ function openAgentCard(agentId: number): void {
   void router.push({ name: 'mobile-agent-card', params: { agentId: String(agentId) } });
 }
 
-/**
- * 键盘/可见区域同步：`visualViewport` 在 iOS 上会随键盘缩放，布局视口不会。
- * 只在键盘真的挡住内容时（可见高度比布局高度小 80px 以上）收紧页面高度，
- * 其余情况清掉变量交回 100%，避免 PWA standalone 下把安全区算错。
- */
-function syncViewportHeight(): void {
-  const element = pageRef.value;
-  const viewport = window.visualViewport;
-  if (!element || !viewport) {
-    return;
-  }
-  const keyboardOpen = window.innerHeight - viewport.height > 80;
-  if (!keyboardOpen) {
-    element.style.removeProperty('--mx-vv-height');
-    return;
-  }
-  element.style.setProperty('--mx-vv-height', `${Math.round(viewport.height)}px`);
-  // 键盘弹出后列表可视高度变小：贴回底部，避免用户要在盲区里手动找最后一条。
-  void listRef.value?.scrollToBottom();
-}
-
-onMounted(() => {
-  window.visualViewport?.addEventListener('resize', syncViewportHeight);
-  window.visualViewport?.addEventListener('scroll', syncViewportHeight);
+useKeyboardViewport(pageRef, {
+  onResize: () => {
+    // 键盘弹出后列表可视高度变小：贴回底部，避免用户要在盲区里手动找最后一条。
+    void listRef.value?.scrollToBottom();
+  },
 });
 
 onBeforeUnmount(() => {
   // 预览用的 blob: 地址必须显式释放，#528 §4.1。
   imageAttachments.dispose();
-  window.visualViewport?.removeEventListener('resize', syncViewportHeight);
-  window.visualViewport?.removeEventListener('scroll', syncViewportHeight);
   // 离开房间后不再把新消息算到这个房间的未读上。
   setActiveRealtimeContext(teamId.value, null);
 });
@@ -326,13 +338,38 @@ watch(
       :loading-initial="loadingInitial"
       :load-error="loadError"
       :team-id="teamId"
+      :member-names="memberNames"
       @load-older="handleLoadOlder"
       @retry-load="loadInitial"
       @open-agent="openAgentCard"
     />
 
+    <!-- #536：处理中标记。放在列表与输入条之间（不入滚动内容）：
+         列表高度变化时不会挤动用户正在看的历史，键盘展开态下也始终在输入条上方可见。 -->
+    <button
+      v-if="workingAgent"
+      type="button"
+      class="mx-working"
+      :aria-label="t('chat.processing', { name: workingAgent.name })"
+      @click="openAgentCard(workingAgent.id)"
+    >
+      <img
+        class="mx-working__avatar"
+        :src="workingAgent.avatarUrl"
+        :alt="workingAgent.name"
+        width="22"
+        height="22"
+      >
+      <span class="mx-working__text">{{ t('chat.processing', { name: workingAgent.name }) }}</span>
+      <span class="mx-working__dots" aria-hidden="true">
+        <i></i><i></i><i></i>
+      </span>
+      <span class="mx-working__chevron" aria-hidden="true">›</span>
+    </button>
+
     <MobileChatComposer
       v-model="draft"
+      chrome="wechat"
       :sending="sending"
       :send-error="sendError"
       :mention-candidates="roomMembers"
@@ -340,8 +377,8 @@ watch(
       :can-send="canSendMessage"
       :image-notice="imageNotice"
       @submit="handleSubmit"
-      @add-images="handleAddImages"
-      @remove-image="handleRemoveImage"
+      @add-images="imageAttachments.addFiles"
+      @remove-image="imageAttachments.remove"
       @retry-image="handleRetryImage"
     />
 
@@ -359,9 +396,7 @@ watch(
               @click="membersDrawerOpen = false; openAgentCard(member.id)"
             >
               <img class="mx-chat-drawer__avatar" :src="member.avatarUrl" :alt="member.name" width="36" height="36" />
-              <span class="mx-chat-drawer__info">
-                <span class="mx-chat-drawer__name">{{ member.name }}</span>
-              </span>
+              <span class="mx-chat-drawer__name">{{ member.name }}</span>
               <span class="mx-chat-drawer__chevron" aria-hidden="true">›</span>
             </button>
           </li>
@@ -381,6 +416,89 @@ watch(
   height: 44px;
   border-radius: 13px;
   object-fit: cover;
+}
+
+/* #536：「处理中」标记。放在消息列表与输入条之间（不进滚动内容）：
+ * 它出现/消失只改这一行自身的高度，不会挤动用户正在看的历史消息；键盘展开时也在输入条上方。 */
+.mx-working {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 10px 4px;
+  padding: 7px 10px;
+  border: 0;
+  border-radius: 14px;
+  background: var(--surface-panel);
+  color: var(--text-secondary);
+  font-size: 0.78rem;
+  text-align: left;
+  animation: mx-working-in 0.18s ease-out;
+}
+
+.mx-working:active {
+  opacity: 0.72;
+}
+
+.mx-working__avatar {
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  border-radius: 7px;
+  object-fit: cover;
+}
+
+.mx-working__text {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+.mx-working__dots {
+  flex: 0 0 auto;
+  display: inline-flex;
+  gap: 3px;
+}
+
+.mx-working__dots i {
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: currentColor;
+  opacity: 0.3;
+  animation: mx-working-dot 1.1s ease-in-out infinite;
+}
+
+.mx-working__dots i:nth-child(2) {
+  animation-delay: 0.15s;
+}
+
+.mx-working__dots i:nth-child(3) {
+  animation-delay: 0.3s;
+}
+
+.mx-working__chevron {
+  flex: 0 0 auto;
+  color: var(--text-tertiary);
+  font-size: 1rem;
+  line-height: 1;
+}
+
+@keyframes mx-working-in {
+  from { opacity: 0; transform: translateY(4px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+@keyframes mx-working-dot {
+  0%, 80%, 100% { opacity: 0.25; }
+  40% { opacity: 1; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .mx-working { animation: none; }
+  .mx-working__dots i { animation: none; opacity: 0.6; }
 }
 
 /* 键盘弹起时页面收到可见区域高度（--mx-vv-height），没有键盘时 100% 跟随应用壳。
@@ -493,22 +611,11 @@ watch(
   object-fit: cover;
 }
 
-.mx-chat-drawer__info {
+.mx-chat-drawer__name {
   flex: 1 1 auto;
   min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.mx-chat-drawer__name {
   font-size: 0.92rem;
   font-weight: 500;
-}
-
-.mx-chat-drawer__role {
-  font-size: 0.76rem;
-  color: var(--text-tertiary);
 }
 
 .mx-chat-drawer__chevron {

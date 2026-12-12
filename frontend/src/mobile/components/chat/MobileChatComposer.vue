@@ -42,6 +42,15 @@ const props = withDefaults(defineProps<{
   canSend?: boolean;
   /** #528：图片被拒/上传失败的提示（父组件算好文案）。 */
   imageNotice?: string;
+  /**
+   * #533：输入区形态。
+   * - `wechat`（对话页）：通栏浅灰底 + 白色圆角输入框（次要图标在框内右侧）+ 右端胶囊主键；
+   * - `plain`（默认，存量）：左侧一排图标 + 右端「发送」文字按钮。
+   *
+   * 为什么做成形态而不是直接改：本组件被**督导区** `MobileAgentActivityPanel` 复用，
+   * #533 的范围只要对话页，督导区必须保持原样（同一个组件、两种形态，各自不变）。
+   */
+  chrome?: 'plain' | 'wechat';
 }>(), {
   sending: false,
   sendError: '',
@@ -52,6 +61,7 @@ const props = withDefaults(defineProps<{
   attachments: () => [],
   canSend: undefined,
   imageNotice: undefined,
+  chrome: 'plain',
 });
 
 const emit = defineEmits<{
@@ -65,6 +75,9 @@ const { t } = useI18n();
 const textareaRef = useTemplateRef<HTMLTextAreaElement>('textareaRef');
 const MAX_LINES = 5;
 const mentionOpen = ref(false);
+
+/** #533：对话页的微信形态；督导区不传 `chrome`，走存量形态。 */
+const isWechat = computed(() => props.chrome === 'wechat');
 
 function insertMention(name: string): void {
   const prefix = draft.value && !/\s$/.test(draft.value) ? `${draft.value} ` : draft.value;
@@ -166,7 +179,7 @@ defineExpose({ focus: () => textareaRef.value?.focus() });
 </script>
 
 <template>
-  <footer class="mx-composer">
+  <footer class="mx-composer" :class="{ 'mx-composer--wechat': isWechat }">
     <p v-if="notice" class="mx-composer__notice">{{ notice }}</p>
 
     <template v-else>
@@ -184,6 +197,17 @@ defineExpose({ focus: () => textareaRef.value?.focus() });
         @retry="emit('retryImage', $event)"
       />
 
+      <!-- 隐藏的图片选择器：两种形态共用一份（微信态在通栏左端，存量态在输入行左侧）。 -->
+      <input
+        ref="imageInputRef"
+        class="mx-composer__image-input"
+        type="file"
+        accept="image/*"
+        multiple
+        hidden
+        @change="onPickerChange"
+      />
+
       <div v-if="mentionOpen && mentionCandidates.length" class="mx-composer__mentions">
         <button
           v-for="member in mentionCandidates"
@@ -197,7 +221,65 @@ defineExpose({ focus: () => textareaRef.value?.focus() });
         </button>
       </div>
 
-      <div class="mx-composer__row">
+      <!-- ── 微信形态（#533，对话页）─────────────────────────────────────────
+           通栏浅灰底 → 左端圆形功能键（选图）→ 中间白色圆角输入框（框内右侧放 @）
+           → 右端主操作键（有草稿时可点的「发送」）。
+           只放真实存在的功能：没有语音/加号，就不画语音/加号。 -->
+      <div v-if="isWechat" class="mx-composer__bar">
+        <button
+          type="button"
+          class="mx-composer__image mx-composer__image--round"
+          :disabled="sending"
+          :aria-label="t('chat.imagePick')"
+          :title="t('chat.imagePick')"
+          @click="openImagePicker"
+        >
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true">
+            <rect x="3" y="4.5" width="18" height="15" rx="3" fill="none" stroke="currentColor" stroke-width="1.6" />
+            <circle cx="8.5" cy="9.5" r="1.6" fill="none" stroke="currentColor" stroke-width="1.6" />
+            <path d="M4.5 17l4.7-4.6 3.2 3.1 2.6-2.5 4.5 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
+
+        <div class="mx-composer__field">
+          <textarea
+            ref="textareaRef"
+            v-model="draft"
+            class="mx-composer__input"
+            rows="1"
+            enterkeyhint="send"
+            autocapitalize="sentences"
+            :placeholder="placeholder || t('chat.inputPlaceholder')"
+            :disabled="sending"
+            @input="onInput"
+            @keydown="onKeydown"
+            @paste="handlePaste"
+          />
+          <button
+            v-if="mentionCandidates.length"
+            type="button"
+            class="mx-composer__at mx-composer__at--inline"
+            :class="{ 'is-active': mentionOpen }"
+            aria-label="@"
+            @click="mentionOpen = !mentionOpen"
+          >
+            @
+          </button>
+        </div>
+
+        <button
+          type="button"
+          class="mx-composer__send mx-composer__send--pill"
+          :disabled="!canSend"
+          :aria-label="sendLabel || t('chat.send')"
+          @click="submit"
+        >
+          {{ sending ? t('common.saving') : (sendLabel || t('chat.send')) }}
+        </button>
+      </div>
+
+      <!-- ── 存量形态（默认；督导区 `MobileAgentActivityPanel` 复用，本次不动）── -->
+      <div v-else class="mx-composer__row">
         <!-- 图片按钮：`accept="image/*"` 让系统弹出「相册 / 拍照」选择器（设计 §3.2） -->
         <button
           type="button"
@@ -213,15 +295,6 @@ defineExpose({ focus: () => textareaRef.value?.focus() });
             <path d="M4.5 17l4.7-4.6 3.2 3.1 2.6-2.5 4.5 4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" />
           </svg>
         </button>
-        <input
-          ref="imageInputRef"
-          class="mx-composer__image-input"
-          type="file"
-          accept="image/*"
-          multiple
-          hidden
-          @change="onPickerChange"
-        />
         <button
           v-if="mentionCandidates.length"
           type="button"
@@ -436,5 +509,114 @@ defineExpose({ focus: () => textareaRef.value?.focus() });
   padding: 6px 2px;
   color: var(--text-tertiary);
   font-size: 0.8rem;
+}
+
+/* ── 微信形态（#533，`chrome="wechat"`，只有对话页用；督导区走默认形态）───────────
+ * 对照图（资源 24 收起 / 26 展开）实测取色：通栏底 rgb(246,246,246)、两态一致；
+ * 输入框内部纯白 rgb(255,255,255)；收起态通栏一直铺到屏幕底（home indicator 那条压在
+ * 浅灰底上，不是白块）。
+ * 用 token 不硬编码灰/绿：浅色主题 `--surface-page` = #f2f2f2 正好对上，深色主题自动跟随；
+ * 主键用本仓「自己发的消息」同一底色（`--interactive-selected`），深浅主题都看得清。
+ */
+.mx-composer--wechat {
+  /* 底部安全区可由页面在「键盘已展开」时压成 0：
+   * iOS PWA standalone 下键盘弹出后仍报 env(safe-area-inset-bottom)=34px，
+   * 但 home indicator 已被键盘盖住，再垫一段安全区就是白撑 34pt 的空隙
+   * （Safari 浏览器模式该值为 0，所以只有 PWA 看得出）。页面在键盘展开时把
+   * `--mx-composer-inset-bottom` 置 0px、收起时移除，这里保留 `--mx-safe-bottom`
+   * 作为兜底 —— 未设置该变量时行为与原来完全一致。 */
+  padding: 6px 10px calc(6px + var(--mx-composer-inset-bottom, var(--mx-safe-bottom)));
+  border-top: 0;
+  background: var(--surface-page);
+}
+
+.mx-composer--wechat .mx-composer__bar {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+/* 左端圆形功能键：只有描边的圆圈（图 24 的语音键那一圈），承载的真实功能是「选图」。
+ * 命中区仍靠 `.mx-composer__image::after` 撑到 44×44（#523 口径，规则在上面共用）。 */
+.mx-composer--wechat .mx-composer__image--round {
+  width: 34px;
+  height: 34px;
+  margin: 0;
+  border: 1.5px solid var(--text-tertiary);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+/* 中间白色圆角输入框：外层就是那个「白框」，textarea 只负责文字。
+ * `align-items: flex-end` 让框内 @ 与多行文字都贴底，长高时整框一起长。 */
+.mx-composer--wechat .mx-composer__field {
+  /* 手机端入口（mobile/main.ts）**没有** PC `style.css` 里的 `* { box-sizing: border-box }`，
+   * 所以这里必须自己声明：否则下面 textarea 的 `min-height` 算的是**内容盒**，
+   * 再加 8+8 的纵向内边距，一行空输入框会变成 52px 高（看着像两行）。 */
+  box-sizing: border-box;
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  align-items: flex-end;
+  gap: 2px;
+  padding: 0 4px 0 12px;
+  border-radius: 18px;
+  background: var(--surface-panel);
+}
+
+/* 框内 textarea：去掉自己的边框/底色；一行高度 = 行高 20 + 上下内边距 8+8 = **36px**
+ * （`box-sizing: border-box` 让 `min-height` 直接就是控件总高；不声明时按内容盒算，会多出 16px）。
+ * 与 `syncHeight()` 的 `lineHeight * MAX_LINES + 18` 同一口径：5 行以上才在框内滚动。 */
+.mx-composer--wechat .mx-composer__input {
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  padding: 8px 0;
+  min-height: 36px;
+}
+
+.mx-composer--wechat .mx-composer__input:focus {
+  border-color: transparent;
+  outline: none;
+}
+
+/* 框内右侧次要图标（@）：无边框、贴底；只有真的能 @ 时才渲染。 */
+.mx-composer--wechat .mx-composer__at--inline {
+  width: 30px;
+  height: 30px;
+  margin-bottom: 3px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-tertiary);
+}
+
+.mx-composer--wechat .mx-composer__at--inline.is-active {
+  color: var(--text-primary);
+}
+
+/* 右端主操作键：胶囊「发送」。
+ *
+ * 与左端圆形选图键**同一套视觉语言**：都是 34px 高、1.5px 描边。空草稿时是**空心描边**
+ * （和左边那个圆一模一样的一圈线，不再是一块实心浅蓝压在空的输入框旁边）；
+ * 有草稿时才填充「自己发的消息」那个底色，表示可用。
+ * 用 `--interactive-selected` 而不用 `--text-on-accent`：浅色主题下后者近白，压浅底等于隐形。 */
+.mx-composer--wechat .mx-composer__send--pill {
+  min-width: 56px;
+  height: 34px;
+  margin: 0;
+  border: 1.5px solid var(--text-tertiary);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 0.84rem;
+}
+
+.mx-composer--wechat .mx-composer__send--pill:not(:disabled) {
+  border-color: transparent;
+  background: var(--interactive-selected);
+  color: var(--text-primary);
 }
 </style>

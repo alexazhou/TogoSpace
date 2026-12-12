@@ -106,6 +106,14 @@ body {
   background: var(--mx-page-bg);
 }
 
+/* 键盘弹起时由 useKeyboardViewport 写入 --mx-vv-height，收紧页面到可见区域高度；
+ * 收起后移除变量，自动恢复 flex: 1 1 auto。 */
+.mx-page[style*='--mx-vv-height'],
+.mx-login[style*='--mx-vv-height'] {
+  flex: 0 0 auto;
+  height: var(--mx-vv-height);
+}
+
 .mx-page--detail {
   /* 详情页从右侧推入的观感：只做位移动画，不做透明度淡入，避免「网页感」 */
   animation: mx-page-enter 0.18s ease-out;

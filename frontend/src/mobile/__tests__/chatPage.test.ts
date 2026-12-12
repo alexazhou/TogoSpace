@@ -275,11 +275,15 @@ describe('mobile/pages/MobileChatPage', () => {
     viewport.height = 532;
     listeners.get('resize')?.();
     expect(page.style.getPropertyValue('--mx-vv-height')).toBe('532px');
+    // 同时把输入条底部安全区压成 0：键盘已盖住 home indicator，
+    // PWA standalone 下 env(safe-area-inset-bottom) 仍是 34px，会白撑一段空隙。
+    expect(page.style.getPropertyValue('--mx-composer-inset-bottom')).toBe('0px');
 
-    // 键盘收起：变量清掉，交回 100%。
+    // 键盘收起：变量清掉，交回 100%，安全区还回去（走 --mx-safe-bottom 兜底）。
     viewport.height = 852;
     listeners.get('resize')?.();
     expect(page.style.getPropertyValue('--mx-vv-height')).toBe('');
+    expect(page.style.getPropertyValue('--mx-composer-inset-bottom')).toBe('');
 
     wrapper.unmount();
     // 卸载时监听与房间上下文都要摘掉，避免离开页面还在收事件。
@@ -300,5 +304,153 @@ describe('mobile/pages/MobileChatPage', () => {
     await flushPromises();
     expect(loadRoomMessagesStateMock).toHaveBeenCalledTimes(2);
     expect(renderedContents(wrapper)).toHaveLength(2);
+  });
+
+  it('键盘动画期间同一可见高度反复派发 resize/scroll：只写一次变量（#533 防抖动）', async () => {
+    const listeners = new Map<string, () => void>();
+    const viewport = {
+      height: 852,
+      addEventListener: (type: string, handler: () => void) => listeners.set(type, handler),
+      removeEventListener: (type: string) => listeners.delete(type),
+    };
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 852 });
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
+
+    const wrapper = await mountPage();
+    const page = wrapper.find('.mx-chat-page').element as HTMLElement;
+    const setSpy = vi.spyOn(page.style, 'setProperty');
+
+    // iOS 键盘动画期间 resize/scroll 每帧都派发一次，但可见高度可能还是同一档。
+    viewport.height = 532;
+    listeners.get('resize')?.();
+    listeners.get('scroll')?.();
+    listeners.get('resize')?.();
+    // 弹起这一档只写一轮（高度 + 输入条底部安全区两个变量），后续同高度的帧不再写。
+    expect(setSpy).toHaveBeenCalledTimes(2);
+    const afterKeyboardOpen = setSpy.mock.calls.length;
+    expect(page.style.getPropertyValue('--mx-vv-height')).toBe('532px');
+    expect(page.style.getPropertyValue('--mx-composer-inset-bottom')).toBe('0px');
+
+    // 高度真的变了（键盘还在弹/收）就必须跟进。
+    viewport.height = 500;
+    listeners.get('resize')?.();
+    expect(setSpy).toHaveBeenCalledTimes(afterKeyboardOpen + 2);
+    expect(page.style.getPropertyValue('--mx-vv-height')).toBe('500px');
+
+    // 收起：清变量（removeProperty）不再写 setProperty，重复事件也不重复清。
+    viewport.height = 852;
+    listeners.get('resize')?.();
+    listeners.get('scroll')?.();
+    expect(page.style.getPropertyValue('--mx-vv-height')).toBe('');
+    expect(page.style.getPropertyValue('--mx-composer-inset-bottom')).toBe('');
+    expect(setSpy).toHaveBeenCalledTimes(afterKeyboardOpen + 2);
+
+    wrapper.unmount();
+    Reflect.deleteProperty(window, 'visualViewport');
+  });
+
+  it('iOS PWA 真机场景：innerHeight 随键盘同缩时仍能识别展开态并复位外层 scrollY', async () => {
+    const listeners = new Map<string, () => void>();
+    const viewport = {
+      height: 896,
+      offsetTop: 0,
+      pageTop: 0,
+      addEventListener: (type: string, handler: () => void) => listeners.set(type, handler),
+      removeEventListener: (type: string) => listeners.delete(type),
+    };
+    const origClientHeight = Object.getOwnPropertyDescriptor(document.documentElement, 'clientHeight');
+    const origOffsetHeight = Object.getOwnPropertyDescriptor(document.documentElement, 'offsetHeight');
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 896 });
+    Object.defineProperty(window, 'scrollY', { configurable: true, value: 0 });
+    Object.defineProperty(document.documentElement, 'clientHeight', { configurable: true, get: () => 848 });
+    Object.defineProperty(document.documentElement, 'offsetHeight', { configurable: true, get: () => 896 });
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
+    const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {
+      Object.defineProperty(window, 'scrollY', { configurable: true, value: 0 });
+      viewport.offsetTop = 0;
+      viewport.pageTop = 0;
+    });
+
+    try {
+      const wrapper = await mountPage();
+      const page = wrapper.find('.mx-chat-page').element as HTMLElement;
+      const setSpy = vi.spyOn(page.style, 'setProperty');
+
+      // 复现真机读数：键盘弹起时 innerHeight 与 visualViewport.height 一同缩到 480，
+      // 同时 WebKit 把外层滚偏到 scrollY=416 / offsetTop=368。
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 480 });
+      Object.defineProperty(window, 'scrollY', { configurable: true, value: 416 });
+      viewport.height = 480;
+      viewport.offsetTop = 368;
+      viewport.pageTop = 416;
+      listeners.get('resize')?.();
+
+      expect(page.style.getPropertyValue('--mx-vv-height')).toBe('480px');
+      expect(page.style.getPropertyValue('--mx-composer-inset-bottom')).toBe('0px');
+      expect(scrollToSpy).toHaveBeenCalledWith(0, 0);
+      expect(setSpy).toHaveBeenCalledTimes(2);
+
+      // 后续动画帧高度仍为 480 但 WebKit 再次尝试滚偏外层：不重写 CSS 变量，但仍拉回 (0, 0)。
+      Object.defineProperty(window, 'scrollY', { configurable: true, value: 120 });
+      viewport.pageTop = 120;
+      listeners.get('scroll')?.();
+      expect(setSpy).toHaveBeenCalledTimes(2);
+      expect(scrollToSpy).toHaveBeenCalledTimes(2);
+
+      // 键盘收起：恢复全屏并清掉两个变量。
+      Object.defineProperty(window, 'innerHeight', { configurable: true, value: 896 });
+      viewport.height = 896;
+      listeners.get('resize')?.();
+      expect(page.style.getPropertyValue('--mx-vv-height')).toBe('');
+      expect(page.style.getPropertyValue('--mx-composer-inset-bottom')).toBe('');
+
+      wrapper.unmount();
+    } finally {
+      scrollToSpy.mockRestore();
+      Reflect.deleteProperty(window, 'visualViewport');
+      Object.defineProperty(window, 'scrollY', { configurable: true, value: 0 });
+      if (origClientHeight) {
+        Object.defineProperty(document.documentElement, 'clientHeight', origClientHeight);
+      } else {
+        Reflect.deleteProperty(document.documentElement, 'clientHeight');
+      }
+      if (origOffsetHeight) {
+        Object.defineProperty(document.documentElement, 'offsetHeight', origOffsetHeight);
+      } else {
+        Reflect.deleteProperty(document.documentElement, 'offsetHeight');
+      }
+    }
+  });
+
+  it('双指放大导致 visualViewport.height 减半时（scale > 1），不误判为键盘展开', async () => {
+    const listeners = new Map<string, () => void>();
+    const viewport = {
+      height: 852,
+      scale: 1,
+      addEventListener: (type: string, handler: () => void) => listeners.set(type, handler),
+      removeEventListener: (type: string) => listeners.delete(type),
+    };
+    Object.defineProperty(window, 'innerHeight', { configurable: true, value: 852 });
+    Object.defineProperty(window, 'visualViewport', { configurable: true, value: viewport });
+    const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+
+    try {
+      const wrapper = await mountPage();
+      const page = wrapper.find('.mx-chat-page').element as HTMLElement;
+
+      // 用户双指放大 2x：visualViewport.height 减半到 426，但 scale = 2。
+      viewport.scale = 2;
+      viewport.height = 426;
+      listeners.get('resize')?.();
+
+      expect(page.style.getPropertyValue('--mx-vv-height')).toBe('');
+      expect(page.style.getPropertyValue('--mx-composer-inset-bottom')).toBe('');
+      expect(scrollToSpy).not.toHaveBeenCalled();
+
+      wrapper.unmount();
+    } finally {
+      scrollToSpy.mockRestore();
+      Reflect.deleteProperty(window, 'visualViewport');
+    }
   });
 });

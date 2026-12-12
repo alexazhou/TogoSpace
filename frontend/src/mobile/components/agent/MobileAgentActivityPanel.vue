@@ -296,12 +296,13 @@ watch(() => props.agentId, () => void load());
 
     <MobileChatComposer
       v-model="superviseDraft"
+      chrome="wechat"
       :sending="supervising"
       :send-error="superviseError"
       :attachments="superviseImages.items.value"
       :can-send="superviseCanSend"
       :image-notice="superviseImageNotice"
-      :placeholder="t('agent.supervise.placeholder')"
+      :placeholder="t('agent.supervise.mobilePlaceholder')"
       :send-label="t('agent.supervise.send')"
       @submit="sendSupervise"
       @add-images="handleAddImages"
@@ -339,6 +340,18 @@ watch(() => props.agentId, () => void load());
 
 .mx-activity :deep(.agent-activity-item__row) {
   flex-wrap: wrap;
+}
+
+/* 模型推理行保持单行：空间不足时压缩中间的模型名徽标（省略号截断），避免 token 数换行。 */
+.mx-activity[data-type='llm_infer'] :deep(.agent-activity-item__row) {
+  flex-wrap: nowrap;
+}
+
+.mx-activity[data-type='llm_infer'] :deep(.agent-activity-item__chip) {
+  display: inline-block;
+  flex: 0 1 auto;
+  min-width: 0;
+  line-height: 17px;
 }
 
 .mx-activity :deep(.agent-activity-item__chat-reply-toggle) {
